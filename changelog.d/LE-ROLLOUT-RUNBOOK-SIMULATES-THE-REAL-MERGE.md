@@ -1,0 +1,1 @@
+- **LE-ROLLOUT-RUNBOOK-SIMULATES-THE-REAL-MERGE:** Preserve B6 pre-merge journal steps when the settled revision becomes known, verify both Git landing shapes, and exercise actual host readback and Cargo discovery.

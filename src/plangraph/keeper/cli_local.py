@@ -18,6 +18,15 @@ def evidence_ref(args) -> dict:
     kind = args.kind
     if kind == "commit+ci":
         return {"commit": args.commit}
+    if kind == "local":
+        ref = {}
+        if getattr(args, "commit", None) is not None:
+            ref["commit"] = args.commit
+        if getattr(args, "evidence_command", None) is not None:
+            ref["command"] = args.evidence_command
+        if getattr(args, "exit_code", None) is not None:
+            ref["exit_code"] = args.exit_code
+        return ref
     if kind == "run-record":
         ref = {"run_id": args.run}
         for key in ("host", "writer"):

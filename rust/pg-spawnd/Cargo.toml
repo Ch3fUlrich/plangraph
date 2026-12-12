@@ -17,6 +17,9 @@ serde_json = { version = "1", features = ["preserve_order", "float_roundtrip"] }
 serde = "1"
 sha2 = "0.10"
 regex = "1"
+quick-xml = "0.38.4"
+saphyr = "0.3.4"
+shlex = "1"
 tokio = { version = "1.53", features = ["rt", "net", "io-util", "macros", "time"] }
 # test-inventory reads Rust test names from source.
 syn = { version = "2", features = ["full", "visit"] }
@@ -26,7 +29,7 @@ libc = "0.2"
 
 [dev-dependencies]
 pg-worker-core = { path = "../worker-core", features = ["test-support"] }
-saphyr = "0.3.4"
+tokio = { version = "1.53", features = ["test-util"] }
 
 [target.'cfg(unix)'.dev-dependencies]
 plangraph-cli = { path = "../plangraph-cli" }
@@ -58,3 +61,8 @@ fancy-regex = "0.16"
 [[test]]
 name = "fleet_launch_parity"
 harness = false
+
+[[test]]
+name = "review_check_receipt"
+path = "src/main.rs"
+test = false

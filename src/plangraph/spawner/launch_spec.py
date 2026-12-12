@@ -13,6 +13,7 @@ import os
 from pathlib import Path
 import re
 import shutil
+import subprocess
 import tempfile
 import time
 
@@ -117,6 +118,76 @@ def _refuse_sandbox(request):
 def _refusal_line(exc):
     line = f'{exc.kind}: {runner.redact(str(exc.reason))}'
     return line.replace('\r', ' ').replace('\n', ' ')[:300] + '\n'
+
+
+CODEX_WRITER_MIN_VERSION = '0.169.0'
+CODEX_PREFLIGHT_BACKOFF = (60, 180, 600)
+
+
+def _approval_policy(env):
+    """Check explicit local settings before supplying the unattended approval override."""
+    home = Path(env.get('CODEX_HOME') or os.environ.get('CODEX_HOME') or Path.home() / '.codex')
+    return 'never' if (policy := subprocess.run([__import__('plangraph.fleet_snapshot', fromlist=['_projection_binary'])._projection_binary(), 'codex-approval', str(home)], timeout=30, capture_output=True)).returncode == 0 and policy.stdout.strip() == b'true' else None
+
+
+def _stagger_codex_start(state, now=None):
+    """Reserve a host start time under the host lock and return its delay."""
+    from .notify import inbox_lock
+    from .private_io import atomic_write_private
+
+    try:
+        cores = len(os.sched_getaffinity(0)) if hasattr(os, 'sched_getaffinity') else os.cpu_count()
+        loaded = cores is not None and os.getloadavg()[0] > cores
+    except (AttributeError, OSError):
+        loaded = False
+    now = time.time() if now is None else now
+    stamp = Path(state) / 'last-codex-writer-start'
+    with inbox_lock(stamp):
+        try:
+            last = float(stamp.read_text())
+        except (FileNotFoundError, ValueError):
+            last = now - 45
+        start = max(now, last + 45) if loaded else max(now, last)
+        atomic_write_private(stamp, str(start))
+    return start - now
+
+
+def codex_writer_preflight(client, cwd, env, state, *, minimum=None, sandbox=None, approval=None):
+    """Probe unattended Codex in the run's sandbox without submitting a model prompt."""
+    from .exit_outcome import probe_client_version
+
+    minimum = minimum or CODEX_WRITER_MIN_VERSION
+    snapshot = [client, 'sandbox', *(sandbox or ['-c', 'sandbox_mode="workspace-write"']),
+                '-c', 'approval_policy="never"', '--']
+    shell = ([env.get('COMSPEC', 'cmd.exe'), '/d', '/c', 'echo plangraph-ready'] if os.name == 'nt'
+             else ['/bin/sh', '-c', "test -r . && printf 'plangraph-ready\\n'"])
+    def check():
+        policy = _approval_policy(env) if approval is None else approval
+        if policy != 'never':
+            raise LaunchRefused('preflight_approval', 'the unattended writer requires approval_policy=never')
+        found = probe_client_version(client, timeout=30, env=env)
+        version = re.search(r'\b(\d+)\.(\d+)\.(\d+)\b', found)
+        if not version or tuple(map(int, version.groups())) < tuple(map(int, minimum.split('.'))):
+            raise LaunchRefused('preflight_version', f'Codex CLI {minimum} or newer required')
+        for name, command, expected in (
+                ('shell', shell, 'plangraph-ready'),
+                ('head', ['git', 'cat-file', '-t', 'HEAD'], 'commit')):
+            try:
+                output = _run_group([*snapshot, *command], '', cwd, env, 30)
+            except (OSError, subprocess.SubprocessError):
+                raise LaunchRefused('preflight_' + name, f'{name} probe did not complete') from None
+            if output.returncode or output.stdout.strip() != expected:
+                raise LaunchRefused('preflight_' + name, f'{name} probe failed')
+    for backoff in (*CODEX_PREFLIGHT_BACKOFF, None):
+        try:
+            check()
+            break
+        except LaunchRefused:
+            if backoff is None:
+                raise
+            time.sleep(backoff)
+    if delay := _stagger_codex_start(state):
+        time.sleep(delay)
 
 
 def build(request: dict) -> dict:
@@ -279,11 +350,22 @@ def build(request: dict) -> dict:
                 raise LaunchRefused('unavailable', reason)
             if admitted_by_render(leg.model):
                 events.append(dict(event='admitted_by_render', model=leg.model))
-            exe = codex or shutil.which(cmd[0], path=env.get('PATH')) or cmd[0]
+            from plangraph.routing_support.clients import resolve_harness_client
+            exe, searched = (codex, None) if codex else resolve_harness_client(cmd[0], env)
+            if exe is None:
+                raise LaunchRefused('harness_not_found', f'{cmd[0]} {searched}')
             exe, reason = runner._resolve_launch(exe, cmd[1:], is_nt=runner._is_nt())
             if reason:
                 raise LaunchRefused('launch', reason)
             argv[0] = exe
+            if leg.harness == 'codex' and role == 'implement':
+                roots = [argv[index + 1] for index, arg in enumerate(argv[:-1]) if arg == '--add-dir']
+                workspace = ['-c', 'sandbox_mode="workspace-write"',
+                             '-c', f'sandbox_workspace_write.writable_roots={json.dumps(roots)}']
+                codex_writer_preflight(exe, request['cwd'], env, request['state'],
+                                       minimum=leg.minimum_client_version, sandbox=workspace)
+                argv[-1:-1] = [*workspace, '-c', 'approval_policy="never"']
+                events.append(dict(event='codex_writer_preflight', status='passed'))
         if runner._is_nt():
             for name in ('SystemRoot', 'COMSPEC', 'PATHEXT', 'TEMP'):
                 if name.lower() not in {key.lower() for key in env}:
@@ -315,6 +397,19 @@ def _run_group(argv, text, cwd, env, timeout=60):
         child.communicate()
         raise
     return SimpleNamespace(returncode=child.returncode, stdout=out)
+
+
+def native_codex_preflight(argv):
+    """Run the common preflight with the native writer's resolved sandbox options."""
+    import sys
+    client, state, *sandbox = argv
+    try:
+        codex_writer_preflight(client, os.getcwd(), dict(os.environ), state,
+                               sandbox=sandbox, approval='never')
+    except LaunchRefused as exc:
+        sys.stderr.write(_refusal_line(exc))
+        return 2
+    return 0
 
 
 def fresh_main():

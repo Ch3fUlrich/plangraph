@@ -2535,12 +2535,14 @@ dependencies = [
  "libc",
  "pg-worker-core",
  "plangraph-cli",
+ "quick-xml",
  "regex",
  "rmcp",
  "saphyr",
  "serde",
  "serde_json",
  "sha2 0.10.9",
+ "shlex 1.3.0",
  "socket2",
  "syn 2.0.119",
  "tempfile",
@@ -2630,10 +2632,14 @@ dependencies = [
  "chrono",
  "getrandom 0.3.4",
  "libc",
+ "pg-ctx",
  "pg-worker-core",
+ "protobuf",
+ "quick-xml",
  "regex",
  "rusqlite",
  "saphyr",
+ "scip",
  "serde",
  "serde_json",
  "sha2 0.10.9",
@@ -2762,6 +2768,15 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "3e36c2f31e0a47f9280fb347ef5e461ffcd2c52dd520d8e216b52f93b0b0d7d6"
 dependencies = [
  "thiserror 1.0.69",
+]
+
+[[package]]
+name = "quick-xml"
+version = "0.38.4"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "b66c2058c55a409d601666cffe35f04333cf1013010882cec174a7467cd4e21c"
+dependencies = [
+ "memchr",
 ]
 
 [[package]]

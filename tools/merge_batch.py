@@ -10,8 +10,10 @@
             batch-ready label overrides draft status; red CI and the needs-update label keep a PR out.
   build     branch batch/NAME in a new worktree from origin/<default branch>, `git merge --no-ff` each
             PR head as `Merge PR #N: <title>`. Every stack root must target the default branch (a PR
-            stacked on a PR outside the batch is refused) and the plan rules apply to the set (red CI,
-            needs-update, HIGH with standard PRs, caps) unless --force-set, which is logged in the
+            stacked on a PR outside the batch is refused). A part without a writer-host gate receipt
+            for its exact head, with missing required replay evidence, or with a bare Plan-Item key
+            is dropped with its descendants.
+            The plan rules apply to the remaining parts unless --force-set, which is logged in the
             state and the batch PR. A conflict stops with exit 3 (resolve, commit, run `continue`) or,
             with --skip-conflicts, skips the PR and labels it needs-update. Root .gitattributes sets default
             union paths; --union GLOB adds an
@@ -246,11 +248,12 @@ def parser():
     cmd.add_argument("--name", required=True)
     cmd.add_argument("--prs", required=True, help="comma separated PR numbers, in merge order")
     cmd.add_argument("--plan", help="keeper key for the batch PLAN block")
+    cmd.add_argument("--review-runs", type=Path, help="JSON mapping of PR numbers to item keys and keeper-bound review run IDs")
     cmd.add_argument("--deviations", default="none", help="batch plan deviations (default: none)")
     cmd.add_argument("--skip-conflicts", action="store_true", help="skip a conflicting PR and label it needs-update")
     set_options(cmd)
     cmd.add_argument("--force-set", action="store_true",
-                     help="build PRs that break the plan rules (red CI, needs-update, HIGH with standard PRs, caps); "
+                     help="build admitted PRs that break the plan rules (needs-update, HIGH with standard PRs, caps); "
                           "logged in the state and the batch PR")
     cmd.add_argument("--worktree", help="worktree path (default: <repo>-worktrees/batch-NAME)")
     cmd.add_argument("--union", action="append", default=[], metavar="GLOB",

@@ -1,15 +1,45 @@
 //! Keeper mirrors use Unix ownership checks; exercise the real record reader.
 #![cfg(unix)]
+#[path = "common/spawnd_env.rs"]
+mod spawnd_env;
 #[cfg(test)]
 #[path = "../../test_support/python.rs"]
 mod test_python;
 
-use std::path::Path;
+use std::{fs, os::unix::fs::symlink, path::Path};
 
+/// Exercise receipt provenance with a private registry and the built writer-policy helper.
 #[test]
 fn merged_review_seats_ignore_native_writers_and_origin_receipts() {
     let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
-    let out = test_python::command()
+    let home = tempfile::tempdir().unwrap();
+    let config = home.path().join(".config");
+    let plangraph = config.join("plangraph");
+    fs::create_dir_all(&plangraph).unwrap();
+    fs::write(
+        plangraph.join("hosts.json"),
+        serde_json::json!({
+            "version": 1,
+            "self": "fixture",
+            "hosts": [{"id": "fixture", "writer_places": 1,
+                       "repos": {"plangraph": {"root": home.path()}}}]
+        })
+        .to_string(),
+    )
+    .unwrap();
+    let bin = home.path().join("bin");
+    fs::create_dir(&bin).unwrap();
+    symlink(spawnd_env::spawnd_binary(), bin.join("pg-spawnd")).unwrap();
+
+    let mut command = test_python::command();
+    command
+        .env_clear()
+        .env("HOME", home.path())
+        .env("XDG_CONFIG_HOME", config)
+        .env("XDG_STATE_HOME", home.path().join("state"))
+        .env("PATH", &bin)
+        .env("PLANGRAPH_HOST_NAME", "fixture");
+    let out = spawnd_env::expose_spawnd(&mut command)
         .current_dir(&root)
         .env("PYTHONPATH", root.join("src"))
         .args(["-c", r#"
@@ -62,8 +92,7 @@ with tempfile.TemporaryDirectory() as tmp:
         probe.returncode = 0
         probe.communicate.return_value = (b'{"tool_path":"/fixture","resolved_tools":{},"sandbox_ok":true}', b'')
         # Fast checks can hold the cache lease while this test runs. No worker is launched here.
-        with patch('plangraph.fleet_snapshot._projection_binary', return_value='/fixture/pg-spawnd'), \
-             patch('plangraph.spawner.host_ready.build_target',
+        with patch('plangraph.spawner.host_ready.build_target',
                    return_value=dict(primary=str(root / 'cargo-target'), mount=None)), \
              patch('plangraph.spawner.overflow.lane_admit', side_effect=lambda service, card, prompt: card), \
              patch('plangraph.spawner.host_ready.cargo_lease', return_value=None), \

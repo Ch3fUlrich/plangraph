@@ -89,6 +89,11 @@ pub struct HostProfile {
     pub python_env: Option<String>,
     /// Configured writer cap, independent of the hardware.
     pub max_writers: Option<u32>,
+    /// Fleet limit, taking precedence over the legacy profile key.
+    pub writer_places: Option<u32>,
+    /// Projects admitted against their own limit rather than the fleet limit.
+    #[serde(default)]
+    pub project_writer_places: BTreeMap<String, u32>,
     /// Configured cargo pool size; wins over the cores-and-RAM rule.
     pub pool_slots: Option<u32>,
     #[serde(default)]
@@ -100,6 +105,18 @@ pub struct HostProfile {
     /// Repository id -> the host's checkout of it, for `host-run` and readiness.
     #[serde(default)]
     pub checkouts: BTreeMap<String, String>,
+    /// Keys of the repository's `[rust_build]` this host sets differently.
+    #[serde(default)]
+    pub rust_build: RustBuildOverride,
+}
+
+/// A host's own values of the repository's `[rust_build]`; absent keys keep the default.
+#[derive(Debug, Clone, Default, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct RustBuildOverride {
+    pub incremental: Option<bool>,
+    pub min_jobs: Option<usize>,
+    pub debug_info: Option<String>,
 }
 
 /// Where a profile and its configured state disagree.
@@ -166,6 +183,11 @@ fn expand_home(value: &str, home: &str) -> String {
 }
 
 impl HostProfile {
+    /// Resolve the configured fleet limit while accepting profiles in migration.
+    pub fn writer_limit(&self) -> Option<u32> {
+        self.writer_places.or(self.max_writers)
+    }
+
     /// Parse and schema-check a profile. The error names the first problem only.
     pub fn parse(text: &str) -> Result<Self, String> {
         let profile: Self = toml::from_str(text).map_err(|e| {
@@ -190,6 +212,9 @@ impl HostProfile {
                 "host profile: host id {:?} is not a registry id",
                 self.host
             ));
+        }
+        if self.rust_build.min_jobs == Some(0) {
+            return Err("host profile: rust_build.min_jobs must be at least 1".into());
         }
         let (mut paths, mut orders) = (BTreeSet::new(), BTreeSet::new());
         for drive in &self.drives {
@@ -232,10 +257,21 @@ impl HostProfile {
                 ));
             }
         }
-        for key in [self.max_writers, self.pool_slots].into_iter().flatten() {
-            if key == 0 || key > 1024 {
-                return Err("host profile: max_writers and pool_slots are 1 to 1024".into());
-            }
+        if self.writer_limit().is_some_and(|count| count > 1024)
+            || self
+                .pool_slots
+                .is_some_and(|count| !(1..=1024).contains(&count))
+        {
+            return Err(
+                "host profile: writer_places are 0 to 1024 and pool_slots are 1 to 1024".into(),
+            );
+        }
+        if self
+            .project_writer_places
+            .iter()
+            .any(|(project, count)| !valid_host(project) || *count > 1024)
+        {
+            return Err("host profile: project_writer_places requires project ids and limits from 0 to 1024".into());
         }
         for (repo, path) in &self.checkouts {
             let rooted =
@@ -371,6 +407,22 @@ impl HostProfile {
                 "PREFLIGHT_PYTHON".into(),
                 format!("{}/bin/python", python.trim_end_matches('/')),
             );
+        }
+        let rb = &self.rust_build;
+        for (key, value) in [
+            (
+                crate::rust_build::ENV_INCREMENTAL,
+                rb.incremental.map(|v| v.to_string()),
+            ),
+            (
+                crate::rust_build::ENV_MIN_JOBS,
+                rb.min_jobs.map(|v| v.to_string()),
+            ),
+            (crate::rust_build::ENV_DEBUG_INFO, rb.debug_info.clone()),
+        ] {
+            if let Some(value) = value {
+                env.insert(key.into(), value);
+            }
         }
         env.values_mut()
             .for_each(|value| *value = expand_home(value, home));

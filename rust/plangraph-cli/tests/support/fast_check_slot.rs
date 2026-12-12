@@ -206,10 +206,14 @@ fn populate(root: &Path) {
     write(&root.join("rust/reuse-user/src/lib.rs"), user);
     let control = r#"#[test]
 fn independent_control_ran() {
-    assert_eq!(std::env::var("CARGO_INCREMENTAL").unwrap(), "0");
+    assert_eq!(std::env::var("CARGO_INCREMENTAL").unwrap(), "{INCREMENTAL}");
 }
 "#;
-    write(&root.join("rust/reuse-control/src/lib.rs"), control);
+    let flag = pg_worker_core::rust_build::RustBuild::current().incremental_flag();
+    write(
+        &root.join("rust/reuse-control/src/lib.rs"),
+        control.replace("{INCREMENTAL}", flag),
+    );
     write(&root.join("tools/ci_select.py"), format!(
         "import sys\nassert sys.argv[1:] == ['select', '--files', '{LEAF_SOURCE}']\nprint('rust=true\\nfull=true')\n"
     ));

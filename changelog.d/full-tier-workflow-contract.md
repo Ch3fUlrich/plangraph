@@ -1,0 +1,1 @@
+The CI contract checks named full-tier workflow fields, including the four-shard Python matrices and timing uploads. It also verifies hashed dependency installs and the README job's dependency-free local project install.

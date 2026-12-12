@@ -1,0 +1,1 @@
+- Admit routing-approved item keys into running native writers through typed steer and resume, with a pinned launch request.

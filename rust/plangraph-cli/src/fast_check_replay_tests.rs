@@ -79,6 +79,17 @@ fn claim(root: &Path, pin: &str) {
     );
 }
 
+fn warnings(root: &Path, base: &str) -> String {
+    let warnings = std::cell::RefCell::new(Vec::new());
+    verify_with_warning(root, base, |warning| {
+        warnings.borrow_mut().push(warning.to_owned())
+    })
+    .unwrap();
+    let warnings = warnings.into_inner();
+    assert_eq!(warnings.len(), 1, "{warnings:?}");
+    warnings.into_iter().next().unwrap()
+}
+
 #[test]
 fn historical_claim_replays_failure_from_integration_base() {
     let fixture = fixture();
@@ -100,7 +111,7 @@ fn historical_claim_refuses_unrelated_pin_even_when_integration_test_fails() {
     commit(root, &["checkout", "integration"]);
     let base = add_test(root, "assert False, 'integration failure'");
     claim(root, &unrelated);
-    let error = verify(root, &base).unwrap_err();
+    let error = warnings(root, &base);
     assert!(
         error.contains("not an ancestor") && error.contains(&unrelated) && error.contains(&base),
         "{error}"
@@ -121,7 +132,7 @@ fn historical_claim_requires_behavioral_failure_at_integration_base() {
         let historical = add_test(root, "assert False, 'historical failure'");
         let base = add_test(root, expression);
         claim(root, &historical);
-        let error = verify(root, &base).unwrap_err();
+        let error = warnings(root, &base);
         assert!(error.contains(expected) && error.contains(&base), "{error}");
     }
 }
@@ -139,7 +150,7 @@ fn historical_claim_refuses_strict_xpass_at_integration_base() {
         ),
     );
     claim(root, &historical);
-    let error = verify(root, &base).unwrap_err();
+    let error = warnings(root, &base);
     assert!(
         error.contains("strict XPASS") && error.contains(&base),
         "{error}"

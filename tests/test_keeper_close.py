@@ -17,6 +17,7 @@ import pytest
 from keeper_util import World, defn, seed, to_claimed, to_in_review
 from plangraph.keeper import config
 from plangraph.keeper import events as keeper_events
+from plangraph.keeper.db_errors import INTEGRITY
 from plangraph.keeper.errors import Refused
 from plangraph.keeper.evidence_decisions import DecisionsAdapter
 
@@ -338,10 +339,9 @@ def test_closed_on_decision_is_a_known_event_type():
 
 def test_close_locks_the_events_table_at_sql_level(tmp_path):
     """The lock is the trigger's, not just a Python check."""
-    import sqlite3
     w = _world(tmp_path, CLOSES)
     w.store.close_on_decision(w.p("router"), KEY, w.batch_ref)
-    with pytest.raises(sqlite3.IntegrityError) as exc:
+    with pytest.raises(INTEGRITY) as exc:
         keeper_events.append_event(w.conn, "2026-01-01T00:00:00+00:00", "router",
                                    "router", None, KEY, "cancelled", {})
     assert "locked" in str(exc.value)

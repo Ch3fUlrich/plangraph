@@ -337,7 +337,8 @@ def go_ready(env, *, seats=True, first_files=None, third=False, second_follow_up
     # A one-part batch keeps #2 out of batch-ready, else land refuses it as train_required.
     env.branch_pr(2, {"b.txt": "b\n"}, item="ITEM-B", **({"labels": ()} if first_files is not None else {}))
     if second_follow_up:
-        env.push_commit(2, {"b.txt": "b\n", "follow-up.txt": "follow-up\n"})
+        head = env.push_commit(2, {"b.txt": "b\n", "follow-up.txt": "follow-up\n"})
+        env.part_gate_record(2, head)
     if third:
         env.branch_pr(3, {"c.txt": "c\n"}, item="ITEM-C")
     prs = "1,2,3" if third else "1" if first_files is not None else "1,2"
@@ -656,6 +657,7 @@ def test_land_runs_the_merge_close_job_once_and_never_fails_on_it(env, exit_code
 
 def test_land_without_the_job_binary_still_lands(env):
     res = land(env, pushed(env))
+    # The configured executable here has no merge-close command (exit 2); a missing one reads "not run".
     assert res.returncode == 0 and "merge-close not run" in res.stderr
 
 
@@ -735,6 +737,19 @@ def test_go_req_key_list_works_for_a_land_state_without_a_base_name(env):
     assert "GO-KEYS [plangraph:BATCH,plangraph:ITEM-A,plangraph:ITEM-B]" in result.stdout
 
 
+def test_batch_key_reader_refuses_an_unmatched_bare_resolver_trailer(env, monkeypatch):
+    """The merge-batch caller relays the Keeper refusal with the offending commit."""
+    monkeypatch.syspath_prepend(str(Path(__file__).resolve().parents[1] / "tools"))
+    import merge_batch_util as mbu
+
+    st = go_ready(env)
+    wt = Path(st["worktree"])
+    env.git("commit", "--allow-empty", "-qm", "resolver\n\nPlan-Item: ORPHAN", cwd=wt)
+    st["head"] = env.git("rev-parse", "HEAD", cwd=wt)
+    with pytest.raises(mbu.MergeBatchError, match=f"{st['head']}.*ORPHAN"):
+        mbu.train_key_lists(st)
+
+
 def test_push_renders_the_pr_body_key_list_at_the_new_head(env):
     """A resolver commit added before a second push is in the PR body of that push, not the next one."""
     st = go_ready(env)
@@ -801,3 +816,34 @@ def test_a_bare_key_is_dropped_only_beside_its_qualified_twin(monkeypatch):
     assert mbu.drop_bare_twins({"plangraph:ITEM", "ITEM"}) == {"plangraph:ITEM"}
     assert mbu.drop_bare_twins({"plangraph:ITEM", "OTHER"}) == {"plangraph:ITEM", "OTHER"}
     assert mbu.items_in("Plan-Item: ITEM\n\nPlan-Item: plangraph:ITEM\nPlan-Item: OTHER\n") == ["plangraph:ITEM", "OTHER"]
+
+
+def test_go_req_carries_the_deploy_plan_and_files_its_blockers(env):
+    go_ready(env)
+    bin_dir = env.tmp / "pgbin"
+    bin_dir.mkdir()
+    log = env.tmp / "pg-calls.txt"
+    (bin_dir / "plangraph").write_text(
+        "#!/bin/sh\n"
+        f"echo \"$@\" >> {log}\n"
+        "if [ \"$1\" = land-train ]; then\n"
+        "  while [ $# -gt 0 ]; do [ \"$1\" = --blockers-out ] && echo '{\"items\":[]}' > \"$2\"; shift; done\n"
+        "  echo 'deploy: pg-a.service@alpha'\n"
+        "  echo 'blocker plangraph:LE-DEPLOY-BLOCKED-PG-B-BETA: dry run failed'\n"
+        "fi\n")
+    (bin_dir / "plangraph").chmod(0o755)
+    env.env.update(PATH=f"{bin_dir}:{env.env['PATH']}", PG_LAND_DEPLOY_HOSTS=str(env.tmp / "hosts.json"),
+                   PG_LAND_KEEPER_L1="plangraph keeper")
+    result = env.run("go-req", "--name", "g1")
+    assert result.returncode == 0, result.stderr
+    assert "deploy: pg-a.service@alpha blockers [plangraph:LE-DEPLOY-BLOCKED-PG-B-BETA]; " in result.stdout
+    calls = log.read_text()
+    assert "land-train deploy-plan --repo" in calls and "--probe hosts" in calls and "--blockers-out" in calls
+    assert "keeper define --file" in calls
+
+    env.env.update(PATH=env.env["PATH"].split(":", 1)[1], PLANGRAPH_BIN=str(bin_dir / "plangraph"))
+    log.unlink()
+    result = env.run("go-req", "--name", "g1")
+    assert result.returncode == 0, result.stderr
+    assert "deploy: pg-a.service@alpha blockers [plangraph:LE-DEPLOY-BLOCKED-PG-B-BETA]; " in result.stdout
+    assert "keeper define --file" in log.read_text()

@@ -236,13 +236,10 @@ import os
 import pytest
 
 def test_fixture():
-    if os.environ.get('PG_KEEPER_BACKEND') == 'postgres':
-        assert os.environ['PG_DSN'] == 'postgresql://tester@fixture.invalid/keeper'
-        if os.environ['SKIP_FIXTURE_CASE'] == '1':
-            pytest.skip('fixture-specific exclusion')
-    else:
-        assert 'PG_DSN' not in os.environ
-        assert 'PLANGRAPH_TEST_PG_DSN' not in os.environ
+    assert os.environ['PG_KEEPER_BACKEND'] == 'postgres'
+    assert os.environ['PG_DSN'] == 'postgresql://tester@fixture.invalid/keeper'
+    if os.environ['SKIP_FIXTURE_CASE'] == '1':
+        pytest.skip('fixture-specific exclusion')
 """)
     env = {**os.environ, **stub_driver(tmp_path, DRIVER)}
     env.update(SKIP_FIXTURE_CASE=str(int(skip)), PLANGRAPH_TEST_PG_DSN="postgresql://tester@fixture.invalid/keeper",
@@ -266,4 +263,4 @@ def test_fixture():
     assert result.returncode == 0, result.stdout + result.stderr
     assert ("keeper-postgres: SKIPPED: no selected PostgreSQL tests executed" in result.stdout) == skip
     assert f"KEEPER_POSTGRES head={'workspace' if dirty else head} result={'skipped' if skip else 'passed'}" in result.stdout
-    assert result.stdout.splitlines()[-1] == f"AFFECTED rc=0 batches={1 if skip else 2} failed=0"
+    assert result.stdout.splitlines()[-1] == f"AFFECTED rc=0 batches={0 if skip else 1} failed=0"

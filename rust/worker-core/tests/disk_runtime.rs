@@ -78,3 +78,61 @@ fn disk_hygiene_python_terminal_states_and_survivors() {
     let guards = Guards::load(&pins, tmp.path()).unwrap();
     assert!(guards.protects(std::path::Path::new("/protected")));
 }
+
+/// A live mirrored run has no checkout to protect on the machine doing the sweep.
+#[test]
+fn disk_hygiene_pathless_remote_run_does_not_abort_the_sweep() {
+    let state = tempfile::tempdir().unwrap();
+    let pins = state.path().join("pins.json");
+    fs::write(&pins, "[]").unwrap();
+    let run = state.path().join("runs/run-remote");
+    fs::create_dir_all(&run).unwrap();
+    fs::write(
+        run.join("record.json"),
+        r#"{"status":"running","origin_receipt":true,"host":"fixture-worker"}"#,
+    )
+    .unwrap();
+    let checkout = state.path().join("local-checkout");
+    fs::create_dir(&checkout).unwrap();
+    let local = state.path().join("runs/run-local");
+    fs::create_dir(&local).unwrap();
+    fs::write(
+        local.join("record.json"),
+        serde_json::json!({"status":"running","cwd":checkout}).to_string(),
+    )
+    .unwrap();
+    let mut skipped = Vec::new();
+    let guards = Guards::load_reporting(&pins, state.path(), |name, reason| {
+        skipped.push((name.to_os_string(), reason));
+    })
+    .unwrap();
+    assert!(guards.live_run_owns(&checkout.canonicalize().unwrap()));
+    assert_eq!(
+        skipped,
+        [(std::ffi::OsString::from("run-remote"), "remote run receipt")]
+    );
+}
+
+/// A local active record may exist before the checkout is published.
+#[test]
+fn disk_hygiene_pathless_local_run_still_allows_inventory_to_load() {
+    let state = tempfile::tempdir().unwrap();
+    let pins = state.path().join("pins.json");
+    fs::write(&pins, "[]").unwrap();
+    let run = state.path().join("runs/run-local");
+    fs::create_dir_all(&run).unwrap();
+    fs::write(run.join("record.json"), r#"{"status":"running"}"#).unwrap();
+    let mut skipped = Vec::new();
+    let guards = Guards::load_reporting(&pins, state.path(), |name, reason| {
+        skipped.push((name.to_os_string(), reason));
+    })
+    .unwrap();
+    assert_eq!(
+        skipped,
+        [(
+            std::ffi::OsString::from("run-local"),
+            "active run has no checkout"
+        )]
+    );
+    assert!(guards.live_run_owns(&run.canonicalize().unwrap()));
+}

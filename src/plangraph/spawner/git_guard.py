@@ -197,7 +197,7 @@ def _cleanup_tree(old, root, git):
     lease_path.unlink(missing_ok=True)
 
 
-def create(root, repo, lane_branch, continuation=False, *, finished_dependencies=()):
+def create(root, repo, lane_branch, continuation=False, *, finished_dependencies=(), placed_base=None):
     """Create one attempt without resetting a branch or removing an earlier worktree.
 
     Continuations are sequential handoffs: --force permits the existing branch
@@ -224,7 +224,8 @@ def create(root, repo, lane_branch, continuation=False, *, finished_dependencies
         git('rev-parse', '--verify', 'refs/heads/' + lane_branch + '^{commit}',
             failure='run_worktree_branch_missing')
     from .base_fresh import fresh_worktree_base
-    main = fresh_worktree_base(repo, base='refs/heads/' + lane_branch if continuation else 'origin/main')
+    base_ref = 'refs/heads/' + lane_branch if continuation else placed_base or 'origin/main'
+    main = fresh_worktree_base(repo, base=base_ref)
     with run_worktree_lock(root):
         if not continuation and not git('show-ref', '--verify', '--quiet', 'refs/heads/' + lane_branch,
                                         check=False).returncode:
@@ -274,8 +275,14 @@ async def prepare_worktree(service, record, card, enabled, *, continuation=False
                            else str(error)) from None
     branch = previous['branch'] if previous else card.get('lane_branch') or 'lane/' + record['run_id']
     continuation = continuation or bool(previous) or bool(card.get('continuation'))
+    from .overflow import PLACEMENT_BRANCHES
+    placed_base = os.environ.get('PLANGRAPH_PLACED_BASE')
+    if not (placed_base and placed_base == card.get('base_ref') and
+            re.fullmatch(re.escape(PLACEMENT_BRANCHES) + r'[0-9a-f]{32}', placed_base)):
+        placed_base = None
     creation = asyncio.create_task(asyncio.to_thread(create, root, repo, branch, continuation,
-                                      finished_dependencies=card.get('finished_dependencies', ())))
+                                      finished_dependencies=card.get('finished_dependencies', ()),
+                                      **({'placed_base': placed_base} if placed_base else {})))
     cancelled = False
     try:
         metadata = await asyncio.shield(creation)
@@ -284,6 +291,8 @@ async def prepare_worktree(service, record, card, enabled, *, continuation=False
         metadata = await creation  # A running Git thread cannot be cancelled.
     metadata.update(created_by_run_id=record['run_id'], continuation=continuation)
     record.update(run_worktree=metadata, cwd=metadata['path'])
+    if placed_base:
+        record['placed_checkout'] = str(repo)
     record.setdefault('worktree_attempts', []).append(metadata)
     if cancelled:
         from .base_fresh import _remove_refused_worktree

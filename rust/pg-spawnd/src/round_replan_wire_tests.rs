@@ -127,7 +127,7 @@ fn a_prless_refusal_queues_a_return_without_inventing_claim_receipts() {
         .ok()
         .unwrap();
     }
-    let args = json!({"prompt":prompt,"card":{"claims":{(item):99}}});
+    let args = json!({"prompt":prompt,"card":{"item_key":item,"claims":{(item):99}}});
     let args = args.as_object().unwrap();
     let refused = crate::round_progress::admit(state, args).err().unwrap();
     let record = crate::round_progress::record_refusal(state, "fixture", args, refused)
@@ -204,7 +204,7 @@ fn a_terminal_status_with_survivors_holds_admission_and_defers_return() {
     let args = json!({"prompt":"### p:I | fixture\n", "card":{
         "item_key":"p:I", "batch_key":"p:BATCH", "round_cause":"fast_check", "failing_checks":1}});
     let args = args.as_object().unwrap();
-    assert!(crate::lane_admit::admit_lane(state, args)
+    assert!(crate::lane_admit::admit_fixture(state, args)
         .err()
         .unwrap()
         .into_error_data()
@@ -232,7 +232,7 @@ fn a_terminal_status_with_survivors_holds_admission_and_defers_return() {
     let mut record = load(&path).ok().unwrap();
     record["survivors"] = json!([]);
     save(&path, &record).ok().unwrap();
-    assert!(crate::lane_admit::admit_lane(state, args).is_ok());
+    assert!(crate::lane_admit::admit_fixture(state, args).is_ok());
     assert_eq!(run_pending(state, &ports)[0].1, "done");
     assert_eq!(ports.count("release p:I 7"), 1);
     assert_eq!(ports.count("route "), 1);

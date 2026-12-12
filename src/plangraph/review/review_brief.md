@@ -15,8 +15,8 @@ Rules:
   Keep the host's inherited sccache wrapper and cache settings for Cargo builds.
 - Include one standalone TESTS: line with the test commands you ran and their verbatim summaries.
   If you ran none, report TESTS: none: followed by the reason.
-Language: new code is Rust with Rust tests. New Python, shell or Node source files
-and allowlist additions require an operator D-id; fixes in existing Python stay allowed.
+Language: all code is Rust with Rust tests. New or changed Python lines, new shell or Node
+source files and allowlist additions require an operator D-id.
 Gates: cheap checks, changed and affected tests, fast-checks on the exact head, then review.
 Commit trailer format (writers only; ALL trailers in ONE final paragraph):
 Plan-Item: plangraph:<item>
@@ -31,3 +31,8 @@ Exact head SHA: $head_sha
 Changed public symbols: $public_symbols
 Callers of changed public symbols: $callers
 Affected test output (paths): $test_output_paths
+
+
+When a review names an integration scope, check the changed contracts against the
+listed callers and readers, including unchanged files. Verify text-search matches
+before treating them as calls. Report any contract or reader you could not check.

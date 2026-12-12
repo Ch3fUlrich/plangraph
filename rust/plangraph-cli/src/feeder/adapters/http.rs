@@ -66,7 +66,7 @@ pub(super) fn http_response(raw: &[u8], route: &str) -> Result<Value, String> {
         let Ok(body) = serde_json::from_slice::<Value>(body) else {
             return Err(format!("keeper HTTP error: {diagnostic}"));
         };
-        return http_error_body(status, &body, diagnostic);
+        return http_error_body(route == "land", status, &body, diagnostic);
     }
     if body.is_empty() {
         return Err(format!(
@@ -83,8 +83,23 @@ pub(super) fn http_response(raw: &[u8], route: &str) -> Result<Value, String> {
     Ok(body)
 }
 
-fn http_error_body(status: u16, body: &Value, diagnostic: String) -> Result<Value, String> {
+/// Preserve keeper refusal details for landing while keeping feeder domain codes stable.
+fn http_error_body(
+    landing: bool,
+    status: u16,
+    body: &Value,
+    diagnostic: String,
+) -> Result<Value, String> {
     let code = body["error"].as_str().unwrap_or("");
+    if landing && !code.is_empty() {
+        if let Some(message) = body["msg"].as_str().filter(|msg| !msg.trim().is_empty()) {
+            let message = message.replace(char::is_control, " ");
+            return Err(format!(
+                "item_refused:{} (HTTP {status}): {message}",
+                safe_diagnostic_field(code, 80)
+            ));
+        }
+    }
     if status == 409 && matches!(code, MERGE_INDEX_EXPIRED | MERGE_INDEX_RUNNING) {
         return Err(code.to_owned());
     }

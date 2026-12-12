@@ -3,7 +3,10 @@
 ## Python spawn overflow (HOST-RUN-CAPS slice 2)
 
 Default CLI/MCP admission and SSH target selection use the registry role RAM
-reservation above `caps.mem_floor_mb`; live run counts do not limit admission.
+reservation above `caps.mem_floor_mb`. Native writer admission also checks the
+host's writer places.
+A shared placement fixture fixes local worker hardware at one writer place when
+checking disk refusals, so the result is independent of CI runner capacity.
 Healthy, fresh targets are ranked by available RAM above their floor, then name.
 The overflow routing file supplies `hosts`, the `public_repos` allowlist and
 the orchestration thresholds below; legacy local limit overrides are ignored. A repository absent from the allowlist
@@ -27,6 +30,33 @@ See docs/SPAWNER.md for registry defaults, host policy installation and receipt
 boundaries. This Python
 integration does not change the Rust placement-rule rollout gates below.
 
+### Native writer places
+
+The host's `writer_places` value in `configuration/hosts/<host>.toml` overrides
+the hardware default. Set it to zero to disable native writer admission.
+Existing profiles can spell it `max_writers`. When both keys are present,
+`writer_places` takes precedence. A registry
+entry can set `writer_places` for a host whose profile leaves the limit unset.
+A worker's default is the lower of one place per eight CPU cores and one place
+per 12 GiB of total memory. An orchestration-only host defaults to zero and is
+considered after workers when it has places. The target host counts its running
+and waiting native writers and publishes a run record under the admission lock.
+Waiting native writers retain their own lane keys. Unrelated lanes can start
+when the host has another place.
+Checks and fix rounds within that run keep its place.
+Site profiles can put project IDs and independent limits in
+`[project_writer_places]`. The default table is empty. Runs are matched from
+their checkout name or item-key project, and a listed project's writers use
+its own places. Review and research runs consume no native writer places.
+
+If placement runs out of writer places, the capacity queue publishes
+`reason=no_writer_place` and `queue_position`. The supervisor rechecks admission
+for up to 24 hours and records the admitted run ID as `child_run_id`. Health
+reports flag live occupancy above the last recorded capacity.
+
+The placement integration test puts the Cargo-built `pg-spawnd` first on its
+Python child's executable search path so it exercises the current writer policy.
+
 ### Remote-first orchestration (D-5188, slice 1)
 
 An optional per-host `orchestration_only: true` in `hosts.json` (or the local
@@ -37,6 +67,11 @@ and an allowlisted public repository. Rank by `MemAvailable - mem_floor_mb`,
 breaking ties in overflow hosts configuration order, never by run counts.
 Only when no remote admits may a healthy local host run the task. Research uses
 the existing orchestrate model policy; its RAM reservation keeps the research role.
+Repository-local reviews still check the controller's local health. Their
+placement reason identifies that check without reporting remote candidates
+for a checkout that stays on its owner.
+A native writer completing on a host with an active feeder timer requests an
+immediate feeder tick so queued work can refill the freed capacity.
 
 The overflow config's `local_min_available_mb` defaults to **4096** and
 `local_max_swap_used_pct` to **90**. Local fallback refuses below the minimum

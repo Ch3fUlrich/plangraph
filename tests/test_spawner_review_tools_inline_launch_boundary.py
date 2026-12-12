@@ -191,7 +191,8 @@ _PREFLIGHT_REFUSALS = {
 
 @pytest.mark.parametrize('outcome', [
     'completed', 'sonnet_completed', 'launch_failed', 'cancelled', 'ordinary_review', 'orchestration_only',
-    'disk_low', 'memory_low', 'clean_fallthrough', *_DIRTY_REVIEW_OUTCOMES,
+    'disk_low', 'memory_low', 'clean_fallthrough', 'auth_dirty', 'agy_auth_dirty',
+    'auth_clean', 'auth_mention_dirty', *_DIRTY_REVIEW_OUTCOMES,
     'archive_verified', *_PREFLIGHT_REFUSALS,
 ])
 def test_worker_review_releases_exact_checkout_and_build_target(tmp_path, monkeypatch, outcome):
@@ -233,11 +234,16 @@ def test_worker_review_releases_exact_checkout_and_build_target(tmp_path, monkey
         git('checkout', '-q', '--detach', base)
     legs = {leg.id: leg for leg in (*DEFAULT_LEGS, *EXPLICIT_LEGS)}
     primary, alternate = legs['opencode-go-deepseek-v4-flash'], legs[REVIEW_SONNET]
-    fallthrough = outcome in ('dirty_fallthrough', 'clean_fallthrough')
+    auth_failure = outcome in ('auth_dirty', 'agy_auth_dirty', 'auth_clean')
+    if outcome == 'agy_auth_dirty':
+        primary = legs['agy-gemini-4-hydrogen-high']
+    fallthrough = outcome in ('dirty_fallthrough', 'clean_fallthrough', 'auth_clean')
     planned = (primary, alternate) if fallthrough else (alternate if outcome == 'sonnet_completed' else primary,)
     for name in ('PG_URL', 'PG_TOKEN_FILE', 'PLANGRAPH_PLACED_HOST', 'PLANGRAPH_SPAWN_NOTIFY_CMD'):
         monkeypatch.delenv(name, raising=False)
     monkeypatch.setenv('PLANGRAPH_HOST_NAME', 'worker')
+    if auth_failure or outcome == 'auth_mention_dirty':
+        monkeypatch.setenv('XDG_STATE_HOME', str(tmp_path / 'host-state'))
     monkeypatch.setenv('PLANGRAPH_ADMISSION_WAIT_S', '0')
     monkeypatch.setattr(overflow, 'registry_caps', lambda: {'hosts': []})
     monkeypatch.setattr(overflow, 'placement_config', lambda *_: {
@@ -262,7 +268,7 @@ def test_worker_review_releases_exact_checkout_and_build_target(tmp_path, monkey
     monkeypatch.setattr(service, '_prepare_leg_prompt', prompt)
     monkeypatch.setattr(service, '_continue_writer', admit)
     ready = asyncio.Event()
-    paths, launches = [], []
+    paths, launches, prompts = [], [], []
     archive_request = None
     if outcome.startswith('archive_'):
         selector = 'test(=checks_candidate_head)'
@@ -295,6 +301,7 @@ def test_worker_review_releases_exact_checkout_and_build_target(tmp_path, monkey
 
     async def launch(chosen, cwd, **options):
         launches.append(chosen.id)
+        prompts.append((chosen.tool_mode, options['prompt']))
         checkout = Path(cwd)
         assert checkout != receiver
         assert (checkout / 'source').read_text() == 'head'
@@ -332,6 +339,16 @@ def test_worker_review_releases_exact_checkout_and_build_target(tmp_path, monkey
             (checkout / 'review-output').touch()
         elif outcome == 'unreadable_checkout':
             (checkout / '.git').rename(checkout / 'git-disabled')
+        if (auth_failure or outcome == 'auth_mention_dirty') and chosen.id == primary.id:
+            from plangraph.spawner.opencode_answer import AGY_MISSING_RESULT
+            if outcome != 'auth_clean':
+                (checkout / 'review-output').touch()
+            diagnostic = ('Test output mentions authentication required for the fixture.'
+                          if outcome == 'auth_mention_dirty'
+                          else 'Error: authentication required. Run login to log in.')
+            return JobInfo('fixture-auth', 'failed', 'review', chosen.model, role='review', exit_code=1,
+                           cwd=cwd, stderr=diagnostic + '\n'
+                           + (AGY_MISSING_RESULT if chosen.harness == 'agy' else ''))
         if fallthrough and chosen.id == primary.id:
             return JobInfo('fixture-first', 'failed', 'review', chosen.model, role='review', exit_code=1,
                            cwd=cwd, stderr='not_served_on_host: fixture')
@@ -396,7 +413,21 @@ def test_worker_review_releases_exact_checkout_and_build_target(tmp_path, monkey
         assert git('rev-parse', 'HEAD') == base
         assert git('status', '--porcelain=v1', '--untracked-files=all') == ''
         artifacts = [journal.with_name(name) for name in ('evidence.json', 'review.txt')]
-        if outcome in _DIRTY_REVIEW_OUTCOMES:
+        if outcome == 'auth_clean':
+            assert final['attempts'][0]['skip_reason'] == 'auth_required'
+            assert final['status'] == 'completed' and final['chosen_leg']['id'] == alternate.id
+            assert all(path.is_file() for path in artifacts)
+        elif auth_failure:
+            assert (final['status'], final['reason'], final['host']) == ('failed', 'auth_required', 'worker')
+            assert 'working tree is not clean' in final['error']
+            from plangraph.spawner import leg_state
+            model = leg_state.leg_key(primary)
+            assert leg_state.leg_status(model)['reason'] == 'auth_required'
+            assert not leg_state.record_auth_required(model)
+            leg_state.record_probe_pass(model, 'review-probe')
+            assert leg_state.leg_status(model)['state'] == 'ok'
+            assert not any(path.exists() for path in artifacts)
+        elif outcome in _DIRTY_REVIEW_OUTCOMES or outcome == 'auth_mention_dirty':
             assert final['status'] == 'failed', final.get('error')
             assert (final['reason'], final['exit_code']) == ('review_checkout_dirty', 1)
             assert not any(path.exists() for path in artifacts)
@@ -407,7 +438,13 @@ def test_worker_review_releases_exact_checkout_and_build_target(tmp_path, monkey
             if final['status'] == 'completed':
                 assert (final['chosen_leg']['id'], final['finish_reason']) == (planned[-1].id, 'stop')
                 assert all(path.is_file() for path in artifacts)
-        assert launches == [leg.id for leg in (planned if outcome == 'clean_fallthrough' else planned[:1])]
+        assert launches == [leg.id for leg in (
+            planned if outcome in ('clean_fallthrough', 'auth_clean') else planned[:1])]
+        for tool_mode, text in prompts:
+            if outcome == 'archive_verified':
+                assert 'without rebuilding the candidate' in text
+            elif tool_mode == 'tools':
+                assert 'Build only as part of a targeted review test allowed by your tools.' in text
 
     asyncio.run(run())
 
@@ -461,3 +498,33 @@ def test_seat_admission_at_launch_boundary(launch_leg_case, monkeypatch, case):
         assert asyncio.run(launch) is jobs[0]
         assert len(calls) == 1
     assert admissions == ([] if case in ("dry-run", "native-writer") else [seat.runner.default_cwd])
+
+
+def test_seat_admission_reports_masked_keeper_conflict(launch_leg_case, monkeypatch, tmp_path):
+    """A refused HTTP response reaches the run reason without exposing its bearer."""
+    from io import BytesIO
+    from types import SimpleNamespace
+    from urllib.error import HTTPError
+
+    from plangraph.routing_errors import SpawnRefused
+    from plangraph.spawner import notify
+
+    seat, record, chosen, _, calls = launch_leg_case
+    record['item_key'] = 'demo:A'
+    token_file = tmp_path / 'token'
+    token_file.write_text('fixture-credential')
+    monkeypatch.setenv('PG_URL', 'https://keeper.invalid')
+    monkeypatch.setenv('PG_TOKEN_FILE', str(token_file))
+    monkeypatch.setattr(notify.KeeperSink, 'item', lambda *_: {'epoch': 1, 'round': 2})
+    monkeypatch.setattr(notify.subprocess, 'check_output', lambda *a, **kw: 'a' * 40)
+
+    def refuse(request, timeout):
+        body = BytesIO(b'{"error":"conflict","msg":"seat admission head is no longer current\\nfixture-credential"}')
+        raise HTTPError(request.full_url, 409, 'Conflict', {}, body)
+
+    monkeypatch.setattr(notify.urllib.request, 'build_opener', lambda *_: SimpleNamespace(open=refuse))
+    with pytest.raises(SpawnRefused, match='HTTP 409.*conflict.*head is no longer current') as exc:
+        asyncio.run(seat._launch_leg(record, chosen, prompt_record=None))
+    assert 'fixture-credential' not in str(exc.value)
+    assert '--item' in str(exc.value)
+    assert not calls

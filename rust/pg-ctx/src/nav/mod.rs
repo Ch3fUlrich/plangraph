@@ -2,6 +2,7 @@
 //! repository, for CLI and context consumers.
 mod build;
 mod cache;
+mod connected;
 mod git;
 mod markdown;
 mod query;
@@ -66,6 +67,8 @@ pub struct RecentCommit {
 pub struct BuildOptions {
     /// Build for this commit instead of the checked-out HEAD.
     pub commit: Option<String>,
+    /// Publish the worktree's default pointer even when a commit is specified.
+    pub publish_default: bool,
     pub scip: Vec<ScipInput>,
     pub links: Option<PathBuf>,
     pub rules: Option<PathBuf>,
@@ -96,7 +99,7 @@ struct Index {
     scip_covered_files: BTreeSet<String>,
 }
 
-/// The per-worktree record of the last unpinned build.
+/// The per-worktree record of the build selected for default queries.
 #[derive(Deserialize, Serialize)]
 struct Pointer {
     index_identity: String,
@@ -119,6 +122,7 @@ pub struct BuildReport {
     pub reused: bool,
 }
 
+pub use connected::{connected, Connections};
 pub use query::Navigation;
 pub use semantic::{Definition as ScipDefinition, Reference as ScipReference, ScipSymbol};
 
@@ -169,7 +173,6 @@ impl Index {
 /// not resolve.
 pub fn navigate(cwd: &Path, key: &str, pin: Option<&Pin>) -> NavResult<Navigation> {
     let root = git::root(cwd)?;
-    let cache = cache::Cache::open(git::cache_root(&root)?)?;
     let (identity, commit) = match pin {
         Some(pin) => (
             pin.index_identity.clone(),
@@ -186,9 +189,20 @@ pub fn navigate(cwd: &Path, key: &str, pin: Option<&Pin>) -> NavResult<Navigatio
             (pointer.index_identity, pointer.index_commit)
         }
     };
+    let index = load_index(&root, &identity, &commit)?;
+    let navigation = query::lookup(index, &root, key, pin.is_some())?;
+    if pin.is_some() && !navigation.resolved {
+        return Err(format!("unresolved reference {key:?} at {commit}").into());
+    }
+    Ok(navigation)
+}
+
+/// Load one exact index under the cache's shared read lock.
+fn load_index(root: &Path, identity: &str, commit: &str) -> NavResult<Index> {
+    let cache = cache::Cache::open(git::cache_root(root)?)?;
     // The shared lock keeps a concurrent build from evicting the entry during extraction.
     let _shared = cache.shared()?;
-    let index: Index = cache.read(cache::Layer::Index, &identity)?.ok_or_else(|| {
+    let index: Index = cache.read(cache::Layer::Index, identity)?.ok_or_else(|| {
         format!("navigation index {identity} is absent (never built or evicted); run pg-ctx nav-build --commit {commit}")
     })?;
     if index.index_commit != commit {
@@ -198,9 +212,5 @@ pub fn navigate(cwd: &Path, key: &str, pin: Option<&Pin>) -> NavResult<Navigatio
         )
         .into());
     }
-    let navigation = query::lookup(index, &root, key, pin.is_some())?;
-    if pin.is_some() && !navigation.resolved {
-        return Err(format!("unresolved reference {key:?} at {commit}").into());
-    }
-    Ok(navigation)
+    Ok(index)
 }

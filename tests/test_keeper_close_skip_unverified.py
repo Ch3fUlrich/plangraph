@@ -13,7 +13,7 @@ from plangraph.keeper.evidence_decisions import DecisionsAdapter
 KEY = "server:OPENCODE-PW-ROTATE"
 
 
-@pytest.fixture(params=["sqlite", pytest.param(
+@pytest.fixture(params=[pytest.param(
     "postgres", marks=pytest.mark.skipif(not os.environ.get("PG_DSN"),
                                         reason="PG_DSN not configured"))])
 def world(tmp_path, request):

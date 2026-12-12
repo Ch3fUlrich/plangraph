@@ -1,0 +1,1 @@
+- Keep shadow collectors attached to recycled sessions, install measure-only hooks in per-role fleet settings, and refresh the quota file from live provider snapshots.

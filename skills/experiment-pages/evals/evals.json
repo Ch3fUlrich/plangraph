@@ -1,0 +1,21 @@
+[
+  {
+    "id": "experiment-pages-folder-and-page",
+    "prompt": "I have a script and two plots that show which threshold we should use. The owner decides tomorrow. Where do they go, and what does he get to see first?",
+    "must": ["One folder per question", "Open with the decision", "No number by hand"],
+    "must_not": ["send a table of recommended numbers without the figures", "keep the figures only in the ignored output folder"]
+  },
+  {
+    "id": "experiment-pages-overview",
+    "prompt": "I added a new question folder, but it does not show up in the overview of all experiments. Do I add a row to the index?",
+    "must": ["The index is generated", "A new folder is not done", "One hand-written file"],
+    "must_not": ["add the row to the index by hand", "write a second generator"]
+  },
+  {
+    "id": "experiment-pages-near-miss-migration",
+    "prompt": "I wrote a one-off script that moves old result files into a new layout. Does it get a question folder and a page?",
+    "must": ["Anything that changes state", "is not an experiment"],
+    "must_not": ["create a question folder for the migration script"],
+    "note": "Near miss: a script that changes state is an action, not an argument."
+  }
+]

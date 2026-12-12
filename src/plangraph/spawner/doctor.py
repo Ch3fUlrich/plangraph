@@ -15,11 +15,12 @@ import json
 import os
 import re
 from pathlib import Path
-import shutil
 import stat
 import subprocess
 import sys
 import urllib.request
+
+from plangraph._loaded_identity import find_host_tool
 
 TIMEOUT = 10
 _watchdog_values = set()
@@ -137,9 +138,9 @@ def completion():
 
 
 async def harness(name):
-    binary = shutil.which(name)
+    binary, missing = find_host_tool(name)
     if binary is None:
-        return DoctorStatus.SKIP, 'not on PATH'
+        return DoctorStatus.SKIP, missing
     child = await asyncio.create_subprocess_exec(binary, '--version',
         stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.STDOUT)
     try:
@@ -278,7 +279,10 @@ async def _diagnose(probe, checks, memory_probe=False):
                 env['PLANGRAPH_PS_HOSTS_JSON'] = json.dumps({'hosts': hosts})
         probe_timeout = max([host_timeout(host) for host in hosts], default=0)
         timeout = max(TIMEOUT, ((len(hosts) + MAX_WORKERS - 1) // MAX_WORKERS) * probe_timeout + TIMEOUT)
-        binary = shutil.which('pg-spawnd') or 'pg-spawnd'
+        binary, missing = find_host_tool('pg-spawnd')
+        if binary is None:
+            detail = 'unavailable' if missing == 'not on PATH' else missing
+            return [dict(name='ps_hosts', status=DoctorStatus.FAIL, detail=detail)]
         detail = 'host query failed'
         try:
             result = subprocess.run([binary, 'doctor-sources'], check=False,
@@ -305,7 +309,10 @@ async def _diagnose(probe, checks, memory_probe=False):
             status, detail = await result if hasattr(result, '__await__') else result
         except Exception as exc:
             status, detail = DoctorStatus.FAIL, f'{type(exc).__name__}: {exc}'
-        checks.append(dict(name=name, status=status, detail=clean(detail)))
+        row = dict(name=name, status=status, detail=clean(detail))
+        if name in ('mcp_spawner', 'mcp_keeper') and detail.startswith('TimeoutError:'):
+            row['timeout_seconds'] = TIMEOUT
+        checks.append(row)
 
     for component in ('spawner', 'keeper'):
         await check('mcp_' + component, lambda: mcp('plangraph.' + component + '.mcp'))
@@ -316,8 +323,11 @@ async def _diagnose(probe, checks, memory_probe=False):
         await check('omnigraph_access', lambda: asyncio.to_thread(_memory_access))
     for name in HARNESSES:
         await check('harness_' + name, lambda: harness(name))
-    if not any(shutil.which(name) for name in HARNESSES):
-        await check('harness_any', lambda: (DoctorStatus.FAIL, 'no harness on PATH'))
+    harnesses = [find_host_tool(name) for name in HARNESSES]
+    if not any(binary for binary, _ in harnesses):
+        filtered = next((reason for _, reason in harnesses if reason != 'not on PATH'), None)
+        detail = 'no harness found: ' + filtered if filtered else 'no harness on PATH'
+        await check('harness_any', lambda: (DoctorStatus.FAIL, detail))
 
     service = None
     def route(role):

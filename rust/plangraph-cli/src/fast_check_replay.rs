@@ -1,11 +1,11 @@
 //! Verify explicit base-failure claims without changing the lane checkout.
 use super::Result;
 use pg_worker_core::workspace_resolver::git_command;
-use std::collections::BTreeSet;
+use std::collections::BTreeMap;
 use std::path::{Component, Path};
 use std::process::Command;
 
-pub(super) fn scrub_test_env(command: &mut Command) {
+pub(crate) fn scrub_test_env(command: &mut Command) {
     for (key, _) in std::env::vars_os() {
         let name = key.to_string_lossy().to_ascii_uppercase();
         if [
@@ -28,7 +28,8 @@ pub(super) fn scrub_test_env(command: &mut Command) {
     }
 }
 
-fn git(root: &Path, args: &[&str]) -> Result<String> {
+/// Read UTF-8 Git output from an explicit checkout.
+pub(crate) fn git(root: &Path, args: &[&str]) -> Result<String> {
     let result = git_command(root)
         .arg("--no-replace-objects")
         .args(args)
@@ -44,7 +45,8 @@ fn git(root: &Path, args: &[&str]) -> Result<String> {
     String::from_utf8(result.stdout).map_err(|e| e.to_string())
 }
 
-fn valid_node(node: &str) -> bool {
+/// Accept a single relative pytest node selector without command options.
+pub(super) fn valid_node(node: &str) -> bool {
     let Some((path, test)) = node.split_once("::") else {
         return false;
     };
@@ -57,7 +59,12 @@ fn valid_node(node: &str) -> bool {
         && !node.chars().any(char::is_control)
 }
 
+/// Replay each valid node once and report rejected claims without changing test selection.
 pub(super) fn verify(root: &Path, base: &str) -> Result<()> {
+    verify_with_warning(root, base, |warning| eprintln!("warning: {warning}"))
+}
+
+fn verify_with_warning(root: &Path, base: &str, warn: impl Fn(&str)) -> Result<()> {
     let sha = git(
         root,
         &[
@@ -68,42 +75,81 @@ pub(super) fn verify(root: &Path, base: &str) -> Result<()> {
         ],
     )?;
     let sha = sha.trim();
+    // Standalone repositories may have an explicit comparison base without origin/main.
+    let history_base = git(
+        root,
+        &[
+            "rev-parse",
+            "--verify",
+            "--quiet",
+            "refs/remotes/origin/main^{commit}",
+        ],
+    )
+    .unwrap_or_else(|_| sha.to_owned());
     let claims = git(
         root,
         &[
             "log",
-            "--format=%(trailers:key=Fails-at-Base,valueonly,unfold)",
-            &format!("{sha}..HEAD"),
+            "-z",
+            "--format=%H%x00%(trailers:key=Fails-at-Base,only,unfold)",
+            &format!("{}..HEAD", history_base.trim()),
         ],
     )?;
-    let claims = claims
-        .lines()
-        .filter(|line| !line.trim().is_empty())
-        .map(|line| match line.trim().split_once(' ') {
-            Some((pin, node))
-                if pin.len() == sha.len()
-                    && pin.bytes().all(|byte| byte.is_ascii_hexdigit())
-                    && valid_node(node) =>
+    let mut pins = BTreeMap::new();
+    let mut nodes: BTreeMap<&str, Vec<&str>> = BTreeMap::new();
+    let mut fields = claims.split_terminator('\0');
+    while let (Some(commit), Some(trailers)) = (fields.next(), fields.next()) {
+        for claim in trailers.lines().filter_map(|line| {
+            let (key, value) = line.split_once(':')?;
+            key.eq_ignore_ascii_case("Fails-at-Base")
+                .then_some(value.trim())
+        }) {
+            let (pin, node) = claim
+                .trim()
+                .split_once(char::is_whitespace)
+                .unwrap_or((claim.trim(), ""));
+            let node = node.trim_start();
+            if pin.len() != sha.len()
+                || !pin.bytes().all(|b| b.is_ascii_hexdigit())
+                || !valid_node(node)
             {
-                Ok((pin, node))
+                // Debug formatting keeps malformed trailer content on one diagnostic line.
+                warn(&format!("Fails-at-Base {commit} {claim:?}: expected a full commit SHA and a pytest node ID"));
+                continue;
             }
-            _ => Err(
-                "invalid Fails-at-Base trailer (expected a full commit SHA and a pytest node ID)"
-                    .to_owned(),
-            ),
-        })
-        .collect::<Result<Vec<_>>>()?;
-    if claims.is_empty() {
+            let ancestry = pins
+                .entry(pin)
+                .or_insert_with(|| require_ancestor(root, pin, sha));
+            if let Err(error) = ancestry {
+                warn(&format!("Fails-at-Base {commit} {node}: {error}"));
+                continue;
+            }
+            nodes.entry(node).or_default().push(commit);
+        }
+    }
+    if nodes.is_empty() {
         return Ok(());
     }
-    let mut verified_pins = BTreeSet::from([sha]);
-    let mut nodes = BTreeSet::new();
-    for (pin, node) in claims {
-        if verified_pins.insert(pin) {
-            require_ancestor(root, pin, sha)?;
+    let checkout = base_checkout(root, sha);
+    for (node, commits) in nodes {
+        let result = match &checkout {
+            Ok(checkout) => replay(checkout.path(), sha, node),
+            Err(error) => Err(format!(
+                "base {sha} could not be checked out: {}",
+                error.trim_end().escape_debug()
+            )),
+        };
+        if let Err(error) = result {
+            for commit in commits {
+                warn(&format!("Fails-at-Base {commit} {node}: {error}"));
+            }
         }
-        nodes.insert(node);
     }
+    Ok(())
+}
+
+/// Keep the base replay isolated from staged and unstaged changes in the lane.
+pub(crate) fn base_checkout(root: &Path, sha: &str) -> Result<tempfile::TempDir> {
     let checkout = tempfile::tempdir().map_err(|e| e.to_string())?;
     let path = checkout
         .path()
@@ -122,22 +168,17 @@ pub(super) fn verify(root: &Path, base: &str) -> Result<()> {
         ],
     )?;
     git(checkout.path(), &["checkout", "--quiet", "--detach", sha])?;
-    for node in nodes {
-        replay(checkout.path(), sha, node)?;
-    }
-    Ok(())
+    Ok(checkout)
 }
 
 fn require_ancestor(root: &Path, pin: &str, base: &str) -> Result<()> {
-    let kind = git(root, &["cat-file", "-t", pin])?;
+    let kind = git(root, &["cat-file", "-t", pin])
+        .map_err(|_| format!("Fails-at-Base {pin} does not name an available commit"))?;
     if kind.trim() != "commit" {
         return Err(format!("Fails-at-Base {pin} does not name a commit"));
     }
-    git(root, &["merge-base", "--is-ancestor", pin, base]).map_err(|error| {
-        format!(
-            "Fails-at-Base {pin} is not an ancestor of integration base {base}: {}",
-            error.trim_end()
-        )
+    git(root, &["merge-base", "--is-ancestor", pin, base]).map_err(|_| {
+        format!("Fails-at-Base {pin} is not an ancestor of integration base {base}")
     })?;
     Ok(())
 }

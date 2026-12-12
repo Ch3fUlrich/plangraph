@@ -5,7 +5,6 @@ import fnmatch
 import json
 import os
 import re
-import shlex
 import subprocess
 import sys
 import tempfile
@@ -16,8 +15,9 @@ from pathlib import Path
 
 from ci_select import REPLAY_ENVIRONMENTS, REPLAY_RUNS, stable_observations
 from merge_batch_util import (BATCH_READY, NEEDS_UPDATE, MergeBatchError, first_line, gh_json, git,
-                              pr_labels, run, save_state, worktrees)
+                              plangraph_command, pr_labels, run, save_state, worktrees)
 from preflight import run_test_process
+from pgtest import postgres_test_source
 
 try:
     from ci_commit_gate import AUTH_DOOR_PATHS, GATE_PATHS
@@ -210,28 +210,7 @@ WINDOWS_TIMEOUT = 3600
 
 def windows_commands(workflow_text):
     """Read cargo test commands from the CI Windows steps using YAML scalar semantics."""
-    try:
-        import yaml
-    except ImportError as exc:
-        raise MergeBatchError("reading the Windows job requires PyYAML from requirements-ci.txt") from exc
-    try:
-        steps = yaml.safe_load(workflow_text)["jobs"]["rust-windows"]["steps"]
-    except yaml.YAMLError as exc:
-        raise MergeBatchError(f"cannot parse tests.yml: {exc}") from exc
-    except (KeyError, TypeError) as exc:
-        raise MergeBatchError("tests.yml has no Windows job steps (rust-windows)") from exc
-
-    commands = []
-    try:
-        for step in steps:
-            value = step.get("run", "")
-            commands.extend(shlex.split(line) for line in value.splitlines()
-                            if line.lstrip().startswith("cargo test "))
-    except (AttributeError, TypeError, ValueError) as exc:
-        raise MergeBatchError(f"invalid run step in the Windows job of tests.yml: {exc}") from exc
-    if not commands:
-        raise MergeBatchError("the Windows job of tests.yml selects no cargo test command: refusing to run zero tests")
-    return commands
+    return json.loads(run([os.environ.get('PLANGRAPH_TEST_FLEET_SPAWND') or __import__('plangraph.fleet_snapshot', fromlist=['_projection_binary'])._projection_binary(), 'windows-ci-commands'], input=workflow_text).stdout)
 
 
 def windows_needed(paths, full=False):
@@ -442,7 +421,7 @@ def lane_cleanup_landed(repo, st, parts):
     if not pairs:
         return
     state = os.environ.get("PG_LANE_STATE", str(Path.home() / ".local/state/plangraph/lane-cleanup"))
-    argv = ["plangraph", "lane-cleanup", "--repo", repo, "--state", state, "--gh-repo", st["repo"],
+    argv = [plangraph_command(), "lane-cleanup", "--repo", repo, "--state", state, "--gh-repo", st["repo"],
             "--refs", ",".join(f"refs/heads/{ref}:{sha}" for ref, sha in pairs), "--apply"]
     for flag, name in (("--claims-reader", "PG_SWEEP_CLAIMS_READER"), ("--remote", "PG_LANE_DELETE_REMOTE"),
                        ("--gh-host", "PG_LANE_GH_HOST")):
@@ -558,10 +537,6 @@ def cleanup_landed(st, landed, *, strict=False, writers=None):
             raise
         print(f"cleanup sweep failed: {exc}", file=sys.stderr)
 
-_PG_TESTS = {
-    "test_keeper_pg_unit.py", "test_keeper_pg_parity.py", "test_keeper_pg_copy.py",
-    "test_projector_ddl.py", "test_worker_claim.py", "test_claim_parity_dispatch.py",
-}
 _RUST_TEST = re.compile(
     r"^(?P<indent>[ \t]*)(?P<attrs>(?:#\[[^\n]+\][ \t]*\n(?P=indent))+)"
     r"(?:async\s+)?fn\s+(?P<name>\w+)\b[^;{]*\{(?:[^\n]*\}[^\n]*|[^\n]*\n"
@@ -606,13 +581,9 @@ def _rust_changed_tests(root, fork, head, kind, source, path):
 
 
 def _postgres_test(root, head, path):
-    rel = Path(path).relative_to("tests")
-    if rel.parts[0] == "contract" or (len(rel.parts) == 1 and rel.name in _PG_TESTS):
+    if postgres_test_source(path):
         return True
-    if len(rel.parts) > 1:
-        return False
-    text = git("show", f"{head}:{path}", cwd=root).stdout
-    return "sqlite3" not in text and bool(re.search(r"keeper_util|door_util|plangraph\.keeper|from plangraph import", text))
+    return postgres_test_source(path, git("show", f"{head}:{path}", cwd=root).stdout)
 
 
 def postgres_tests(root, head):

@@ -5,6 +5,8 @@ mod fast_worktrees;
 #[path = "disk_hygiene_plan.rs"]
 mod plan;
 #[cfg(target_os = "linux")]
+pub use crate::disk_finished_runs::sweep_finished_runs;
+#[cfg(target_os = "linux")]
 pub(crate) use hygiene_report::display_path;
 #[cfg(target_os = "linux")]
 pub use hygiene_report::{Device, HygieneReport, KeptPath};
@@ -56,9 +58,12 @@ mod inventory {
         pub(crate) cwds: BTreeSet<Vec<u8>>,
         pub(crate) open_paths: BTreeSet<Vec<u8>>,
         pub(crate) cargo_targets: BTreeSet<Vec<u8>>,
-        /// Reader fault when foreign process evidence may be incomplete.
+        /// Reader fault when process evidence may be incomplete.
         #[serde(skip)]
         pub degraded: Option<String>,
+        /// Same-user processes with missing evidence in the fallback scan.
+        #[serde(skip)]
+        pub unreadable_own_processes: usize,
     }
 
     fn paths(bytes: &BTreeSet<Vec<u8>>) -> impl Iterator<Item = &Path> {
@@ -75,6 +80,7 @@ mod inventory {
                 open_paths: BTreeSet::new(),
                 cargo_targets: BTreeSet::new(),
                 degraded: None,
+                unreadable_own_processes: 0,
             }
         }
     }
@@ -84,6 +90,7 @@ mod inventory {
             self.cwds.append(&mut row.cwds);
             self.open_paths.append(&mut row.open_paths);
             self.cargo_targets.append(&mut row.cargo_targets);
+            self.unreadable_own_processes += row.unreadable_own_processes;
         }
 
         pub(crate) fn decode(bytes: &[u8]) -> io::Result<Self> {
@@ -240,7 +247,7 @@ mod hygiene_report {
         pub first_removal_deadline_missed: bool,
         pub stage_durations: BTreeMap<&'static str, f64>,
         pub budget_exhausted: bool,
-        /// The process reader fault of a run whose inventory fell back to own processes.
+        /// The process reader fault of a run whose inventory fell back to a degraded scan.
         pub process_reader: Option<String>,
     }
 
@@ -368,8 +375,17 @@ pub fn git(repo: &Path, args: &[&str]) -> io::Result<String> {
 }
 impl Guards {
     /// Pinned worktrees exported by md-sync plus authoritative active run records.
-    /// Missing or malformed protection data aborts the check.
+    /// Unreadable or malformed protection records abort the check.
     pub fn load(pins: &Path, state: &Path) -> io::Result<Self> {
+        Self::load_reporting(pins, state, |_, _| ())
+    }
+
+    /// Load local protections and report unfinished records without a local checkout.
+    pub fn load_reporting(
+        pins: &Path,
+        state: &Path,
+        mut skipped: impl FnMut(&std::ffi::OsStr, &'static str),
+    ) -> io::Result<Self> {
         let mut guards = Self {
             pinned: serde_json::from_slice(&fs::read(pins)?).map_err(io::Error::other)?,
             live: vec![],
@@ -383,16 +399,24 @@ impl Guards {
             Err(e) => return Err(e),
         };
         for entry in entries {
-            let path = entry?.path().join("record.json");
+            let entry = entry?;
+            let path = entry.path().join("record.json");
             if !path.is_file() {
                 return Err(io::Error::other("run record unavailable"));
             }
             let row: serde_json::Value =
                 serde_json::from_slice(&fs::read(path)?).map_err(io::Error::other)?;
             if !crate::sweep_runs::finished(&row)? {
+                if crate::run::review_signal::is_origin_copy(&row) {
+                    skipped(&entry.file_name(), "remote run receipt");
+                    continue;
+                }
                 let paths = crate::sweep_runs::paths(&row)?;
                 if paths.is_empty() {
-                    return Err(io::Error::other("active run checkout unavailable"));
+                    // A starting native run may not have published its checkout yet.
+                    guards.live.push(entry.path());
+                    skipped(&entry.file_name(), "active run has no checkout");
+                    continue;
                 }
                 guards.live.extend(paths);
             }
@@ -438,6 +462,15 @@ pub(crate) fn scan_until(
     path: &Path,
     visit: &mut impl FnMut(u64) -> bool,
 ) -> io::Result<(u64, SystemTime)> {
+    scan_children_until(path, visit, |_| Ok(true))
+}
+
+/// Measure this tree with an optional filter on its immediate children.
+pub(crate) fn scan_children_until(
+    path: &Path,
+    visit: &mut impl FnMut(u64) -> bool,
+    include: impl Fn(&fs::DirEntry) -> io::Result<bool>,
+) -> io::Result<(u64, SystemTime)> {
     if !visit(0) {
         return Err(io::ErrorKind::TimedOut.into());
     }
@@ -449,7 +482,11 @@ pub(crate) fn scan_until(
     }
     if meta.is_dir() && !meta.file_type().is_symlink() {
         for entry in fs::read_dir(path)? {
-            let (size, modified) = scan_until(&entry?.path(), visit)?;
+            let entry = entry?;
+            if !include(&entry)? {
+                continue;
+            }
+            let (size, modified) = scan_until(&entry.path(), visit)?;
             bytes = bytes.saturating_add(size);
             newest = newest.max(modified);
         }
@@ -547,11 +584,15 @@ fn disposable_caches(path: &Path, report: &mut Report) -> io::Result<Option<Vec<
     Ok(Some(caches))
 }
 
+/// Check ignored caches and journal each eligible removal.
+#[allow(clippy::too_many_arguments)]
 fn clean_caches(
+    repo: &Path,
     path: &Path,
     guards: &Guards,
     now: SystemTime,
     apply: bool,
+    state: Option<&Path>,
     report: &mut Report,
     safe_to_remove: &impl Fn(&Path) -> io::Result<bool>,
 ) -> io::Result<()> {
@@ -574,6 +615,7 @@ fn clean_caches(
         {
             continue;
         }
+        crate::cleanup_policy::Policy::load()?.check(&cache, Some(repo))?;
         let bytes = scan(&cache)?.0;
         if apply {
             if !safe_to_remove(path)? {
@@ -582,7 +624,13 @@ fn clean_caches(
                     .push(format!("{}: active work or build", path.display()));
                 break;
             }
-            fs::remove_dir_all(&cache)?;
+            crate::cleanup_policy::remove(
+                &cache,
+                Some(repo),
+                state,
+                "idle-worktree-cache",
+                || fs::remove_dir_all(&cache),
+            )?;
             report.freed_bytes = report.freed_bytes.saturating_add(bytes);
         }
         report.actions.push(format!(
@@ -628,6 +676,32 @@ pub fn sweep_checked(
     apply: bool,
     safe_to_remove: impl Fn(&Path) -> io::Result<bool>,
 ) -> io::Result<Report> {
+    sweep_checked_in(
+        repo,
+        root,
+        guards,
+        now,
+        free_bytes,
+        thresholds,
+        apply,
+        None,
+        safe_to_remove,
+    )
+}
+
+/// Reclaim worktree contents using the invocation's cleanup journal.
+#[allow(clippy::too_many_arguments)]
+pub fn sweep_checked_in(
+    repo: &Path,
+    root: &Path,
+    guards: &Guards,
+    now: SystemTime,
+    free_bytes: u64,
+    thresholds: Thresholds,
+    apply: bool,
+    state: Option<&Path>,
+    safe_to_remove: impl Fn(&Path) -> io::Result<bool>,
+) -> io::Result<Report> {
     let root = root.canonicalize()?;
     let mut report = Report {
         free_bytes,
@@ -639,6 +713,8 @@ pub fn sweep_checked(
         error: None,
         projected: Default::default(),
     };
+    let policy = crate::cleanup_policy::Policy::load()?;
+    let protected_repo = policy.protects_repo(repo)?;
     let listing = git(repo, &["worktree", "list", "--porcelain", "-z"])?;
     for (index, block) in listing.split("\0\0").filter(|s| !s.is_empty()).enumerate() {
         let fields: Vec<_> = block.split('\0').collect();
@@ -673,17 +749,33 @@ pub fn sweep_checked(
                 .push(format!("{}: protected", path.display()));
             continue;
         }
+        if protected_repo || policy.protects_path(&path) {
+            report
+                .skipped
+                .push(format!("{}: protected project", path.display()));
+            continue;
+        }
         let result = if fast {
             fast_worktrees::remove_old_fast_tree(
                 repo,
                 &path,
                 now,
                 apply,
+                state,
                 &mut report,
                 &safe_to_remove,
             )
         } else {
-            clean_caches(&path, guards, now, apply, &mut report, &safe_to_remove)
+            clean_caches(
+                repo,
+                &path,
+                guards,
+                now,
+                apply,
+                state,
+                &mut report,
+                &safe_to_remove,
+            )
         };
         if let Err(error) = result {
             report.skipped.push(format!(

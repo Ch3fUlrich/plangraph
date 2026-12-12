@@ -77,7 +77,7 @@ impl Remote for Fake {
 }
 
 fn outcomes(fake: &Fake) -> BTreeMap<String, Result<Ledger, String>> {
-    run_fleet_results(&registry(), "plangraph", &pins(), NOW, fake)
+    run_fleet_results(&registry(), "plangraph", &pins(), || NOW, fake)
         .unwrap()
         .into_iter()
         .map(|outcome| (outcome.host, outcome.ledger))
@@ -206,7 +206,7 @@ fn fleet_results_carry_the_ledger_of_this_call_and_cache_only_accepted_ones() {
         ("code", printed(&first[0])),
         ("workstation", printed(&first[1])),
     ]);
-    let results = run_fleet_results(&registry(), "plangraph", &pins(), NOW, &fake).unwrap();
+    let results = run_fleet_results(&registry(), "plangraph", &pins(), || NOW, &fake).unwrap();
     assert!(cache_ledgers(cache.path(), &results).is_empty());
 
     let second = ledger("code", NOW, "unit:b");
@@ -214,7 +214,7 @@ fn fleet_results_carry_the_ledger_of_this_call_and_cache_only_accepted_ones() {
         ("code", printed(&second)),
         ("workstation", answer(0, "garbage", "")),
     ]);
-    let results = run_fleet_results(&registry(), "plangraph", &pins(), NOW, &fake).unwrap();
+    let results = run_fleet_results(&registry(), "plangraph", &pins(), || NOW, &fake).unwrap();
     assert_eq!(results[0].ledger.as_ref().unwrap(), &second);
     // The cached workstation ledger is fresh and pinned, yet the answer of this call decides.
     assert!(results[1].ledger.is_err());

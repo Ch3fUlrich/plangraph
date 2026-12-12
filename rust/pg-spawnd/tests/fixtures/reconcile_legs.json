@@ -21,7 +21,8 @@
       "disabled": null,
       "effort": null,
       "web_access": false,
-      "vision": null
+      "vision": null,
+      "minimum_client_version": null
     },
     "expected": "agy/sample-model"
   },
@@ -47,7 +48,8 @@
       "disabled": null,
       "effort": null,
       "web_access": false,
-      "vision": null
+      "vision": null,
+      "minimum_client_version": null
     },
     "expected": "provider/sample-model"
   },
@@ -73,7 +75,8 @@
       "disabled": null,
       "effort": null,
       "web_access": false,
-      "vision": null
+      "vision": null,
+      "minimum_client_version": null
     },
     "expected": "sample-model"
   }

@@ -1,4 +1,5 @@
 //! GitHub and file adapters of the main-state function, and the `plangraph main-state` command.
+use super::ci_full::TestedTree;
 use super::main_state::{admit, observe, Answer, Attempt, Job, Matrix, Run, Source, TipLedger};
 use crate::atomic;
 use crate::ci_watch::github::{self, Gh, Github};
@@ -26,9 +27,27 @@ fn epoch(value: &Value, field: &str) -> i64 {
         .map_or(0, |t| t.timestamp())
 }
 
+/// Keep historical Actions attempts comparable with the current matrix.
+pub(super) fn job_name(raw: &str) -> String {
+    match raw.strip_prefix("Python tests, SQLite keeper (shard ") {
+        Some(shard) => format!("Python tests, general (shard {shard}"),
+        None => raw.to_owned(),
+    }
+}
+
 /// The tier an attempt ran on: `fast` when it listed jobs but none of the full suite (a landed tip's own
-/// run), otherwise the SQLite job count tells the self-hosted tier (four shards) from the fallback.
-fn tier_of(jobs: &[Job]) -> String {
+/// run). The general Python job's runner labels distinguish the two full tiers.
+fn tier_of(jobs: &[Job], rows: &[Value]) -> String {
+    tier_by(jobs, |index, job| {
+        rows[index]["labels"].as_array().map_or_else(
+            || job.name.ends_with("of 4)"),
+            |labels| labels.iter().any(|label| label == "self-hosted"),
+        )
+    })
+}
+
+/// Classify the runner tier using the labels of the general Python shards.
+pub(super) fn tier_by(jobs: &[Job], own_runner: impl Fn(usize, &Job) -> bool) -> String {
     let full_only = |j: &Job| {
         j.name.starts_with("Python tests")
             || j.name.starts_with("Rust workspace")
@@ -37,14 +56,11 @@ fn tier_of(jobs: &[Job]) -> String {
     if !jobs.is_empty() && !jobs.iter().any(full_only) {
         return "fast".into();
     }
-    let own = jobs
-        .iter()
-        .any(|j| j.name.starts_with("Python tests, SQLite keeper") && j.name.ends_with("of 4)"));
+    let own = jobs.iter().enumerate().any(|(index, job)| {
+        job.name.starts_with("Python tests, general") && own_runner(index, job)
+    });
     if own { "self" } else { "hosted" }.into()
 }
-
-/// run id -> attempt -> (newest status time, succeeded): the attempts a `ci-full` status ties to the tip's tree.
-type TestedTree = BTreeMap<u64, BTreeMap<u32, (String, bool)>>;
 
 pub struct GhSource<G: Github> {
     pub gh: G,
@@ -112,38 +128,7 @@ impl<G: Github> GhSource<G> {
             .as_str()
             .unwrap_or_default()
             .to_owned();
-        let publisher = ci_publisher();
-        let mut out: TestedTree = BTreeMap::new();
-        // Only the CI publisher's statuses count; a later failure is kept for recovery, success is `true`.
-        for s in statuses
-            .iter()
-            .filter(|s| s["context"] == "ci-full" && s["creator"]["id"].as_u64() == Some(publisher))
-        {
-            let text = s["description"].as_str().unwrap_or_default();
-            let w: Vec<&str> = text.split_whitespace().collect();
-            if let ["run", run, "attempt", n, "tree", sha] = w[..] {
-                if sha == tree {
-                    if let (Ok(run), Ok(n)) = (run.parse::<u64>(), n.parse::<u32>()) {
-                        // The newest status of an attempt wins (the API lists newest first, `updated_at`
-                        // decides when present): an older pending status never replaces a result.
-                        let ts = s["updated_at"].as_str().unwrap_or("").to_owned();
-                        let ok = s["state"] == "success";
-                        match out.entry(run).or_default().entry(n) {
-                            std::collections::btree_map::Entry::Vacant(v) => {
-                                v.insert((ts, ok));
-                            }
-                            std::collections::btree_map::Entry::Occupied(mut o) => {
-                                // Times decide only when both statuses carry one; otherwise the API's newest-first order stands.
-                                if !ts.is_empty() && !o.get().0.is_empty() && ts > o.get().0 {
-                                    o.insert((ts, ok));
-                                }
-                            }
-                        }
-                    }
-                }
-            }
-        }
-        Ok(out)
+        Ok(super::ci_full::attempts(statuses, &tree, ci_publisher()))
     }
 
     fn attempt(&mut self, run: u64, number: u32) -> Result<Attempt, String> {
@@ -157,7 +142,7 @@ impl<G: Github> GhSource<G> {
         let jobs: Vec<Job> = rows
             .iter()
             .map(|j| Job {
-                name: j["name"].as_str().unwrap_or_default().to_owned(),
+                name: job_name(j["name"].as_str().unwrap_or_default()),
                 conclusion: j["conclusion"].as_str().map(str::to_owned),
                 partial_log: false,
                 tests: vec![],
@@ -173,7 +158,7 @@ impl<G: Github> GhSource<G> {
             } else {
                 0
             },
-            tier: tier_of(&jobs),
+            tier: tier_of(&jobs, &rows),
             jobs,
         })
     }

@@ -118,10 +118,7 @@ pub fn check(fleet: Option<&FleetView<'_>>, exceptions: &[Exception], now: i64) 
         let mut rows: Vec<_> = ledger.rows.iter().collect();
         rows.sort_by_key(|row| &row.entry.key);
         for row in rows {
-            let age = row
-                .not_live_since
-                .filter(|since| (1..=ledger.written_at.min(now)).contains(since))
-                .map(|since| now - since);
+            let age = row.not_live_age(ledger.written_at, now);
             let reason = match (row.entry.state, age) {
                 (Live::Live, _) if row.not_live_since.is_none() => continue,
                 (Live::Live | Live::Unknown, _) | (_, None) => {

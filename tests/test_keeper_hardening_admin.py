@@ -9,12 +9,12 @@ Findings 5-7 (lock/guard/fold-integrity) live in
 ``test_keeper_hardening_guards.py``; the original file was split to stay under
 400 lines.
 """
-import sqlite3
 
 import pytest
 
 from keeper_util import World, defn, seed, to_claimed
 from plangraph.keeper import auth
+from plangraph.keeper.db_errors import INTEGRITY
 from plangraph.keeper.errors import Refused
 from plangraph.keeper.store import iso
 
@@ -117,29 +117,29 @@ def test_audit_auth_failure(w):
 
 def test_audit_log_append_only(w):
     seed(w, [("A", [])])
-    with pytest.raises(sqlite3.DatabaseError):
+    with pytest.raises(INTEGRITY):
         w.store.conn.execute("UPDATE audit_log SET ok=1 WHERE id=1")
-    with pytest.raises(sqlite3.DatabaseError):
+    with pytest.raises(INTEGRITY):
         w.store.conn.execute("DELETE FROM audit_log")
 
 
 def test_audit_findings_append_only(w):
     w.store.conn.execute(
         "INSERT INTO audit_findings(ts,key,code,msg) VALUES('t',NULL,'x','y')")
-    with pytest.raises(sqlite3.DatabaseError):
+    with pytest.raises(INTEGRITY):
         w.store.conn.execute("UPDATE audit_findings SET code='z' WHERE id=1")
-    with pytest.raises(sqlite3.DatabaseError):
+    with pytest.raises(INTEGRITY):
         w.store.conn.execute("DELETE FROM audit_findings")
 
 
 def test_principal_non_revoke_update_aborts(w):
-    with pytest.raises(sqlite3.DatabaseError):
+    with pytest.raises(INTEGRITY):
         w.store.conn.execute("UPDATE principals SET role='router' WHERE name='workerA'")
-    with pytest.raises(sqlite3.DatabaseError):
+    with pytest.raises(INTEGRITY):
         w.store.conn.execute(
             "UPDATE principals SET projects='[\"demo\",\"other\"]'"
             " WHERE name='workerA'")
-    with pytest.raises(sqlite3.DatabaseError):
+    with pytest.raises(INTEGRITY):
         w.store.conn.execute("UPDATE principals SET active=1 WHERE name='workerA'")
 
 
@@ -149,26 +149,6 @@ def test_principal_sql_revoke_allowed_and_token_dies(w):
         auth.authenticate(w.conn, w.tok("workerA"))
     assert exc.value.code == "forbidden"
     auth.revoke(w.conn, "workerB")
-
-
-@pytest.mark.parametrize("sql", [
-    "PRAGMA recursive_triggers=OFF",
-    "PRAGMA foreign_keys=OFF",
-    "PRAGMA trusted_schema=ON",
-    "PRAGMA ignore_check_constraints=ON",
-    "PRAGMA journal_mode=DELETE",
-    "PRAGMA query_only=ON",
-    "PRAGMA schema_version=12345",
-    "PRAGMA writable_schema=ON",
-])
-def test_write_pragmas_denied(w, sql):
-    with pytest.raises(sqlite3.DatabaseError):
-        w.store.conn.execute(sql)
-
-
-def test_read_pragmas_allowed(w):
-    assert w.store.conn.execute("PRAGMA foreign_keys").fetchone() is not None
-    assert w.store.conn.execute("PRAGMA recursive_triggers").fetchone() is not None
 
 
 # =============================================================== finding 10

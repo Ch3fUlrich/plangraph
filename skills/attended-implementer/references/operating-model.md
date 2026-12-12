@@ -75,7 +75,7 @@ off (shadow mode) until stability, cost and speed are proven and the owner switc
   lints once, with small fixes that need no further review. A test run never stands before the first review.
 - The full test suite runs only when a train is prepared for main, once per train, never for a single head.
   A batch's head is checked together with the others of its train, not once per batch.
-- At most twelve native writers run on the workstation, six on the second build host and three on the controller (owner, 2026-12-12, raising D-7204 two- to threefold); the controller is used last.
+- At most twelve native writers run on the workstation, six on the second build host and three on the controller (owner, 2026-12-12, raising D-7204 two- to threefold); the controller is used last. A build host without an explicit limit uses the smaller of one writer per four cores and one per 6 GiB of RAM.
 - Never lower the writer count because a host is the bottleneck (a full build pool, a refused readiness check, a
   missing directory): find the cause and fix it, on the host over SSH where it is host state (back up first), in the
   code through a writer where it is a defect (owner, 2026-12-12). Fill every free place.
@@ -87,6 +87,10 @@ off (shadow mode) until stability, cost and speed are proven and the owner switc
 - A writer's FAST_CHECKS run on the most capable connected host, never on the controller: until spawner placement
   routes writers there, the Run values spell them as `plangraph host-run --host <host id> <worktree> "<command>"`
   (it runs the committed head there in seconds); an in-process writer on the controller does no full test run.
+- Use `plangraph land-train check --repo DIR --base REV --head REV` for the base-pinned train check.
+  Invoke `plangraph review --repo DIR --head SHA --exclude-family FAMILY` for per-job review,
+  `plangraph land-train finish` for rollout, and the installed host-sync unit for `plangraph host-sync run`.
+  Read failures in `site-commands.jsonl` and the routing inbox.
 - Codex writers run on the workstation as `native-codex` cards, never as a spawn with `card.cwd` (that pins the
   run to the controller, where its sandbox allows no SSH, no seats and no test host). The card names `repo`
   (the controller checkout), `base_ref` (the batch branch) and `push_ref`; the spawner ships the commits and

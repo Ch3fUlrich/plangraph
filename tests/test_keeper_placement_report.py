@@ -29,7 +29,7 @@ def test_projection_is_auth_door():
 def keeper(tmp_path, monkeypatch, rules_binary):
     monkeypatch.setattr(bridge, '_bin_env', lambda: {
         'PG_PLACEMENT_RULES_BIN': str(rules_binary)})
-    conn = db.open_db(tmp_path / 'keeper.db', create=True, backend='sqlite')
+    conn = db.open_db(tmp_path / 'keeper.db', create=True)
     auth.add_principal(conn, 'router', 'router', ['project'])
     auth.add_principal(conn, 'reader', 'worker', ['project'])
     yield Store(conn), auth.Principal('router', 'router', ['project'])

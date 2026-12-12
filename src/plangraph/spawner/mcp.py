@@ -25,8 +25,9 @@ from plangraph.spawner import bench_entry, leg_probe, remote_ps
 from plangraph.spawner.base_fresh import run_exit_code, run_settled, settle_runs
 from plangraph.spawner.clients import effective_child_base_url
 from plangraph.spawner.leg_state import leg_status
-from plangraph.spawner.mcp_limits import (SourceGuard, checkout_head, encode_reply, ps_reply, publish_served,
-                                          reload_spawn_sources, running_mcp_pids, served_report)
+from plangraph.spawner.mcp_limits import (RECEIPT_TOOLS, SourceGuard, checkout_head, encode_reply, ps_reply,
+                                          publish_served, reload_spawn_sources, run_receipt, running_mcp_pids,
+                                          served_report)
 from plangraph.spawner.resolver import (
     DEFAULT_FALLBACK_MODELS,
     detect_model_family,
@@ -81,6 +82,8 @@ TOOLS_METADATA = [
                 "run_id": {"type": "string", "description": "Target native run ID"},
                 "host": {"type": "string", "description": "Configured native run host"},
                 "message": {"type": "string", "description": "Steering message or instructions"},
+                "add_items": {"type": "array", "items": {"type": "string"}, "description": "Additional claimed plan-item keys"},
+                "decision": {"type": "string", "description": "Routing decision for added keys"},
             },
             "required": ["message"],
             "anyOf": [{"required": ["job_id"]}, {"required": ["run_id"]}],
@@ -153,6 +156,11 @@ for _verb in ('route', 'ps', 'result'):
             'card': copy.deepcopy(CARD_SCHEMA) if _verb == 'route' else {'type': 'object'}, 'role': {'type': 'string'},
             'run_id': {'type': 'string'}, 'writer_families': {'type': 'array', 'items': {'type': 'string'}}},
             'required': ['card'] if _verb == 'route' else (['run_id'] if _verb == 'result' else [])}})
+
+for _tool in TOOLS_METADATA:
+    if _tool['name'] in RECEIPT_TOOLS:
+        _tool['inputSchema']['properties']['verbose'] = {
+            'type': 'boolean', 'description': 'Return the full run record'}
 
 
 for _tool in TOOLS_METADATA:
@@ -346,8 +354,9 @@ class MCPSpawnerServer:
 
         if name == "plangraph_agent_steer":
             if 'run_id' in arguments:
+                scope = {key: arguments[key] for key in ('add_items', 'decision') if key in arguments}
                 return await asyncio.to_thread(remote_ps.steer_run, self.service, arguments['run_id'],
-                                               arguments['message'], arguments.get('host'))
+                                               arguments['message'], arguments.get('host'), **scope)
             job_id = str(arguments["job_id"])
             message = str(arguments["message"])
             return await self.runner.steer(job_id=job_id, message=message)
@@ -438,13 +447,20 @@ class MCPSpawnerServer:
                     return {'jsonrpc': '2.0', 'id': req_id, 'error': {
                         'code': -32602 if result.get('refusal') in ('ParameterRefused', 'BenchRequired', 'BenchDataError') else -32000, 'message': result.get('error', 'benchmark rows missing'),
                         'data': {'type': result.get('refusal', 'SpawnRefused'), 'exit_code': exit_code, 'legs': result.get('legs', []),
-                                 'run_id': result.get('run_id')}}}
+                                 'run_id': result.get('run_id'),
+                                 **({'retry_at': result['retry_at']} if 'retry_at' in result else {})}}}
+                compact = tool_name in RECEIPT_TOOLS and tool_args.get('verbose') is not True
+                if compact:
+                    result = run_receipt(result, self.service.state)
+                text = json.dumps(result, indent=2)
+                if compact and text.count('\n') >= 40:
+                    text = json.dumps(result, separators=(',', ':'))
                 return {
                     "jsonrpc": "2.0",
                     "id": req_id,
                     "result": {
                         "content": [
-                            {"type": "text", "text": json.dumps(result, indent=2)}
+                            {"type": "text", "text": text}
                         ],
                         "isError": False,
                     },
@@ -514,24 +530,44 @@ async def keep_current(server, interval) -> None:
             server._reload_error = f'{type(exc).__name__}: {exc}'[:300]
 
 
-async def run_stdio_server() -> None:
-    """Run MCP server over standard input and output."""
-    server = MCPSpawnerServer()
+async def parent_departed(parent):
+    """Wait for Linux to reparent a server whose client process exited."""
     import os
+    while os.getppid() == parent:
+        await asyncio.sleep(0.5)
+
+
+async def run_stdio_server() -> None:
+    """Run MCP server until standard input closes or the Linux parent exits."""
+    import os
+
+    parent = os.getppid() if sys.platform == 'linux' else None
+    server = MCPSpawnerServer()
     refresher = asyncio.create_task(keep_current(server, float(os.environ.get('PLANGRAPH_MCP_RELOAD_S', '60'))))
-    # connect_read_pipe cannot serve an inherited stdin on Windows: the Proactor loop fails inside
-    # a transport callback and the awaiting reader hangs forever. A private reader, not
-    # sys.stdin.buffer, because a daemon thread holding that lock can abort interpreter shutdown.
+    # A private reader lets the process exit even when the daemon thread is
+    # blocked on an inherited stdin, including on Windows.
     stdin = open(sys.stdin.fileno(), 'rb', closefd=False)
 
-    try:
+    async def serve():
         while line := await _read_line(stdin):
             reply = await stdio_reply(server, line)
             if reply is not None:
                 sys.stdout.write(reply + '\n')
                 sys.stdout.flush()
+
+    reader = asyncio.create_task(serve())
+    watcher = asyncio.create_task(parent_departed(parent)) if parent is not None else None
+    try:
+        if watcher is None:
+            await reader
+        else:
+            done, _ = await asyncio.wait({reader, watcher}, return_when=asyncio.FIRST_COMPLETED)
+            for task in done:
+                task.result()
     finally:
-        refresher.cancel()
+        for task in (refresher, reader, watcher):
+            if task is not None:
+                task.cancel()
 
 
 def served_main(state=None, report=None) -> int:
@@ -557,4 +593,7 @@ def served_main(state=None, report=None) -> int:
 if __name__ == "__main__":
     if '--served-sha' in sys.argv[1:]:
         raise SystemExit(served_main())
+    import os
+    from plangraph._loaded_identity import linux_tool_path
+    os.environ['PATH'] = linux_tool_path(os.environ.get('PATH', os.defpath))
     asyncio.run(run_stdio_server())

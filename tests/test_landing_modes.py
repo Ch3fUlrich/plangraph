@@ -10,6 +10,7 @@ landed; train-pr-merge that no longer merges; single-pr that lands a train of se
 that lands; a landing with no mode in its receipt or telemetry row; a changed setting that changes nothing.
 """
 import json
+import os
 import shutil
 import sqlite3
 import sys
@@ -55,16 +56,16 @@ def rows(env):
 @pytest.fixture
 def journal(env):
     path = env.tmp / "keeper.db"
-    db = open_db(path, create=True, backend="sqlite")
+    db = open_db(path, create=True)
     add_principal(db, "lander", "router", [])
     db.close()
     env.env.update(PLANGRAPH_ENV_FILE=str(env.tmp / "keeper.env"), JOURNAL_DB=str(path),
+                   PG_DSN=os.environ["PG_DSN"],
                    JOURNAL_SWEEP_LOG=str(env.tmp / "sweep"), JOURNAL_LANE_LOG=str(env.tmp / "lane"),
                    JOURNAL_ORDER_LOG=str(env.tmp / "order"),
                    PG_LANE_STATE=str(env.tmp / "lanestate"))
     binary = env.stubs / "plangraph"
-    binary.write_text("""#!/usr/bin/env python3
-import json, os, subprocess, sys
+    binary.write_text(f"#!{sys.executable}\n" """import json, os, subprocess, sys
 from pathlib import Path
 from plangraph.keeper.auth import Principal
 from plangraph.keeper.db import open_db
@@ -83,7 +84,7 @@ if args == ['landing', 'journal']:
             body.pop('receipt_inputs', None)
     if body['action'] == 'landed' and os.environ.get('INTERRUPT_LANDING'):
         sys.exit('interrupted before saving the part outcomes')
-    db = open_db(os.environ['JOURNAL_DB'], backend='sqlite')
+    db = open_db(os.environ['JOURNAL_DB'])
     cfg = Path.home() / '.config/plangraph/keeper.json'
     mirror = json.loads(cfg.read_text()).get('spawner_records_dir') if cfg.is_file() else None
     store = Store(db, ctx={'spawner_records': SpawnerRecordAdapter(mirror)})
@@ -116,7 +117,7 @@ else:
     sweep.chmod(0o755)
 
     def request(action="show", **fields):
-        db = open_db(path, backend="sqlite")
+        db = open_db(path)
         try:
             return Store(db).land(Principal("lander", "router", []),
                                   dict(repo=env.state["repo"], pr=100, action=action, **fields))
@@ -292,7 +293,7 @@ def test_settlement_deploys_before_merge_close_and_an_applied_failed_first_run_s
     del env.env["INTERRUPT_LANDING"]
     failed = env.run("settle")
     assert failed.returncode == 1 and "first run of pg-x.service" in failed.stderr, failed.stderr
-    assert journal()["train"]["open_steps"] == ["close_parts", "host_sync", "cleanup"]
+    assert journal()["train"]["open_steps"] == ["deploy", "close_parts", "host_sync", "cleanup"]
     assert (env.tmp / "order").read_text().splitlines() == ["land-train deploy-train apply"]
 
     del env.env["DEPLOY_FAIL"]
@@ -300,6 +301,7 @@ def test_settlement_deploys_before_merge_close_and_an_applied_failed_first_run_s
     assert resumed.returncode == 0, resumed.stderr
     assert journal()["train"]["open_steps"] == []
     assert (env.tmp / "order").read_text().splitlines()[1:] == ["land-train deploy-train apply", "merge-close apply"]
+    assert journal()["train"]["deploy"] == {"outcome": "applied"}
 
 
 def test_a_failed_deploy_dry_run_never_stops_settlement(env, journal):

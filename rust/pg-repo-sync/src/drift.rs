@@ -10,7 +10,8 @@ pub struct Policy {
     pub names: Vec<String>,
     pub emails: Vec<String>,
 }
-pub fn git(repo: &Path, args: &[&str]) -> Command {
+/// Construct a bounded Git operation without inherited Git context.
+fn git_command(repo: &Path) -> Command {
     let mut cmd = Command::new("git");
     for (key, _) in std::env::vars_os() {
         if key.to_string_lossy().starts_with("GIT_") {
@@ -18,17 +19,31 @@ pub fn git(repo: &Path, args: &[&str]) -> Command {
         }
     }
     cmd.arg("-C").arg(repo);
-    if args.first() != Some(&"config") {
-        cmd.args(["-c", "core.hooksPath=/dev/null"]);
-    }
-    cmd.args(args)
-        .env("GIT_TERMINAL_PROMPT", "0")
+    cmd.env("GIT_TERMINAL_PROMPT", "0")
         .env("GIT_OPTIONAL_LOCKS", "0")
         .stdin(Stdio::null())
         .stdout(Stdio::null())
         .stderr(Stdio::null());
     cmd
 }
+
+/// Read or sync Git using the existing unattended inspection policy.
+pub fn git(repo: &Path, args: &[&str]) -> Command {
+    let mut cmd = git_command(repo);
+    if args.first() != Some(&"config") {
+        cmd.args(["-c", "core.hooksPath=/dev/null"]);
+    }
+    cmd.args(args);
+    cmd
+}
+
+/// Run a recovery Git operation with its configured hooks.
+pub fn git_with_hooks(repo: &Path, args: &[&str]) -> Command {
+    let mut cmd = git_command(repo);
+    cmd.args(args);
+    cmd
+}
+
 pub fn output(repo: &Path, args: &[&str]) -> Result<std::process::Output, Option<i32>> {
     bounded(git(repo, args))
 }

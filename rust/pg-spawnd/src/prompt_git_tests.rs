@@ -581,3 +581,22 @@ fn group_file_list_and_diff_use_the_merge_base_range_when_the_base_advanced() {
     );
     std::fs::remove_dir_all(root).unwrap();
 }
+
+#[test]
+fn lab_checks_the_resolved_diff_when_no_paths_are_listed_on_the_card() {
+    let (root, repo, diff) = fixture();
+    let lab = crate::lab::Lab {
+        enabled: true,
+        deny_paths: vec!["file".into()],
+        ..Default::default()
+    };
+    let card = serde_json::json!({"diff_ref": diff});
+    let repos = std::collections::BTreeMap::from([("repo".into(), repo)]);
+    let outcome = crate::lab::guard_prompt_with(&lab, &card, &repos);
+    std::fs::remove_dir_all(root).unwrap();
+    assert!(outcome
+        .unwrap_err()
+        .into_error_data()
+        .message
+        .contains("denied data path"));
+}

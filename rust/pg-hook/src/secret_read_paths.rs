@@ -7,10 +7,14 @@ struct SecretPaths {
     home_relative: Vec<String>,
     config_home_relative: Vec<String>,
     session_guard_extra_home_relative: Vec<String>,
+    session_guard_public_config_relative: Vec<String>,
 }
 
 /// Resolve home and absolute config-home entries from the versioned path policy.
-fn session_guard_paths(home: &Path, xdg_config_home: Option<&Path>) -> Vec<PathBuf> {
+fn session_guard_paths(
+    home: &Path,
+    xdg_config_home: Option<&Path>,
+) -> (Vec<PathBuf>, Vec<PathBuf>) {
     let policy: SecretPaths = serde_json::from_str(include_str!(
         "../../../src/plangraph/config/secret_paths.json"
     ))
@@ -22,6 +26,7 @@ fn session_guard_paths(home: &Path, xdg_config_home: Option<&Path>) -> Vec<PathB
         .chain(&policy.session_guard_extra_home_relative)
         .map(|path| home.join(path))
         .collect::<Vec<_>>();
+    let mut public = Vec::new();
     for root in std::iter::once(default.as_path())
         .chain(xdg_config_home.filter(|path| path.is_absolute() && *path != default))
     {
@@ -31,23 +36,32 @@ fn session_guard_paths(home: &Path, xdg_config_home: Option<&Path>) -> Vec<PathB
                 .iter()
                 .map(|path| root.join(path)),
         );
+        let canonical = std::fs::canonicalize(root).unwrap_or_else(|_| root.to_path_buf());
+        public.extend(
+            policy
+                .session_guard_public_config_relative
+                .iter()
+                .map(|path| canonical.join(path)),
+        );
     }
-    paths
+    (paths, public)
 }
 
 const MAX_WALK: usize = 4096;
 
 /// The host facts a path check needs.
+#[derive(Clone)]
 pub struct Context {
     home: PathBuf,
     xdg: PathBuf,
     cwd: PathBuf,
     pub(super) deny: Vec<PathBuf>,
+    public: Vec<PathBuf>,
 }
 
 impl Context {
     pub(super) fn new(home: &Path, xdg_config_home: Option<&Path>, cwd: &Path) -> Self {
-        let mut deny = session_guard_paths(home, xdg_config_home);
+        let (mut deny, public) = session_guard_paths(home, xdg_config_home);
         // A symlinked home must not hide a denied path: add the resolved spelling too.
         let resolved: Vec<PathBuf> = deny
             .iter()
@@ -61,6 +75,7 @@ impl Context {
                 .unwrap_or_else(|| home.join(".config")),
             cwd: cwd.to_path_buf(),
             deny,
+            public,
         }
     }
 
@@ -79,9 +94,32 @@ impl Context {
         text
     }
 
+    /// Follow a literal shell directory change when its destination exists.
+    pub(super) fn chdir(&mut self, args: &[String]) {
+        let mut args = args
+            .iter()
+            .skip_while(|arg| matches!(arg.as_str(), "-L" | "-P"));
+        let word = match args.next().map(String::as_str) {
+            Some("--") => args.next().map_or("~", String::as_str),
+            Some(word) if !word.starts_with('-') => word,
+            None => "~",
+            _ => return,
+        };
+        let path = self.cwd.join(self.expand(word));
+        if args.next().is_none() && path.is_dir() {
+            self.cwd = normalize(&path);
+        }
+    }
+
     /// Match a pathname as written or through a symlink to a protected location.
     fn denied(&self, path: &Path) -> bool {
         let resolved = std::fs::canonicalize(path).ok();
+        if resolved
+            .as_ref()
+            .is_some_and(|real| self.public.contains(real))
+        {
+            return false;
+        }
         self.deny.iter().any(|denied| {
             path.starts_with(denied)
                 || resolved

@@ -1,3 +1,5 @@
+#![cfg(unix)]
+
 #[cfg(test)]
 #[path = "../../test_support/python.rs"]
 mod test_python;
@@ -7,6 +9,50 @@ use review_support::*;
 use serde_json::Value;
 use std::{fs, path::PathBuf, process::Command};
 use tempfile::TempDir;
+
+/// Route with a caller's additional family exclusion and the writer exclusion together.
+#[test]
+fn explicit_family_exclusion_preserves_the_writer_exclusion() {
+    let (tmp, work, _, base) = init_repo_with_origin();
+    fs::write(work.join("example.rs"), "pub fn example() {}\n").unwrap();
+    git(&work, &["add", "example.rs"]);
+    git(&work, &["commit", "-m", "feature\n\nWriter: gpt run-1"]);
+    let head = git(&work, &["rev-parse", "HEAD"]);
+    let state = tmp.path().join("state");
+    let log = tmp.path().join("spawner.jsonl");
+    let mock = write_mock_spawner(tmp.path(), &state, &log, "pass");
+    let run = Command::new(plangraph_bin())
+        .args([
+            "review",
+            "--repo",
+            work.to_str().unwrap(),
+            "--base",
+            &base,
+            "--head",
+            &head,
+            "--exclude-family",
+            "google",
+            "--no-fetch",
+            "--dry-run",
+        ])
+        .env("PLANGRAPH_SPAWNER_CMD", mock)
+        .env("PYTHONPATH", repo_root().join("src"))
+        .env("XDG_STATE_HOME", tmp.path().join("site-state"))
+        .output()
+        .unwrap();
+    assert!(
+        run.status.success(),
+        "{}",
+        String::from_utf8_lossy(&run.stderr)
+    );
+    let route = fs::read_to_string(log).unwrap();
+    let event: Value = serde_json::from_str(route.lines().next().unwrap()).unwrap();
+    assert_eq!(event["verb"], "route");
+    assert_eq!(
+        event["writer_families"],
+        serde_json::json!(["openai", "google"])
+    );
+}
 
 #[test]
 fn stale_head_is_refused() {
@@ -202,8 +248,8 @@ fn writer_families_extracted_from_trailers_and_fallback() {
     );
 }
 
-#[test]
-fn oversize_diff_splits_across_seats_and_single_oversize_file_refuses() {
+/// A three-directory package sized to split into one file per review part.
+fn three_review_parts() -> (TempDir, PathBuf, String, String) {
     let (tmp, work, _bare, base_sha) = init_repo_with_origin();
     git(&work, &["checkout", "-b", "feat"]);
     fs::create_dir_all(work.join("alpha")).unwrap();
@@ -217,6 +263,73 @@ fn oversize_diff_splits_across_seats_and_single_oversize_file_refuses() {
     git(&work, &["add", "."]);
     git(&work, &["commit", "-m", "split\n\nWriter: gemini run-1"]);
     let head_sha = git(&work, &["rev-parse", "HEAD"]);
+    (tmp, work, base_sha, head_sha)
+}
+
+#[test]
+fn each_split_part_requires_the_two_routed_seats() {
+    for (mode, expected_second) in [
+        ("split_pair", Some("opencode-go-subq-savant")),
+        ("split_pair_capped", Some("opencode-go-deepseek-v4-flash")),
+        ("split_pair_missing", None),
+    ] {
+        let (tmp, work, base_sha, head_sha) = three_review_parts();
+        let state = tmp.path().join("state");
+        let log = tmp.path().join("spawner.jsonl");
+        let mock = write_mock_spawner(tmp.path(), &state, &log, mode);
+        let approval = tmp.path().join("approval.txt");
+        let out = Command::new(plangraph_bin())
+            .args([
+                "review",
+                "--repo",
+                work.to_str().unwrap(),
+                "--base",
+                &base_sha,
+                "--head",
+                &head_sha,
+                "--state",
+                state.to_str().unwrap(),
+                "--approval",
+                approval.to_str().unwrap(),
+                "--no-fetch",
+                "--seats",
+            ])
+            .env("PLANGRAPH_SPAWNER_CMD", &mock)
+            .env("PYTHONPATH", repo_root().join("src"))
+            .output()
+            .unwrap();
+        let stdout = String::from_utf8_lossy(&out.stdout);
+        let stderr = String::from_utf8_lossy(&out.stderr);
+        if let Some(second) = expected_second {
+            assert!(out.status.success(), "{mode}: {stdout} {stderr}");
+            let rows: Vec<_> = stdout
+                .lines()
+                .filter(|line| line.starts_with("SEAT "))
+                .collect();
+            assert_eq!(rows.len(), 6, "{mode}: {stdout}");
+            for slot in 1..=3 {
+                let marker = format!("SEAT {slot}/3 ");
+                let group: Vec<_> = rows.iter().filter(|row| row.starts_with(&marker)).collect();
+                assert_eq!(group.len(), 2, "{mode}: {stdout}");
+                assert!(group
+                    .iter()
+                    .any(|row| row.contains("leg=opencode-go-muse-ember")));
+                assert!(group
+                    .iter()
+                    .any(|row| row.contains(&format!("leg={second}"))));
+            }
+            assert!(approval.is_file(), "{mode}: {stdout} {stderr}");
+        } else {
+            assert!(!out.status.success(), "{mode}: {stdout} {stderr}");
+            assert!(!approval.exists());
+            assert!(format!("{stdout}{stderr}").contains("verdict=MISSING second family"));
+        }
+    }
+}
+
+#[test]
+fn oversize_diff_splits_across_seats_and_single_oversize_file_refuses() {
+    let (tmp, work, base_sha, head_sha) = three_review_parts();
 
     let state = tmp.path().join("state");
     let log = tmp.path().join("spawner.jsonl");
@@ -473,6 +586,15 @@ fn review_with_mode(
     mode: &str,
     files: &[(&str, &[u8])],
 ) -> (std::process::Output, PathBuf, PathBuf, TempDir) {
+    review_with_options(mode, files, &[])
+}
+
+/// Run the review CLI against a fixture diff with any extra review options.
+fn review_with_options(
+    mode: &str,
+    files: &[(&str, &[u8])],
+    options: &[&str],
+) -> (std::process::Output, PathBuf, PathBuf, TempDir) {
     let (tmp, work, _bare, base_sha) = init_repo_with_origin();
     git(&work, &["checkout", "-b", "feat"]);
     for (name, body) in files {
@@ -504,9 +626,30 @@ fn review_with_mode(
         ])
         .env("PLANGRAPH_SPAWNER_CMD", &mock)
         .env("PYTHONPATH", repo_root().join("src"))
+        .args(options)
         .output()
         .unwrap();
     (out, approval, log, tmp)
+}
+
+/// A split diff still delegates family selection for every part to spawner seats.
+#[test]
+fn split_review_requests_distinct_seats_for_every_part() {
+    let body = format!("// {}\n", "a".repeat(260));
+    let files = [("a.rs", body.as_bytes()), ("b.rs", body.as_bytes())];
+    let (out, _, log, _tmp) = review_with_options("split_pair", &files, &["--seats"]);
+    assert!(out.status.success(), "{out:?}");
+    let rows: Vec<Value> = fs::read_to_string(log)
+        .unwrap()
+        .lines()
+        .map(|line| serde_json::from_str(line).unwrap())
+        .filter(|row: &Value| row["verb"] == "spawn")
+        .collect();
+    assert_eq!(rows.len(), 2, "{rows:?}");
+    assert!(
+        rows.iter().all(|row| row["seats_requested"] == true),
+        "{rows:?}"
+    );
 }
 
 #[test]
@@ -717,3 +860,47 @@ fn check_late_verdict(status: &str, code: i32, answer: &str, expected: &str) {
 
 #[path = "review_cmd/late.rs"]
 mod late;
+
+#[test]
+fn missing_bound_verdict_retries_once_and_reports_the_first_cause() {
+    for (mode, reason) in [
+        ("retry_wrong_head", "review_head_mismatch"),
+        ("retry_auth", "auth_required"),
+    ] {
+        let (tmp, work, _, base) = init_repo_with_origin();
+        fs::write(work.join("change.rs"), "pub fn change() {}\n").unwrap();
+        git(&work, &["add", "change.rs"]);
+        git(&work, &["commit", "-m", "change\n\nWriter: gemini run-1"]);
+        let head = git(&work, &["rev-parse", "HEAD"]);
+        let state = tmp.path().join("state");
+        let log = tmp.path().join("spawner.jsonl");
+        let mock = write_mock_spawner(tmp.path(), &state, &log, mode);
+        let out = Command::new(plangraph_bin())
+            .args(["review", "--repo"])
+            .arg(&work)
+            .args(["--base", &base, "--head", &head, "--no-fetch", "--state"])
+            .arg(&state)
+            .env("PLANGRAPH_SPAWNER_CMD", mock)
+            .env("PYTHONPATH", repo_root().join("src"))
+            .output()
+            .unwrap();
+        let stdout = String::from_utf8_lossy(&out.stdout);
+        assert!(
+            out.status.success(),
+            "{stdout}\n{}",
+            String::from_utf8_lossy(&out.stderr)
+        );
+        assert!(stdout.contains(reason), "{stdout}");
+        if mode == "retry_auth" {
+            assert!(stdout.contains("fixture-worker"), "{stdout}");
+        }
+        assert!(stdout.contains("leg=alternate"), "{stdout}");
+        assert_eq!(
+            fs::read_to_string(log)
+                .unwrap()
+                .matches("\"verb\": \"spawn\"")
+                .count(),
+            2
+        );
+    }
+}

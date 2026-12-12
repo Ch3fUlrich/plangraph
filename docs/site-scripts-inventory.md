@@ -102,7 +102,7 @@ are one-shot launch, review, merge and row-writing scripts of finished sessions.
 | Script | Purpose | Class |
 |---|---|---|
 | `kit-20261204/ws-test.sh` | run commands on the workstation from a checkout's HEAD (bundle, scratch worktree) | PORT, done: `plangraph host-run` |
-| `kit-20261204/batch-check.sh` | tests, clippy and fmt of the crates and Python tests a fix changes, via ws-test | PORT: `plangraph host-run` + `fast-checks` selector |
+| `kit-20261204/batch-check.sh` | tests, clippy and fmt of the crates and Python tests a fix changes, via ws-test | `plangraph land-train check` for the base-pinned train check, and `plangraph host-run` with the `fast-checks` selector for affected tests |
 | `kit-20261204/train-check.sh` | commit gate, file size, scrub and changelog gates of a train tip in a scratch worktree | PORT: pre-push gates of `plangraph land` |
 | `rollout/rollout.sh` (1558) | landing runbook as code, journaled 12 steps | PORT: `plangraph land finish` (landing work), steps below |
 | `rollout/test-rollout.sh` (1077) | its shell tests | DELETE with rollout.sh (Rust tests replace them) |
@@ -110,7 +110,7 @@ are one-shot launch, review, merge and row-writing scripts of finished sessions.
 | `codex-start.py`, `codex-steer.py`, `kit-20261203c/codex_interrupt.py` | Codex app-server client: start, steer, interrupt a thread | PORT: coordinator client in the spawner |
 | `kit-20261204/{auto-pass,code-seat,collect-seats,fix-review,fresh,head_checkout,seat_text,spawn-spec-seats}.py`, `kit-20261203c/{seat_out.py,seats_pass.sh}` | spawn review seats, collect verdicts | DELETE: `plangraph review` + `plangraph_agent_spawn` |
 | `kit-20261204/rotate.py` | start a coordinator successor | DELETE: `plangraph_session_relaunch` |
-| `kit-20261204/reap-runs.sh` | remove clean worktrees of old runs | DELETE: `pg-worktree-sweep` |
+| `kit-20261204/reap-runs.sh` | remove clean worktrees of old runs | DELETE on rollout: scheduled `pg-disk-hygiene` |
 | `kit-20261203c/{ws-batch-start,ws-runs}.sh`, `ci-fails.sh` | start or list spawner runs on the workstation; failed CI lines | DELETE: spawner `--host`, `ps --all-hosts`; `plangraph ci-watch` |
 | `kit-20261204/resume7.sh`, `kit-20261203c/{run-step,retrailer}.sh`, `{batch_prio,p9_uncovered,mk_lesson_items}.py`, `dup-tools/*` (15) | rollout resumes, one-shot reports and duplicate scans | DELETE |
 

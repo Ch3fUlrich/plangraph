@@ -1,0 +1,1 @@
+- Keep the sandbox probe fixture's Codex substitution local to the harness resolver so Git still resolves to the real executable.

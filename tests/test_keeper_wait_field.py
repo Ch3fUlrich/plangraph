@@ -5,7 +5,6 @@ payload in ``store_create._defined_payload`` makes
 ``test_edit_wait_and_integrity`` fail (``verify_integrity`` reports a
 ``cache_mismatch`` on ``wait`` after an edit).
 """
-import sqlite3
 
 import pytest
 import yaml
@@ -85,10 +84,7 @@ def test_waits_on_operator_derived(w):
 
 def test_tampered_wait_is_an_integrity_problem(w):
     w.store.edit_definition(w.p("router"), "demo:A", {"wait": "task"})
-    raw = sqlite3.connect(str(w.path))
-    raw.execute("UPDATE items SET wait='forged' WHERE key='demo:A'")
-    raw.commit()
-    raw.close()
+    w.conn.execute("UPDATE items SET wait='forged' WHERE key='demo:A'")
     assert [(p["field"], p["expected"], p["got"])
             for p in verify_integrity(w.conn)] == [("wait", "task", "forged")]
 
@@ -109,17 +105,3 @@ def test_importer_validates_wait(tmp_path):
     with pytest.raises(Refused) as exc:
         importer.load_dir(tmp_path)
     assert "wait" in exc.value.msg
-
-
-def test_existing_database_gains_wait(tmp_path):
-    path = tmp_path / "old.db"
-    kdb.open_db(path, create=True).close()
-    raw = sqlite3.connect(str(path))
-    raw.execute("ALTER TABLE items DROP COLUMN wait")
-    raw.commit()
-    raw.close()
-    for _ in range(2):  # the second open is a no-op
-        conn = kdb.open_db(path)
-        cols = {r[1] for r in conn.execute("PRAGMA table_info(items)")}
-        assert "wait" in cols
-        conn.close()

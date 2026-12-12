@@ -291,7 +291,7 @@ def test_agy_claude_fallback_writer_needs_its_client_when_codex_is_limited():
     from plangraph.planner.routing import plan_spawn
     card = {"estimate_tokens": 20000, "risk_tags": []}
     served = plan_spawn(card, role="implement", leg_reader=codex_limited, installed=ALL)
-    assert served.first_leg.id == "claude-sonnet-5-5-high"   # D-6652: native Sonnet serves while Codex is limited
+    assert served.first_leg.id == "agy-claude-sonnet-5-5-high"
     agy = next(leg for leg in served.legs if leg.id == "agy-claude-sonnet-5-5-high")
     assert agy.harness == "agy"
     missing = plan_spawn(card, role="implement", leg_reader=codex_limited, installed=NONE)

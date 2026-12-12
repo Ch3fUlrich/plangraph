@@ -1,0 +1,1 @@
+- Require an active cutover, a live GO and a quiescent predecessor before the urgent timing model can recover into a replacement session.

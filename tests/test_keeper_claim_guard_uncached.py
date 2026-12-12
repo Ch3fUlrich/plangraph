@@ -13,7 +13,7 @@ from plangraph.keeper.evidence_decisions import DecisionsAdapter
 
 @pytest.fixture
 def scenario(tmp_path):
-    world = World(tmp_path, backend="sqlite")
+    world = World(tmp_path)
     path = tmp_path / "decisions.md"
     path.write_text("| D-1 | scope | initial |\n| D-9 | scope | demo:B |\n")
     adapter = DecisionsAdapter(path)

@@ -29,7 +29,7 @@ fn job_views_controls_and_health() {
     assert_eq!(health["placement"], "off");
     assert_eq!(health["catalog_models_count"], 0);
     assert_eq!(health["gateway_default_url"], "");
-    let job = payload(f.call("status", json!({"job_id":r["job_id"]})));
+    let job = payload(f.call("status", json!({"job_id":r["job_id"],"verbose":true})));
     let mut keys: Vec<_> = job
         .as_object()
         .unwrap()
@@ -42,19 +42,22 @@ fn job_views_controls_and_health() {
     assert_eq!(job["model_or_combo"], "m");
     assert_eq!(job["served_model"], "unwitnessed");
     assert_eq!(job["command"], json!([]));
-    assert_eq!(payload(f.call("status", json!({})))["jobs"], json!([job]));
+    assert_eq!(
+        payload(f.call("status", json!({"verbose":true})))["jobs"],
+        json!([job])
+    );
     assert_eq!(
         payload(f.call("steer", json!({"job_id":r["job_id"],"message":"hi"})))["error"],
         "stdin closing"
     );
     let began = std::time::Instant::now();
-    let cancelled = payload(f.call("cancel", json!({"run_id":r["run_id"]})));
+    let cancelled = payload(f.call("cancel", json!({"run_id":r["run_id"],"verbose":true})));
     assert!(began.elapsed().as_secs_f64() < 5.0);
     assert_eq!(cancelled["status"], "cancelled");
     assert_eq!(cancelled["exit_code"], 1);
     assert_eq!(cancelled["reason"], "cancelled");
     assert_eq!(
-        payload(f.call("cancel", json!({"run_id":r["run_id"]}))),
+        payload(f.call("cancel", json!({"run_id":r["run_id"],"verbose":true}))),
         cancelled
     );
     assert_eq!(
@@ -67,7 +70,7 @@ fn job_views_controls_and_health() {
     );
     let dry = payload(f.call("spawn", json!({"prompt":"p","card":{"x":1},"dry_run":true})));
     assert_eq!(
-        payload(f.call("status", json!({"job_id":dry["job_id"]})))["dry_run"],
+        payload(f.call("status", json!({"job_id":dry["job_id"],"verbose":true})))["dry_run"],
         true
     );
     let health = payload(f.call("health", json!({})));
@@ -147,7 +150,7 @@ fn completed_cancel_preserves_record() {
     let record = payload(f.spawn(2.0));
     assert_eq!(record["status"], "completed");
     assert_eq!(
-        payload(f.call("cancel", json!({"run_id":record["run_id"]}))),
+        payload(f.call("cancel", json!({"run_id":record["run_id"],"verbose":true}))),
         record
     );
 }

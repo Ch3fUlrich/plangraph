@@ -1,0 +1,5 @@
+Rust builds reuse earlier work on every host: `configuration/rust_build.toml` turns incremental compilation on and sets the jobs per build (threads over running builds, at least two while the builds fit the threads), one builder in `pg_worker_core::rust_build` serves writers, fast checks and the cargo pool, `plangraph setup apply`, host-sync and `doctor site` carry and check the host's settings, and the `rust-builds` skill tells agents how to build.
+
+A native writer run now owns one warm cargo target (`run-<id>` in the pool root of the build target): seeded by copy from an idle slot whose leases and cargo locks it holds during the copy, cold when none is idle, never waiting for a slot, reused on resume, removed when the run completes and swept by the pool hygiene when long dead.
+
+The Python seat and check environment asks `plangraph rust-build env` for its cargo settings, so the Python side holds no copy of the builder; the configured incremental value always replaces a caller's, and a target in use is stamped at the start and end of each turn so the pool sweep keeps its warm cache.

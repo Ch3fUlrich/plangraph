@@ -1,22 +1,86 @@
 use super::main_freeze::Diagnosis;
 use super::{Result, Sighting, Task};
 use sha2::{Digest, Sha256};
+use std::collections::BTreeMap;
 
 const MAX_SIGHTINGS: usize = 20;
+pub(super) const JOB_FAILURE: &str = "<job-failure>";
+pub(super) const WORKFLOW_JOB: &str = "<workflow>";
 
-/// Stable keeper key for a failing `(repo, head, test)` signature.
+/// Stable keeper key for a failure signature on a repository and tracked ref.
 pub(super) fn fix_key(repo: &str, head: &str, test: &str) -> String {
     let digest = Sha256::digest(format!("{repo}\0{head}\0{test}").as_bytes());
     format!("plangraph:CI-FIX-{digest:x}")
 }
 
-/// First diagnosed failing test, or `<job-failure>` when no test name was extracted.
-pub(super) fn test_name(diagnosis: &Diagnosis) -> String {
-    diagnosis
-        .tests
-        .first()
-        .cloned()
-        .unwrap_or_else(|| "<job-failure>".into())
+/// Pick a named test or identify the failed job when the logs contain no test name.
+pub(super) fn diagnosed_failure(diagnosis: &Diagnosis) -> (&str, &str) {
+    match diagnosis.tests.first() {
+        Some(test) => ("main", test),
+        None => (
+            diagnosis
+                .jobs_without_tests
+                .first()
+                .map_or(WORKFLOW_JOB, String::as_str),
+            JOB_FAILURE,
+        ),
+    }
+}
+
+/// Build a test or job key without querying the task ledger.
+fn failure_key(repo: &str, head: &str, job: &str, test: &str) -> String {
+    if test == JOB_FAILURE {
+        fix_key(repo, head, &format!("{JOB_FAILURE}\0{job}"))
+    } else {
+        fix_key(repo, head, test)
+    }
+}
+
+/// Identify main rows for this repository, including legacy job and episode keys.
+pub(super) fn belongs_to_main(repo: &str, task: &Task) -> bool {
+    if task.head != "main" || task.pr.is_some() {
+        return false;
+    }
+    let key = failure_key(repo, "main", &task.job, &task.test);
+    let legacy = fix_key(repo, "main", &task.test);
+    [key, legacy]
+        .iter()
+        .any(|key| matches_episode(&task.key, key))
+}
+
+/// Match a persisted fix key at its base or in a subsequent episode.
+pub(super) fn matches_episode(key: &str, base: &str) -> bool {
+    key.strip_prefix(base)
+        .is_some_and(|suffix| suffix.is_empty() || suffix.starts_with("-e"))
+}
+
+/// Share an open key across the scanner and main-freeze, including older ledger rows.
+pub(super) fn observed_key(
+    repo: &str,
+    head: &str,
+    job: &str,
+    test: &str,
+    tasks: &BTreeMap<String, Task>,
+) -> (String, bool) {
+    let key = failure_key(repo, head, job, test);
+    if tasks.contains_key(&key) {
+        return (key, true);
+    }
+    let prefix = format!("{key}-e");
+    if let Some((existing, _)) = tasks
+        .range(prefix.clone()..)
+        .next()
+        .filter(|(existing, _)| existing.starts_with(&prefix))
+    {
+        return (existing.clone(), true);
+    }
+    if test == JOB_FAILURE {
+        let legacy = fix_key(repo, head, test);
+        if tasks.get(&legacy).is_some_and(|row| row.job == job) {
+            return (legacy, true);
+        }
+    }
+    (key, false)
 }
 
 /// Preserves prior sightings from `old` and appends `task`'s run once, keeping the newest 20.

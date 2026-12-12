@@ -1,13 +1,5 @@
-"""Make the ``src/`` layout importable without an install step.
-
-With ``PG_KEEPER_BACKEND=postgres`` (the CI ``pytest-postgres`` job) the keeper runs on
-Postgres, so tests that open the keeper's SQLite file directly cannot run and are
-left out; the contract tests that read the SQLite file are deselected by name (the
-frozen suite stays untouched).  Their coverage on Postgres: ``tests/test_keeper_http_events.py``
-re-checks the chain over HTTP (head after each write == sha256(previous head + event)) plus
-``admin verify``, and ``tests/test_keeper_pg_parity.py`` compares every (seq, hash) pair and the
-head against SQLite through the adapter.
-"""
+"""Share test fixtures and select explicitly named PostgreSQL skips."""
+import json
 import re
 import hashlib
 import atexit
@@ -19,6 +11,7 @@ import sys
 import tempfile
 import threading
 from contextlib import contextmanager
+from functools import cache
 import pytest
 from pathlib import Path
 from _split_ci_environment import (git_config_guard, _test_environment, _clear_inherited_git_environment,
@@ -32,6 +25,31 @@ from _stray_git_guard import no_git_outside_tmp_path, settings_root_ceiling, Sha
 _clear_inherited_git_environment()
 
 from pgtest_shm import _sweep_dead_pgtest_dirs
+
+
+@pytest.fixture(scope="session")
+def warm_powershell():
+    """Warm each shim interpreter once per worker with a dedicated startup budget."""
+    @cache
+    def warm(interpreter):
+        try:
+            result = subprocess.run(
+                [interpreter, "-NoProfile", "-NonInteractive", "-Command", "exit 0"],
+                capture_output=True, text=True, timeout=120,
+            )
+        except subprocess.TimeoutExpired as error:
+            return pytest.fail, f"PowerShell warm-up exceeded {error.timeout} seconds: {interpreter}"
+        if result.returncode:
+            return pytest.skip, f"PowerShell warm-up exited {result.returncode}: {result.stderr.strip()}"
+        return None
+
+    def require(interpreter):
+        # A shell that never answers is a broken runner, not a missing one: fail with the limit named.
+        if problem := warm(interpreter):
+            problem[0](problem[1])
+        return interpreter
+
+    return require
 
 _SRC = Path(__file__).resolve().parents[1] / "src"
 # PYTHONPATH can already contain this path after another checkout.
@@ -376,14 +394,8 @@ def fake_base_fresh(monkeypatch, request):
         monkeypatch.setattr(base_fresh, '_check', fresh)
 
 _PG = os.environ.get("PG_KEEPER_BACKEND") == "postgres"
-#: tests that read the SQLite file itself (contract: dump/copy ``keeper.db`` via stdlib sqlite3).
-_READS_SQLITE_FILE = {
-    "tests/test_keeper_brief.py::test_brief_stats_reports_median_and_p90",   # opens the file mode=ro
-    "tests/test_keeper_cli.py::test_cli_admin_init_add_principal_verify",    # inspects the db file
-    "tests/contract/test_events.py::test_chain_verifies_from_outside",
-    "tests/contract/test_events.py::test_event_payload_and_actor_attribution",
-    "tests/contract/test_events.py::test_admin_verify_passes_and_flags_tampering",
-}
+_POSTGRES_SKIPS = Path(__file__).with_name("keeper-postgres-skips.json")
+
 
 def _targets_browser_dir(config) -> bool:
     """True when the invocation explicitly points at tests/browser (path or -m)."""
@@ -398,14 +410,6 @@ def pytest_ignore_collect(collection_path, config):
     if collection_path.name == "browser" and collection_path.parent.name == "tests":
         if not _targets_browser_dir(config):
             return True
-    if _PG and collection_path.suffix == ".py" and collection_path.name.startswith("test_"):
-        if "contract" not in collection_path.parts:
-            try:
-                text = collection_path.read_text(encoding="utf-8")
-            except OSError:
-                return None
-            if "sqlite3" in text and "test_keeper_pg_" not in collection_path.name:
-                return True
     return None
 from _split_ci_environment import shard_items, shard_selector
 _COMMITTED_QUARANTINE = Path(__file__).resolve().parent / 'quarantine.json'
@@ -436,12 +440,10 @@ def pytest_collection_modifyitems(config, items):
             if reason:
                 item.add_marker(pytest.mark.skip(reason=reason))
     if _PG:
-        kept, dropped = [], []
+        skips = json.loads(_POSTGRES_SKIPS.read_text(encoding="utf-8"))
         for item in items:
-            (dropped if item.nodeid.split("@", 1)[0] in _READS_SQLITE_FILE else kept).append(item)
-        if dropped:
-            config.hook.pytest_deselected(items=dropped)
-            items[:] = kept
+            if reason := skips.get(item.nodeid):
+                item.add_marker(pytest.mark.skip(reason=reason))
     # Without PYTEST_QUARANTINE_FILE the committed ledger applies in xfail mode as of now.
     ledger = os.environ.get('PYTEST_QUARANTINE_FILE')
     if ledger or _COMMITTED_QUARANTINE.is_file():

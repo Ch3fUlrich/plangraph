@@ -24,7 +24,7 @@ def test_systemd(tmp_path, memory):
     result = subprocess.run([sys.executable, str(WRAPPER), "pytest", "-q"],
                             env=env, capture_output=True, text=True)
     assert result.returncode == 37
-    assert json.loads(result.stdout) == ["--user", "--scope", "-q",
+    assert json.loads(result.stdout) == ["--user", "--scope", "-q", "--collect",
         "--slice=agent-tests.slice", "-p", "MemoryMax=" + (memory or "2G"),
         "--", "pytest", "-q"]
     assert result.stderr == ""

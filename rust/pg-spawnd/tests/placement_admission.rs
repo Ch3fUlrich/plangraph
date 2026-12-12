@@ -1,3 +1,6 @@
+#[path = "../../test_support/python.rs"]
+mod test_python;
+
 use serde_json::{json, Value};
 use std::{fs, path::Path, process::Command};
 
@@ -302,4 +305,24 @@ fn public_sampler_persists_one_snapshot_from_the_registry_and_cache() {
             ])
         );
     }
+}
+
+#[path = "native_writer_fixture/placement.rs"]
+mod placement_fixture;
+
+#[test]
+fn native_placement_uses_existing_ram_overflow_and_disk_floor() {
+    let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+    let mut python = test_python::command();
+    let binary = std::env::var_os("NEXTEST_BIN_EXE_pg-spawnd")
+        .unwrap_or_else(|| env!("CARGO_BIN_EXE_pg-spawnd").into());
+    let path = python
+        .get_envs()
+        .find_map(|(key, value)| (key == "PATH").then_some(value).flatten())
+        .expect("test Python search path");
+    let paths = std::iter::once(Path::new(&binary).parent().unwrap().to_path_buf())
+        .chain(std::env::split_paths(path));
+    let path = std::env::join_paths(paths).unwrap();
+    python.env("PATH", path);
+    placement_fixture::check(python, &root);
 }

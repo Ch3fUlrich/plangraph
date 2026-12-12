@@ -97,6 +97,12 @@ pub fn finish(
             Status::Cancelled
         }
         StopOutcome::Empty if code == 0 => Status::Completed,
+        StopOutcome::Empty
+            if record.get("reason").and_then(serde_json::Value::as_str)
+                == Some(super::review_silence::FIRST_OUTPUT_TIMEOUT) =>
+        {
+            Status::Stalled
+        }
         _ => {
             if record.get("reason").is_none_or(serde_json::Value::is_null) {
                 let text = strip_ansi(

@@ -40,10 +40,10 @@ clear_after = 1
 
 [[check]]
 id = "pr.ready"
-signal = "an unfolded, accepted main-bound head has required checks green for an hour"
+signal = "an ACCEPT stopped counting or an accepted head outside a train has waited over an hour"
 algorithm = "threshold"
 period = 300
-hosts = ["keeper"]
+hosts = ["keeper", "worker"]
 dedup = "pr.ready:<host>:<normalized reason>"
 to = ["orchestrator", "overseer"]
 clear_after = 1
@@ -56,4 +56,24 @@ period = 120
 hosts = ["worker", "keeper"]
 dedup = "cargo.queue:<host>:<normalized reason>"
 to = ["orchestrator", "overseer"]
+clear_after = 1
+
+[[check]]
+id = "alpha.intake"
+signal = "writer head outside alpha or unused writer capacity"
+algorithm = "threshold"
+period = 120
+hosts = ["worker", "keeper"]
+dedup = "alpha.intake:<host>:<normalized reason>"
+to = ["orchestrator", "overseer"]
+clear_after = 1
+
+[[check]]
+id = "retirement.overdue"
+signal = "verified operator work never started or retired code still present"
+algorithm = "absence"
+period = 1800
+hosts = ["keeper"]
+dedup = "retirement.overdue:<host>:<subject>"
+to = ["attended-impl"]
 clear_after = 1

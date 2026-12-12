@@ -21,6 +21,8 @@ def _reader(down=()):
 def test_a_smart_review_is_joined_by_the_muse_seat_never_replaced(writers, down, muse, monkeypatch):
     """D-7192: the smart seat stays and the Muse seat (go leg, Meta leg as fallback) joins it."""
     monkeypatch.setenv("META_API_KEY", "test-key-not-real")
+    if writers == ("gemini",):
+        down = (*down, "gpt-6.2-sol-medium", "gemini-4-hydrogen-high")
     plan = plan_spawn({"estimate_tokens": 1000}, role="review", writer_families=writers,
                       leg_reader=_reader(down), catalog_rows=())
     ids = [leg.id for leg in plan.review_seats]

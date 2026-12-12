@@ -12,11 +12,17 @@ use std::{fs, path::Path};
 /// Transcript of a session: every non-alphanumeric character of the working directory
 /// becomes a hyphen, as the session store names it (`sessions_agents.transcript_path`).
 pub fn transcript_path(home: &Path, cwd: &str, session_id: &str) -> std::path::PathBuf {
+    transcript_path_at(&home.join(".claude"), cwd, session_id)
+}
+
+/// Resolve a transcript under the selected Claude configuration directory.
+pub(super) fn transcript_path_at(config: &Path, cwd: &str, session_id: &str) -> std::path::PathBuf {
     let folder: String = cwd
         .chars()
         .map(|c| if c.is_ascii_alphanumeric() { c } else { '-' })
         .collect();
-    home.join(".claude/projects")
+    config
+        .join("projects")
         .join(folder)
         .join(format!("{session_id}.jsonl"))
 }

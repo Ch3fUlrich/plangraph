@@ -1,0 +1,1 @@
+`merge_batch go-req` now carries the `land-train deploy-plan` line (`deploy: family@host, ...`) when `PG_LAND_DEPLOY_HOSTS` names the host registry, and files each failed dry-run target as a blocker item through the keeper define command.

@@ -1,6 +1,6 @@
 name: tests
 run-name: >-
-  ${{ github.event_name == 'pull_request' && github.event.action == 'edited' && !github.event.changes.base && (github.event.changes.body || github.event.changes.title) && format('PR metadata check {0}', github.run_id) || (github.event_name == 'pull_request' && github.event.pull_request.draft && startsWith(github.head_ref, 'lane/') && !github.event.changes.base) && format('Draft lane check {0}', github.run_id) || format('Tests: {0}', github.event.pull_request.title || github.ref_name) }}
+  ${{ github.event_name == 'pull_request' && github.event.action == 'edited' && !github.event.changes.base && (github.event.changes.body || github.event.changes.title) && format('PR metadata check {0}', github.run_id) || (github.event_name == 'pull_request' && github.event.pull_request.draft && startsWith(github.head_ref, 'lane/') && !github.event.changes.base) && format('Draft lane check {0}', github.run_id) || github.event.action == 'labeled' && format('Label check {0}', github.run_id) || github.event.action == 'opened' && format('PR open check {0}', github.run_id) || format('Tests: {0}', github.event.pull_request.title || github.ref_name) }}
 
 on:
   pull_request:
@@ -12,7 +12,7 @@ on:
   workflow_dispatch:
 
 # The full suite runs exactly once, on the merge candidate into main: a train head (land/train-*) or a pull
-# request labelled ci-full at merge time, or a manual dispatch. Every other event runs the affected selection
+# request labelled ci-full at merge time, or a manual dispatch on a train ref. Every other event runs the affected selection
 # (tools/ci_select.py full_run_required): batch/* heads, parts (label land-part), lanes, the merge queue and the
 # push to main, which selects from the pushed-over sha to the pushed sha. Rust jobs then test only the changed
 # crates and the crates that depend on them (select output rust-packages; empty means the whole workspace).
@@ -22,10 +22,11 @@ on:
 # Marking a draft ready starts no run: the head already has its required ci-gate from the run its last push
 # started, and a second run would leave the required check pending for an hour (landing a draft part).
 # Title/body edits keep the base-pinned policy check under its own name and never share a full run's
-# concurrency group. Dispatches also get a unique group. A label event never cancels the active run.
+# concurrency group. Dispatches also get a unique group. The group is the pull request, not its head: a push
+# cancels the older head's run. Open and label events preserve an active run and reuse its completed result.
 concurrency:
   group: ${{ github.workflow }}-${{ github.ref }}-${{ (github.event_name == 'workflow_dispatch' || (github.event_name == 'pull_request' && github.event.action == 'edited' && !github.event.changes.base && (github.event.changes.body || github.event.changes.title))) && github.run_id || 'pr' }}
-  cancel-in-progress: ${{ github.event_name == 'pull_request' && github.event.action != 'labeled' && !(github.event_name == 'pull_request' && github.event.action == 'edited' && !github.event.changes.base && (github.event.changes.body || github.event.changes.title)) }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' && github.event.action != 'labeled' && github.event.action != 'opened' && !(github.event_name == 'pull_request' && github.event.action == 'edited' && !github.event.changes.base && (github.event.changes.body || github.event.changes.title)) }}
 
 permissions:
   contents: read
@@ -43,10 +44,13 @@ jobs:
       rust-spike: ${{ steps.sel.outputs.rust-spike }}
       browser: ${{ steps.sel.outputs.browser }}
       full: ${{ steps.sel.outputs.full }}
+      affected: ${{ steps.sel.outputs.affected }}
+      duplicate: ${{ steps.sel.outputs.duplicate }}
       tested: ${{ steps.sel.outputs.tested }}
       evidence: ${{ steps.sel.outputs.evidence }}
       rust-packages: ${{ steps.sel.outputs.rust-packages }}
       base: ${{ steps.sel.outputs.base }}
+      pytest-durations: ${{ steps.durations.outputs.artifact }}
     permissions:
       actions: read
       contents: read
@@ -69,8 +73,10 @@ jobs:
           BASE_SHA: ${{ github.event.pull_request.base.sha || github.event.merge_group.base_sha || github.event.before }}
           HEAD_SHA: ${{ github.event.pull_request.head.sha || github.event.merge_group.head_sha || github.sha }}
           PR_BASE_REF: ${{ github.event.pull_request.base.ref }}
-          PR_HEAD_REF: ${{ github.event.pull_request.head.ref }}
+          PR_HEAD_REF: ${{ github.event.pull_request.head.ref || github.ref_name }}
           PR_LABELS: ${{ toJSON(github.event.pull_request.labels.*.name) }}
+          PR_NUMBER: ${{ github.event.pull_request.number }}
+          PR_ACTION: ${{ github.event.action }}
         run: |
           # Verify before running checkout code. The archive policy is PR-only and still needs its base-pinned check.
           if [ "$REUSE_FULL" = true ] && [ -n "$CI_FULL_DISPATCH_ACTOR_ID" ] &&
@@ -86,8 +92,10 @@ jobs:
             exit 0
           fi
           extra=()
-          if [ "$REUSE_FULL" = true ]; then
-            extra=(--full)
+          if [ "${{ github.event_name }}" = pull_request ] && { [ "${PR_ACTION:-}" = opened ] || [ "${PR_ACTION:-}" = labeled ]; }; then
+            if gh api "repos/$GITHUB_REPOSITORY/commits/$HEAD_SHA/statuses?per_page=100" > "$RUNNER_TEMP/statuses.json"; then
+              extra=(--statuses "$RUNNER_TEMP/statuses.json" --pr-number "$PR_NUMBER" --merge "$GITHUB_SHA" --run-id "$GITHUB_RUN_ID")
+            fi
           elif [ "${{ github.event_name }}" = push ] && [ -n "$LAND_CREATOR_ID" ]; then
             if gh api "repos/${{ github.repository }}/commits/${{ github.sha }}/statuses?per_page=100" > "$RUNNER_TEMP/statuses.json"; then
               extra=(--statuses "$RUNNER_TEMP/statuses.json" --tree "$(git rev-parse '${{ github.sha }}^{tree}')" \
@@ -98,12 +106,67 @@ jobs:
             --base-ref "$PR_BASE_REF" --head-ref "$PR_HEAD_REF" --labels "$PR_LABELS" \
             --base "$BASE_SHA" --head "$HEAD_SHA" "${extra[@]}"
           echo "base=$BASE_SHA" >> "$GITHUB_OUTPUT"
+      # Resolve the source once so every shard uses the same weights even if another train lands mid-run.
+      - name: Select timings from the latest green full run landed on main
+        id: durations
+        if: steps.sel.outputs.full == 'true' && (steps.sel.outputs.pytest == 'true' || steps.sel.outputs.pytest-postgres == 'true')
+        timeout-minutes: 2
+        env:
+          GH_TOKEN: ${{ github.token }}
+          DEFAULT_BRANCH: ${{ github.event.repository.default_branch }}
+        run: |
+          set -euo pipefail
+          shopt -s nullglob
+          main="refs/remotes/origin/$DEFAULT_BRANCH"
+          dir="$RUNNER_TEMP/pytest-durations-pin"
+          mkdir -p "$dir"
+          runs=$(timeout 10 gh api "repos/$GITHUB_REPOSITORY/actions/workflows/tests.yml/runs?status=success&per_page=30" \
+            --jq '.workflow_runs[] | [.id, .run_attempt, .head_sha] | @tsv') || runs=
+          while read -r run attempt head; do
+            if (( SECONDS > 30 )); then break; fi
+            [ -n "$run" ] || continue
+            git merge-base --is-ancestor "$head" "$main" || continue
+            source=$(mktemp -d "$RUNNER_TEMP/pytest-durations-source.XXXXXX")
+            if ! timeout 8 gh run download "$run" --repo "$GITHUB_REPOSITORY" \
+                --pattern "pytest-durations-*-$attempt-*" --dir "$source"; then
+              continue
+            fi
+            for suite in general postgres; do
+              files=("$source"/pytest-durations-"$suite"-"$attempt"-*-of-*/pytest-durations.json)
+              count=${#files[@]}
+              if [ "$count" -lt 3 ] || [ "$count" -gt 4 ]; then continue 2; fi
+              for ((shard=0; shard<count; shard++)); do
+                [ -s "$source/pytest-durations-$suite-$attempt-$shard-of-$count/pytest-durations.json" ] || continue 3
+              done
+              # Each shard must have emitted a nonempty map and each ID must occur only once.
+              if ! jq -es --argjson count "$count" 'if length == $count and
+                  all(.[]; type == "object" and length > 0 and
+                  all(.[]; type == "number" and . >= 0 and isfinite)) and
+                  ((map(keys_unsorted | length) | add) == (add | length))
+                then add else error("invalid or overlapping pytest durations") end' \
+                  "${files[@]}" > "$dir/pytest-durations-$suite.json"; then
+                continue 2
+              fi
+            done
+            echo "pytest timings: green landed run $run attempt $attempt head $head"
+            echo "artifact=pytest-durations-pin-$GITHUB_RUN_ATTEMPT" >> "$GITHUB_OUTPUT"
+            exit 0
+          done <<< "$runs"
+          echo "::notice::No complete pytest timings from a green landed run; using the checked-in pin or hash sharding"
+      - uses: actions/upload-artifact@v4
+        if: steps.durations.outputs.artifact != ''
+        with:
+          name: ${{ steps.durations.outputs.artifact }}
+          path: ${{ runner.temp }}/pytest-durations-pin
+          if-no-files-found: error
+          retention-days: 1
 
   # D-1751: public-pattern scrub over the whole tree. No --words and no private rules:
   # the private word list never enters CI; output is path:line:rule only. Runs on every change.
   scrub:
     name: 'Public scrub: no private names or secrets'
-    if: *run-suites
+    needs: select
+    if: ${{ !cancelled() && needs.select.outputs.duplicate == '' && needs.select.result != 'skipped' }}
     runs-on: ubuntu-24.04
     timeout-minutes: 15
     steps:
@@ -118,7 +181,8 @@ jobs:
   # that only shrinks vs the base: PR origin/main, push the pushed-over sha, else HEAD~1.
   file-size:
     name: 'File size limit (400 lines)'
-    if: *run-suites
+    needs: select
+    if: ${{ !cancelled() && needs.select.outputs.duplicate == '' && needs.select.result != 'skipped' }}
     runs-on: ubuntu-24.04
     timeout-minutes: 10
     steps:
@@ -131,7 +195,8 @@ jobs:
   # D-4691: added production source must be Rust unless explicitly allowlisted.
   new-code-lang:
     name: 'New code is Rust'
-    if: *run-suites
+    needs: select
+    if: ${{ !cancelled() && needs.select.outputs.duplicate == '' && needs.select.result != 'skipped' }}
     runs-on: ubuntu-24.04
     timeout-minutes: 10
     steps:
@@ -141,26 +206,178 @@ jobs:
       - env:
           NEWCODE_BASE: ${{ github.event_name == 'push' && github.event.before != '0000000000000000000000000000000000000000' && github.event.before || github.event_name == 'pull_request' && 'origin/main' || 'HEAD~1' }}
         run: python3 tools/check_new_code_lang.py
+      # The two checks of ci-gate that used to run after every suite run here, beside them (this job is short, has
+      # the full history and the Rust toolchain). ci-gate needs this job and fails when it fails; its own steps for
+      # the same checks run only when this job did not succeed, so a refusal still names its reason there.
+      # The trailers check stays pinned to the base copy of the checker: a pull request cannot weaken the gate.
+      - name: Commit trailers (base-pinned checker)
+        if: ${{ github.event_name == 'pull_request' || github.event_name == 'push' }}
+        env:
+          EVENT: ${{ github.event_name }}
+          PR_BASE: ${{ github.event.pull_request.base.sha }}
+          PR_HEAD: ${{ github.event.pull_request.head.sha }}
+          PUSH_BEFORE: ${{ github.event.before }}
+          PUSH_AFTER: ${{ github.sha }}
+        run: |
+          set -euo pipefail
+          if [ "$EVENT" = "pull_request" ]; then
+            BASE="$PR_BASE"
+            HEAD="$PR_HEAD"
+          else
+            BASE="$PUSH_BEFORE"
+            HEAD="$PUSH_AFTER"
+          fi
+          if [ "$BASE" = "0000000000000000000000000000000000000000" ]; then
+            echo "new ref: nothing to check"
+            exit 0
+          fi
+          git show "$BASE:tools/ci_commit_gate.py" > "$RUNNER_TEMP/ci_commit_gate_base.py"
+          python3 "$RUNNER_TEMP/ci_commit_gate_base.py" check --base "$BASE" --head "$HEAD" --exempt tools/ci_commit_exempt.txt
+      # The migration rule builds with the dependency cache of the default branch (restore only).
+      - uses: actions/cache/restore@v4
+        if: ${{ github.event_name == 'pull_request' && needs.select.outputs.full == 'true' }}
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+            rust/target
+          key: rust-dev-${{ runner.os }}-${{ hashFiles('rust-toolchain.toml') }}-${{ hashFiles('rust/Cargo.lock', 'rust/Cargo.toml') }}
+          restore-keys: rust-dev-${{ runner.os }}-${{ hashFiles('rust-toolchain.toml') }}-
+      - name: Require MIGRATION on a keeper schema rise
+        if: ${{ github.event_name == 'pull_request' && needs.select.outputs.full == 'true' }}
+        env:
+          PR_BODY: ${{ github.event.pull_request.body }}
+          PR_BASE: ${{ github.event.pull_request.base.sha }}
+          PR_HEAD: ${{ github.event.pull_request.head.sha }}
+        run: |
+          set -euo pipefail
+          printf '%s\n' "$PR_BODY" > "$RUNNER_TEMP/pr-body.md"
+          cargo run --locked --quiet --manifest-path rust/Cargo.toml -p plangraph-cli --bin plangraph -- land-train require-migration --repo . --base "$(git merge-base "$PR_BASE" "$PR_HEAD")" --head "$PR_HEAD" --body-file "$RUNNER_TEMP/pr-body.md"
 
   # D-653: every change -> CHANGELOG.md + docs (.docs-map)
   changelog-docs:
     name: 'Changelog fragment and docs'
-    if: *run-suites
+    needs: select
+    if: ${{ !cancelled() && needs.select.outputs.duplicate == '' && needs.select.result != 'skipped' }}
     runs-on: ubuntu-24.04
     timeout-minutes: 10
     steps:
       - uses: actions/checkout@v4
         with: {fetch-depth: 0}
+      - name: Fetch main for a manual dispatch
+        if: ${{ github.event_name == 'workflow_dispatch' }}
+        run: git fetch origin main:refs/remotes/origin/main
       - env:
-          CHANGELOG_BASE: ${{ github.event_name == 'push' && github.event.before != '0000000000000000000000000000000000000000' && github.event.before || github.event_name == 'pull_request' && 'origin/main' || 'HEAD~1' }}
-        run: python3 tools/check_changelog_docs.py
+          CHANGELOG_BASE: ${{ github.event_name == 'push' && github.event.before != '0000000000000000000000000000000000000000' && github.event.before || github.event.merge_group.base_sha || '' }}
+        run: |
+          if [ "$GITHUB_EVENT_NAME" = workflow_dispatch ] && [ "$(git rev-parse HEAD)" = "$(git rev-parse origin/main)" ]; then
+            echo "Dispatch head is current main. No changelog range."
+            exit 0
+          fi
+          python3 tools/check_changelog_docs.py
+
+  # The gate and landing do not wait for this external container and PyPI smoke test.
+  readme-clean:
+    name: 'Clean container: README 15-minute path'
+    continue-on-error: true
+    if: *run-suites
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    services:
+      postgres:
+        image: postgres:16
+        env:
+          POSTGRES_DB: keeper
+          POSTGRES_HOST_AUTH_METHOD: trust
+        options: >-
+          --health-cmd "pg_isready -h 127.0.0.1 -U postgres -d keeper"
+          --health-interval 2s
+          --health-timeout 5s
+          --health-retries 30
+    steps:
+      - uses: actions/checkout@v4
+      - name: Run README 15-minute path in a clean Python 3.12 container
+        shell: bash
+        env:
+          PG_DSN: postgresql://postgres@postgres/keeper
+          POSTGRES_NETWORK: ${{ job.services.postgres.network }}
+        run: |
+          image=python:3.12
+          if ! timeout 90 docker pull "$image"; then
+            image=public.ecr.aws/docker/library/python:3.12
+            timeout 90 docker pull "$image"
+          fi
+          docker run --pull=never --rm -i --network "$POSTGRES_NETWORK" -e PG_DSN \
+            -v "${{ github.workspace }}:/src:ro" "$image" bash -s <<'CONTAINER'
+            set -euo pipefail
+            CLONE_CONFIG=$(mktemp)
+            printf "[safe]\n\tdirectory = /src\n\tdirectory = /src/.git\n" > "$CLONE_CONFIG"
+            GIT_CONFIG_GLOBAL="$CLONE_CONFIG" git clone --no-local /src /work
+            rm "$CLONE_CONFIG"
+            cd /work
+            python -m pip install --quiet --require-hashes --only-binary=:all: -r requirements-ci.txt
+            export PYTHONPATH="$PWD/src"
+            python -m plangraph.render --snapshot examples/snapshot.json --out plan.html --cdn
+            test -s plan.html
+            sed -n '/^<!-- keeper-quickstart -->$/,/^```$/p' README.md | sed '1,2d;$d' > keeper-quickstart
+            test -s keeper-quickstart
+            # Check that the extracted walkthrough creates its own repo and captures evidence in order.
+            grep -qF 'git init --quiet .keeper-demo/repo' keeper-quickstart
+            captured=$(grep -nFm1 'bash -c "$CHECK_COMMAND" || CHECK_EXIT=$?' keeper-quickstart)
+            evidence=$(grep -nFm1 'evidence demo:LOCAL-1' keeper-quickstart)
+            test "${captured%%:*}" -lt "${evidence%%:*}"
+            sed -n "${evidence%%:*},\$p" keeper-quickstart |
+              grep -F -- '--command "$CHECK_COMMAND" --exit-code "$CHECK_EXIT"' >/dev/null
+            bash keeper-quickstart
+          CONTAINER
+
+  # One release build of the fleet projection helper per full run. The Python jobs take it (the action
+  # fleet-helper) when it is there, and build it themselves when it is not; it carries the id of the tree it was built from.
+  helper:
+    name: 'Fleet projection helper (one release build)'
+    needs: select
+    if: needs.select.outputs.full == 'true' && (needs.select.outputs.pytest == 'true' || needs.select.outputs.pytest-postgres == 'true')
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+      - uses: ./.github/actions/setup-rust
+      - name: Restore Rust cache
+        uses: actions/cache/restore@v4
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+            rust/target
+          key: rust-${{ runner.os }}-${{ hashFiles('rust/Cargo.lock', 'rust/Cargo.toml') }}
+          restore-keys: rust-${{ runner.os }}-
+      - name: Build fleet projection helper
+        uses: ./.github/actions/bounded-step
+        with:
+          seconds: 465
+          command: cargo build -j 4 --release -p pg-spawnd --manifest-path rust/Cargo.toml
+      - name: Stage the helper with its tree id
+        run: |
+          set -euo pipefail
+          mkdir -p "$RUNNER_TEMP/fleet-helper"
+          cp "${CARGO_TARGET_DIR:-rust/target}/release/pg-spawnd" "$RUNNER_TEMP/fleet-helper/pg-spawnd"
+          git rev-parse 'HEAD^{tree}' > "$RUNNER_TEMP/fleet-helper/tree"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: pg-spawnd-release
+          path: ${{ runner.temp }}/fleet-helper
+          if-no-files-found: error
+          retention-days: 1
+          overwrite: true
 
   pytest:
-    name: "Python tests, SQLite keeper (shard ${{ fromJSON('[1,2,3,4]')[matrix.shard] }} of ${{ vars.CI_SELF_HOSTED == '1' && vars.CI_LINUX_RUNNER_LABELS != '' && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && 4 || 3 }})"
+    name: "Python tests, general (shard ${{ fromJSON('[1,2,3,4]')[matrix.shard] }} of ${{ strategy.job-total }})"
     strategy:
       fail-fast: false
       matrix:
         shard: ${{ fromJSON(vars.CI_SELF_HOSTED == '1' && vars.CI_LINUX_RUNNER_LABELS != '' && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && '[0,1,2,3]' || '[0,1,2]') }}
+        # An include matching shard 3 on self-hosted runners leaves their four cells intact.
+        include: ${{ fromJSON(needs.select.outputs.full == 'true' && '[{"shard":3}]' || '[]') }}
     env:
       PYTEST_SHARD: ${{ matrix.shard }}/${{ vars.CI_SELF_HOSTED == '1' && vars.CI_LINUX_RUNNER_LABELS != '' && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && 4 || 3 }}
     needs: select
@@ -173,20 +390,6 @@ jobs:
         with: {fetch-depth: 0}
       - uses: ./.github/actions/setup-rust
         timeout-minutes: 3
-      - uses: actions/cache@v4
-        timeout-minutes: 3
-        with:
-          path: |
-            ~/.cargo/registry
-            ~/.cargo/git
-            rust/target
-          key: rust-${{ runner.os }}-${{ hashFiles('rust/Cargo.lock', 'rust/Cargo.toml') }}
-      - name: Build fleet projection helper
-        timeout-minutes: 8
-        uses: ./.github/actions/bounded-step
-        with:
-          seconds: 465
-          command: cargo build -j 2 --release -p pg-spawnd --manifest-path rust/Cargo.toml
       - name: Set up Python 3.12
         timeout-minutes: 3
         uses: actions/setup-python@v5
@@ -206,7 +409,7 @@ jobs:
         uses: ./.github/actions/bounded-step
         with:
           seconds: 285
-          command: python -m pip install --quiet -r requirements-ci.txt
+          command: 'python -m pip install --quiet --require-hashes --only-binary=:all: -r requirements-ci.txt'
       - uses: ./.github/actions/setup-temporal
         timeout-minutes: 3
       - name: Git identity for tests that commit
@@ -269,30 +472,70 @@ jobs:
           seconds: 165
           command: |
             if [ "${{ needs.select.outputs.full }}" != "true" ]; then
-              python tools/affected_tests.py --base "$BASE_SHA" > "$RUNNER_TEMP/plan.json"
+              python tools/affected_tests.py --base "$BASE_SHA" --local --files-only --keep-local-bound > "$RUNNER_TEMP/plan.json"
             else
               echo '{"tests": ["tests"]}' > "$RUNNER_TEMP/plan.json"
             fi
             python -c 'import json, sys; plan = json.load(open(sys.argv[1])); print(json.dumps(plan), flush=True); sys.exit(0 if plan["tests"] else (print("Empty test selection", file=sys.stderr) or 5))' "$RUNNER_TEMP/plan.json"
-      - name: pytest
+      - uses: actions/download-artifact@v4
+        if: needs.select.outputs.pytest-durations != ''
+        timeout-minutes: 3
+        with:
+          name: ${{ needs.select.outputs.pytest-durations }}
+          path: ${{ runner.temp }}/pytest-durations-pin
+      # Give the shared build the entire setup and policy-check window to finish.
+      - name: Fleet projection helper
+        timeout-minutes: 12
+        id: fleet
+        uses: ./.github/actions/fleet-helper
+        with:
+          shared: ${{ needs.select.outputs.full == 'true' }}
+      - uses: ./.github/actions/cache-save
+        timeout-minutes: 3
+        if: ${{ matrix.shard == 0 && github.event_name == 'push' && github.ref == format('refs/heads/{0}', github.event.repository.default_branch) && steps.fleet.outputs.cache-hit != 'true' }}
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+            rust/target
+          key: rust-${{ runner.os }}-${{ hashFiles('rust/Cargo.lock', 'rust/Cargo.toml') }}
+          prune: ${{ github.workspace }}/rust/target/debug/incremental
+      - name: pytest (affected_tests.py run)
         timeout-minutes: 25
         env:
           BASE_SHA: ${{ needs.select.outputs.base }}
+          PYTEST_SHARD: ${{ matrix.shard }}/${{ strategy.job-total }}
           PYTEST_SHARD_SLOWEST_OUT: ${{ runner.temp }}/pytest-slowest.txt
           PYTEST_SHARD_TELEMETRY_OUT: ${{ runner.temp }}/pytest-shard-telemetry.json
+          PYTEST_SHARD_DURATIONS_OUT: ${{ runner.temp }}/pytest-durations.json
+          SHARD_DURATIONS_INPUT: ${{ github.workspace }}/deploy/ci-watch/pytest-durations-general.json
+          DURATIONS_ARTIFACT: ${{ needs.select.outputs.pytest-durations }}
         uses: ./.github/actions/bounded-step
         with:
           seconds: 1485
           command: |
-            if [ "${{ needs.select.outputs.full }}" != "true" ]; then
-              python tools/affected_tests.py --base "$BASE_SHA" --run -n auto --maxfail 10
-            else
-              # The Postgres job runs these files; the live keeper is Postgres, so they do not run on SQLite again.
-              PYTEST_ADDOPTS="--ignore=tests/contract $(grep -lE "keeper_util|door_util|plangraph\.keeper|from plangraph import" tests/test_*.py | xargs grep -L sqlite3 | sed 's/^/--ignore=/' | tr '\n' ' ')"
-              export PYTEST_ADDOPTS
-              python -m pytest -q -n auto --dist loadgroup --durations=30 tests
+            if [ -n "$DURATIONS_ARTIFACT" ]; then
+              export PYTEST_SHARD_DURATIONS_FILE="$RUNNER_TEMP/pytest-durations-pin/pytest-durations-general.json"
+            elif [ -f "$SHARD_DURATIONS_INPUT" ]; then
+              export PYTEST_SHARD_DURATIONS_FILE="$SHARD_DURATIONS_INPUT"
             fi
-      - name: Upload SQLite shard telemetry
+            shopt -s nullglob
+            explicit_pg=(tests/test_keeper_pg_unit.py tests/test_keeper_pg_parity.py tests/test_keeper_pg_copy.py tests/test_projector_ddl.py tests/test_worker_claim.py tests/test_claim_parity_dispatch.py tests/test_apply_batch_queue.py tests/test_md_sync_item_skip.py)
+            mapfile -t keeper_files < <({
+              printf '%s\n' "${explicit_pg[@]}" tests/test_keeper_*.py
+              grep -lE "keeper_util|door_util|plangraph\.keeper|from plangraph import" tests/test_*.py
+            } | sort -u)
+            if [ "${{ needs.select.outputs.full }}" != "true" ]; then
+              mapfile -t general_files < <(comm -23 \
+                <(git ls-files 'tests/**/test_*.py' 'tests/test_*.py' | grep -vE '^tests/(browser|contract)/' | sort -u) \
+                <(printf '%s\n' "${keeper_files[@]}"))
+              python tools/affected_tests.py --base "$BASE_SHA" --local --files-only --keep-local-bound --skip-postgres --within "${general_files[@]}" --run -n auto --maxfail 10
+            else
+              printf -v ignores ' --ignore=%s' "${keeper_files[@]}"
+              export PYTEST_ADDOPTS="--ignore=tests/contract$ignores"
+              python tools/affected_tests.py --base "$BASE_SHA" --full --run -n auto --maxfail 10 --require-tests
+            fi
+      - name: Upload general Python shard telemetry
         if: always()
         timeout-minutes: 3
         uses: actions/upload-artifact@v4
@@ -300,6 +543,15 @@ jobs:
           name: pytest-shard-telemetry-${{ matrix.shard }}
           path: ${{ runner.temp }}/pytest-shard-telemetry.json
           if-no-files-found: ignore
+          retention-days: 7
+      - name: Upload general Python per-test durations
+        if: success() && needs.select.outputs.full == 'true'
+        timeout-minutes: 3
+        uses: actions/upload-artifact@v4
+        with:
+          name: pytest-durations-general-${{ github.run_attempt }}-${{ matrix.shard }}-of-${{ strategy.job-total }}
+          path: ${{ runner.temp }}/pytest-durations.json
+          if-no-files-found: warn
           retention-days: 7
 
     # UI-BROWSER-TESTS W1: headless Chromium only; CDN scripts are served from
@@ -325,7 +577,7 @@ jobs:
         uses: ./.github/actions/bounded-step
         with:
           seconds: 285
-          command: python -m pip install --quiet -r requirements-ci.txt
+          command: 'python -m pip install --quiet --require-hashes --only-binary=:all: -r requirements-ci.txt'
       # The Chromium download gets its own cache, restored here and saved right after a good install
       # (also when the tests then fail), so the timed test step never downloads a browser.
       - name: Restore Playwright browser cache
@@ -437,11 +689,12 @@ jobs:
           if-no-files-found: warn
 
   pytest-postgres:
-    name: "Python tests, Postgres keeper: contract and storage (shard ${{ fromJSON('[1,2,3]')[matrix.shard] }} of 3)"
+    name: "Python tests, Postgres keeper: contract and storage (shard ${{ fromJSON('[1,2,3,4]')[matrix.shard] }} of ${{ strategy.job-total }})"
     strategy:
       fail-fast: false
       matrix:
         shard: [0, 1, 2]
+        include: ${{ fromJSON(needs.select.outputs.full == 'true' && '[{"shard":3}]' || '[]') }}
     needs: select
     if: needs.select.outputs.pytest-postgres == 'true'
     runs-on: ubuntu-24.04
@@ -475,20 +728,6 @@ jobs:
         run: echo "PG_CONTRACT_LATENCY_DIR=$(mktemp -d "$RUNNER_TEMP/pg-contract-latency.XXXXXX")" >> "$GITHUB_ENV"
       - uses: ./.github/actions/setup-rust
         timeout-minutes: 3
-      - uses: actions/cache@v4
-        timeout-minutes: 3
-        with:
-          path: |
-            ~/.cargo/registry
-            ~/.cargo/git
-            rust/target
-          key: rust-${{ runner.os }}-${{ hashFiles('rust/Cargo.lock', 'rust/Cargo.toml') }}
-      - name: Build fleet projection helper
-        timeout-minutes: 8
-        uses: ./.github/actions/bounded-step
-        with:
-          seconds: 465
-          command: cargo build -j 2 --release -p pg-spawnd --manifest-path rust/Cargo.toml
       - name: Set up Python 3.12
         timeout-minutes: 3
         uses: actions/setup-python@v5
@@ -511,7 +750,7 @@ jobs:
         uses: ./.github/actions/bounded-step
         with:
           seconds: 285
-          command: python -m pip install --quiet -r requirements-ci.txt "psycopg[binary]"
+          command: 'python -m pip install --quiet --require-hashes --only-binary=:all: -r requirements-ci.txt'
       - uses: ./.github/actions/setup-temporal
         timeout-minutes: 3
       - name: Git identity for tests that commit
@@ -532,6 +771,18 @@ jobs:
             PG_TELEMETRY_TEST_DSN="$PG_DSN" cargo test -j 2 --manifest-path rust/Cargo.toml --locked \
               -p pg-telemetry --test postgres -- --ignored 2>&1 | tee "$RUNNER_TEMP/pg-telemetry.log"
             grep -q 'test keeper_queries_share_the_full_graph_and_report_unknown_idle ... ok' "$RUNNER_TEMP/pg-telemetry.log"
+      - name: Keeper integration fixture on PostgreSQL
+        if: matrix.shard == 0
+        timeout-minutes: 10
+        uses: ./.github/actions/bounded-step
+        with:
+          seconds: 585
+          command: |
+            export PLANGRAPH_TEST_PG_DSN="$PG_DSN"
+            cargo test --locked --manifest-path rust/Cargo.toml -p plangraph-cli \
+              --test landing_stages --test landing_consumed --test landing_report --test landing_settlement \
+              --test keeper_define_check --test keeper_priority_range --test host_link_bridge
+            cargo test --locked --manifest-path rust/Cargo.toml -p pg-spawnd --test hand_run
       - name: Check nonempty collection
         timeout-minutes: 10
         if: matrix.shard == 0
@@ -541,55 +792,103 @@ jobs:
         with:
           seconds: 585
           command: |
-            FILES=$(grep -lE "keeper_util|door_util|plangraph\.keeper|from plangraph import" tests/test_*.py \
-                    | xargs grep -L sqlite3 | tr '\n' ' ')
+            shopt -s nullglob
+            mapfile -t FILES < <({
+              printf '%s\n' tests/test_keeper_*.py tests/test_projector_ddl.py tests/test_worker_claim.py tests/test_claim_parity_dispatch.py tests/test_apply_batch_queue.py tests/test_md_sync_item_skip.py
+              grep -lE "keeper_util|door_util|plangraph\.keeper|from plangraph import" tests/test_*.py
+            } | sort -u)
             if [ "${{ needs.select.outputs.full }}" != "true" ]; then
-              PYTEST_SHARD= python tools/affected_tests.py --base "$BASE_SHA" --within tests/contract tests/test_keeper_pg_unit.py tests/test_keeper_pg_parity.py tests/test_keeper_pg_copy.py tests/test_projector_ddl.py tests/test_worker_claim.py tests/test_claim_parity_dispatch.py $FILES --run --collect-only
+              PYTEST_SHARD= python tools/affected_tests.py --base "$BASE_SHA" --within tests/contract "${FILES[@]}" --run --collect-only
             else
-              PYTEST_SHARD= python -m pytest -q --collect-only tests/contract tests/test_keeper_pg_unit.py tests/test_keeper_pg_parity.py tests/test_keeper_pg_copy.py tests/test_projector_ddl.py tests/test_worker_claim.py tests/test_claim_parity_dispatch.py $FILES
+              PYTEST_SHARD= python -m pytest -q --collect-only tests/contract "${FILES[@]}"
             fi
-      - name: pytest (contract suite + keeper storage tests on Postgres)
+      - uses: actions/download-artifact@v4
+        if: needs.select.outputs.pytest-durations != ''
+        timeout-minutes: 3
+        with:
+          name: ${{ needs.select.outputs.pytest-durations }}
+          path: ${{ runner.temp }}/pytest-durations-pin
+      # The parity tests use Cargo's own binaries, so they can run during the shared release build.
+      - name: Fleet projection helper
+        timeout-minutes: 12
+        id: fleet
+        uses: ./.github/actions/fleet-helper
+        with:
+          shared: ${{ needs.select.outputs.full == 'true' }}
+      - uses: ./.github/actions/cache-save
+        timeout-minutes: 3
+        if: ${{ matrix.shard == 0 && github.event_name == 'push' && github.ref == format('refs/heads/{0}', github.event.repository.default_branch) && steps.fleet.outputs.cache-hit != 'true' }}
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+            rust/target
+          key: rust-${{ runner.os }}-${{ hashFiles('rust/Cargo.lock', 'rust/Cargo.toml') }}
+          prune: ${{ github.workspace }}/rust/target/debug/incremental
+      - name: pytest (affected_tests.py run, contract suite + keeper storage tests on Postgres)
         timeout-minutes: 30
         env:
           BASE_SHA: ${{ needs.select.outputs.base }}
+          PYTEST_SHARD: ${{ matrix.shard }}/${{ strategy.job-total }}
+          PYTEST_SHARD_DURATIONS_OUT: ${{ runner.temp }}/pytest-durations.json
+          SHARD_DURATIONS_INPUT: ${{ github.workspace }}/deploy/ci-watch/pytest-durations-postgres.json
+          DURATIONS_ARTIFACT: ${{ needs.select.outputs.pytest-durations }}
         uses: ./.github/actions/bounded-step
         with:
           seconds: 1785
           command: |
-            # keeper modules that never open the SQLite file directly
-            FILES=$(grep -lE "keeper_util|door_util|plangraph\.keeper|from plangraph import" tests/test_*.py \
-                    | xargs grep -L sqlite3 | tr '\n' ' ')
+            if [ -n "$DURATIONS_ARTIFACT" ]; then
+              export PYTEST_SHARD_DURATIONS_FILE="$RUNNER_TEMP/pytest-durations-pin/pytest-durations-postgres.json"
+            elif [ -f "$SHARD_DURATIONS_INPUT" ]; then
+              export PYTEST_SHARD_DURATIONS_FILE="$SHARD_DURATIONS_INPUT"
+            fi
+            shopt -s nullglob
+            mapfile -t FILES < <({
+              printf '%s\n' tests/test_keeper_*.py tests/test_projector_ddl.py tests/test_worker_claim.py tests/test_claim_parity_dispatch.py tests/test_apply_batch_queue.py tests/test_md_sync_item_skip.py
+              grep -lE "keeper_util|door_util|plangraph\.keeper|from plangraph import" tests/test_*.py
+            } | sort -u)
             if [ "${{ needs.select.outputs.full }}" != "true" ]; then
-              python tools/affected_tests.py --base "$BASE_SHA" --within tests/contract tests/test_keeper_pg_unit.py tests/test_keeper_pg_parity.py tests/test_keeper_pg_copy.py tests/test_projector_ddl.py tests/test_worker_claim.py tests/test_claim_parity_dispatch.py $FILES --run -n auto --maxfail 10
+              python tools/affected_tests.py --base "$BASE_SHA" --within tests/contract "${FILES[@]}" --run -n auto --maxfail 10
               exit $?
             fi
-            # test_projector_ddl.py names sqlite3 (its SQLite cases) but also carries the Postgres cases
-            python -m pytest -q -n auto --dist loadgroup --durations=30 tests/contract tests/test_keeper_pg_unit.py tests/test_keeper_pg_parity.py tests/test_keeper_pg_copy.py \
-              tests/test_projector_ddl.py tests/test_worker_claim.py tests/test_claim_parity_dispatch.py $FILES
+            python tools/affected_tests.py --base "$BASE_SHA" --full --within tests/contract "${FILES[@]}" --run -n auto --maxfail 10 --require-tests
+      - name: Upload Postgres per-test durations
+        if: success() && needs.select.outputs.full == 'true'
+        timeout-minutes: 3
+        uses: actions/upload-artifact@v4
+        with:
+          name: pytest-durations-postgres-${{ github.run_attempt }}-${{ matrix.shard }}-of-${{ strategy.job-total }}
+          path: ${{ runner.temp }}/pytest-durations.json
+          if-no-files-found: warn
+          retention-days: 7
 
   # Builds every test binary once into a nextest archive (rust/.config/nextest.toml) that the job rust-test runs.
+  # Builds every test binary once into a nextest archive (rust/.config/nextest.toml) that the job rust-test runs. Lint and the
+  # cross check with the doc tests are the jobs rust-lint and rust-cross beside it; ci-gate needs all three.
   rust:
     name: 'Rust workspace on Linux: fmt, clippy, tests'
     needs: select
     if: needs.select.outputs.rust == 'true'
-    runs-on: ${{ vars.CI_SELF_HOSTED == '1' && vars.CI_LINUX_RUNNER_LABELS != '' && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && fromJSON(vars.CI_LINUX_RUNNER_LABELS) || 'ubuntu-24.04' }}
+    runs-on: &rust-linux-runner ${{ vars.CI_SELF_HOSTED == '1' && vars.CI_LINUX_RUNNER_LABELS != '' && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && fromJSON(vars.CI_LINUX_RUNNER_LABELS) || 'ubuntu-24.04' }}
     defaults:
       run:
         working-directory: rust
-    env:
+    env: &rust-linux-env
       CI_SELF_HOSTED_RUN: ${{ (vars.CI_SELF_HOSTED == '1' && vars.CI_LINUX_RUNNER_LABELS != '' && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository)) && '1' || '0' }}
       CI_CARGO_TARGET_CAP_GB: ${{ vars.CI_CARGO_TARGET_CAP_GB || '40' }}
     steps:
       - uses: actions/checkout@v4
+        # The affected planner computes a merge base with the exact selection base.
+        with: &rust-affected-checkout
+          fetch-depth: ${{ fromJSON(needs.select.outputs.affected == 'true' && '0' || '1') }}
       - uses: ./.github/actions/setup-rust
-        with:
-          components: rustfmt, clippy
-          targets: x86_64-pc-windows-gnu
-      - name: Hosted cargo build settings
+      - &rust-hosted-settings
+        name: Hosted cargo build settings
         if: env.CI_SELF_HOSTED_RUN != '1'
         run: |
           echo "CARGO_BUILD_JOBS=4" >> "$GITHUB_ENV"
-      - name: Self-hosted cargo build settings
+      - &rust-self-hosted-settings
+        name: Self-hosted cargo build settings
         if: env.CI_SELF_HOSTED_RUN == '1'
         working-directory: ${{ github.workspace }}
         env:
@@ -600,7 +899,7 @@ jobs:
           cap="${CI_CARGO_TARGET_CAP_GB:-40}"
           case "$cap" in ''|*[!0-9]*) cap=40 ;; esac
           if [ "$CI_CARGO_PERSIST" = "1" ]; then
-            root="$HOME/cargo-target/$GITHUB_REPOSITORY/rust"
+            root="$HOME/cargo-target/$GITHUB_REPOSITORY/${GITHUB_JOB:-rust}"
             key=$(for f in rust/Cargo.toml rust/Cargo.lock rust/*/Cargo.toml; do if [ -f "$f" ]; then cat "$f"; fi; done | sha256sum | cut -c1-16)
             mkdir -p "$root"
             find "$root" -mindepth 1 -maxdepth 1 ! -name "$key" -exec rm -rf {} +
@@ -613,7 +912,10 @@ jobs:
           # Test threads stay capped: one thread per CPU on a large runner makes the pg-spawnd launch tests flake.
           echo "RUST_TEST_THREADS=8" >> "$GITHUB_ENV"
           echo "CARGO_TARGET_DIR=$target" >> "$GITHUB_ENV"
-      - uses: actions/cache@v4
+      # Restore only. The cache is saved at the end of the job and only by a push to the default branch: an entry
+      # saved on a pull request ref can be restored by that pull request alone, and every train is a new one.
+      - uses: actions/cache/restore@v4
+        id: rust-cache
         if: env.CI_SELF_HOSTED_RUN != '1'
         with:
           path: |
@@ -624,18 +926,6 @@ jobs:
           # A changed lock file restores the newest cache of the same toolchain: only changed dependencies rebuild.
           key: rust-dev-${{ runner.os }}-${{ hashFiles('rust-toolchain.toml') }}-${{ hashFiles('rust/Cargo.lock', 'rust/Cargo.toml') }}
           restore-keys: rust-dev-${{ runner.os }}-${{ hashFiles('rust-toolchain.toml') }}-
-      - name: cargo fmt --check
-        run: cargo fmt --check
-      # RUST_PACKAGES names the changed crates and their dependents; empty runs the whole workspace.
-      - name: cargo clippy
-        env:
-          RUST_PACKAGES: ${{ needs.select.outputs.rust-packages }}
-        run: |
-          packages=(); for p in $RUST_PACKAGES; do packages+=(-p "$p"); done
-          cargo clippy "${packages[@]}" --all-targets -- -D warnings
-      - name: cargo check (windows-gnu)
-        if: needs.select.outputs.rust-packages == '' || contains(format(' {0} ', needs.select.outputs.rust-packages), ' pg-spawnd ') || contains(format(' {0} ', needs.select.outputs.rust-packages), ' pg-worker-core ')
-        run: cargo check --target x86_64-pc-windows-gnu -p pg-worker-core -p pg-spawnd --all-targets
       - uses: actions/setup-python@v5
         with: {python-version: "3.12"}
       - uses: ./.github/actions/setup-nextest
@@ -653,6 +943,7 @@ jobs:
           fi
       - &rust-archive-namespace
         name: Set up Rust archive namespace
+        if: needs.select.outputs.affected != 'true'
         run: |
           set -euo pipefail
           if ! command -v bwrap >/dev/null && [ "$CI_SELF_HOSTED_RUN" != 1 ]; then
@@ -699,6 +990,7 @@ jobs:
           chmod +x "$wrapper"
           printf '%s\n' "RUST_ARCHIVE_NAMESPACE=$wrapper" 'RUST_ARCHIVE_ROOT=/.plangraph-ci' >> "$GITHUB_ENV"
       - name: cargo nextest archive
+        if: needs.select.outputs.affected != 'true'
         id: archive
         env:
           RUST_PACKAGES: ${{ needs.select.outputs.rust-packages }}
@@ -715,14 +1007,124 @@ jobs:
           fi
           "$RUST_ARCHIVE_NAMESPACE" "${archive[@]}"
       - uses: actions/upload-artifact@v4
+        if: needs.select.outputs.affected != 'true'
         with:
           name: rust-tests
           path: ${{ runner.temp }}/rust-tests.tar.zst
           if-no-files-found: error
           retention-days: 1
           compression-level: 0
+      - name: Affected Rust tests
+        if: needs.select.outputs.affected == 'true'
+        working-directory: ${{ github.workspace }}
+        env:
+          BASE_SHA: ${{ needs.select.outputs.base }}
+        run: |
+          set -o pipefail
+          # The tests assert the jail helper path, as the archive path sets it.
+          cargo build --manifest-path rust/Cargo.toml -p pg-jail
+          export PG_JAIL_BIN="${CARGO_TARGET_DIR:-$PWD/rust/target}/debug/pg-jail"
+          cargo run --manifest-path rust/Cargo.toml -p plangraph-cli --bin plangraph -- fast-checks --rust-test-plan --base "$BASE_SHA" |
+            python3 tools/ci_select.py run-affected-rust --family workspace
+      - uses: ./.github/actions/cache-save
+        if: ${{ success() && github.event_name == 'push' && github.ref == format('refs/heads/{0}', github.event.repository.default_branch) && env.CI_SELF_HOSTED_RUN != '1' && steps.rust-cache.outputs.cache-hit != 'true' }}
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+            rust/target
+          key: rust-dev-${{ runner.os }}-${{ hashFiles('rust-toolchain.toml') }}-${{ hashFiles('rust/Cargo.lock', 'rust/Cargo.toml') }}
+          prune: ${{ github.workspace }}/rust/target/debug/incremental
+
+  # fmt and clippy of the Linux workspace: a job of its own, so the test archive does not wait for them.
+  rust-lint:
+    name: 'Rust lint: fmt and clippy'
+    needs: select
+    if: needs.select.outputs.rust == 'true'
+    runs-on: *rust-linux-runner
+    defaults:
+      run:
+        working-directory: rust
+    env: *rust-linux-env
+    steps:
+      - uses: actions/checkout@v4
+      - uses: ./.github/actions/setup-rust
+        with:
+          components: rustfmt, clippy
+      - *rust-hosted-settings
+      - *rust-self-hosted-settings
+      # Restore only. The cache is saved at the end of the job and only by a push to the default branch: an entry
+      # saved on a pull request ref can be restored by that pull request alone, and every train is a new one.
+      - uses: actions/cache/restore@v4
+        id: rust-cache
+        if: env.CI_SELF_HOSTED_RUN != '1'
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+            rust/target
+          # The dev profile lives in rust/Cargo.toml: a profile change must not reuse a target directory built with the old one.
+          # A changed lock file restores the newest cache of the same toolchain: only changed dependencies rebuild.
+          key: rust-lint-${{ runner.os }}-${{ hashFiles('rust-toolchain.toml') }}-${{ hashFiles('rust/Cargo.lock', 'rust/Cargo.toml') }}
+          restore-keys: rust-lint-${{ runner.os }}-${{ hashFiles('rust-toolchain.toml') }}-
+      - name: cargo fmt --check
+        run: cargo fmt --check
+      # RUST_PACKAGES names the changed crates and their dependents; empty runs the whole workspace.
+      - name: cargo clippy
+        env:
+          RUST_PACKAGES: ${{ needs.select.outputs.rust-packages }}
+        run: |
+          packages=(); for p in $RUST_PACKAGES; do packages+=(-p "$p"); done
+          cargo clippy "${packages[@]}" --all-targets -- -D warnings
+      - uses: ./.github/actions/cache-save
+        if: ${{ success() && github.event_name == 'push' && github.ref == format('refs/heads/{0}', github.event.repository.default_branch) && env.CI_SELF_HOSTED_RUN != '1' && steps.rust-cache.outputs.cache-hit != 'true' }}
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+            rust/target
+          key: rust-lint-${{ runner.os }}-${{ hashFiles('rust-toolchain.toml') }}-${{ hashFiles('rust/Cargo.lock', 'rust/Cargo.toml') }}
+          prune: ${{ github.workspace }}/rust/target/debug/incremental
+
+  # The Windows cross check and the doc tests of the Linux workspace, beside the archive job.
+  rust-cross:
+    name: 'Rust cross check and doc tests'
+    needs: select
+    if: needs.select.outputs.rust == 'true'
+    runs-on: *rust-linux-runner
+    defaults:
+      run:
+        working-directory: rust
+    env: *rust-linux-env
+    steps:
+      - uses: actions/checkout@v4
+      - uses: ./.github/actions/setup-rust
+        with:
+          targets: x86_64-pc-windows-gnu
+      - *rust-hosted-settings
+      - *rust-self-hosted-settings
+      # Restore only. The cache is saved at the end of the job and only by a push to the default branch: an entry
+      # saved on a pull request ref can be restored by that pull request alone, and every train is a new one.
+      - uses: actions/cache/restore@v4
+        id: rust-cache
+        if: env.CI_SELF_HOSTED_RUN != '1'
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+            rust/target
+          # The dev profile lives in rust/Cargo.toml: a profile change must not reuse a target directory built with the old one.
+          # A changed lock file restores the newest cache of the same toolchain: only changed dependencies rebuild.
+          key: rust-cross-${{ runner.os }}-${{ hashFiles('rust-toolchain.toml') }}-${{ hashFiles('rust/Cargo.lock', 'rust/Cargo.toml') }}
+          restore-keys: rust-cross-${{ runner.os }}-${{ hashFiles('rust-toolchain.toml') }}-
+      - name: cargo check (windows-gnu)
+        if: needs.select.outputs.rust-packages == '' || contains(format(' {0} ', needs.select.outputs.rust-packages), ' pg-spawnd ') || contains(format(' {0} ', needs.select.outputs.rust-packages), ' pg-worker-core ')
+        run: cargo check --target x86_64-pc-windows-gnu -p pg-worker-core -p pg-spawnd --all-targets
+      - uses: actions/setup-python@v5
+        with: {python-version: "3.12"}
       # Nextest runs no doc tests: they run here, for the selected crates that have a library.
       - name: cargo test --doc
+        if: needs.select.outputs.affected != 'true'
         env:
           RUST_PACKAGES: ${{ needs.select.outputs.rust-packages }}
         run: |
@@ -730,12 +1132,21 @@ jobs:
           packages=(); for p in $RUST_PACKAGES; do if grep -Fxq "$p" <<< "$libraries"; then packages+=(-p "$p"); fi; done
           if [ -n "$RUST_PACKAGES" ] && [ ${#packages[@]} -eq 0 ]; then echo "no selected crate has a library"; exit 0; fi
           cargo test --doc "${packages[@]}"
+      - uses: ./.github/actions/cache-save
+        if: ${{ success() && github.event_name == 'push' && github.ref == format('refs/heads/{0}', github.event.repository.default_branch) && env.CI_SELF_HOSTED_RUN != '1' && steps.rust-cache.outputs.cache-hit != 'true' }}
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+            rust/target
+          key: rust-cross-${{ runner.os }}-${{ hashFiles('rust-toolchain.toml') }}-${{ hashFiles('rust/Cargo.lock', 'rust/Cargo.toml') }}
+          prune: ${{ github.workspace }}/rust/target/debug/incremental
 
   # The archive of the job rust in three slices of the whole test list; each slice is a required leg of ci-gate.
   rust-test:
     name: "Rust workspace tests (shard ${{ matrix.shard }} of 3)"
     needs: [select, rust]
-    if: needs.select.outputs.rust == 'true'
+    if: needs.select.outputs.rust == 'true' && needs.select.outputs.affected != 'true'
     strategy:
       fail-fast: false
       matrix:
@@ -790,13 +1201,40 @@ jobs:
           runnable = any(not t["ignored"] and t["filter-match"]["status"] == "matches" for s in suites for t in s["testcases"].values())
           sys.exit(0 if runnable else "selected Rust packages contain no runnable tests")'
           fi
-          "$RUST_ARCHIVE_NAMESPACE" cargo nextest run "${source_args[@]}" --no-tests=warn --partition "slice:${{ matrix.shard }}/3"
+          if [ -n "$RUST_PACKAGES" ]; then
+            "$RUST_ARCHIVE_NAMESPACE" cargo nextest run "${source_args[@]}" --no-tests=warn --partition "slice:${{ matrix.shard }}/3"
+          else
+            "$RUST_ARCHIVE_NAMESPACE" cargo nextest run "${source_args[@]}" --no-tests=warn --partition "hash:${{ matrix.shard }}/3"
+          fi
       - name: Upload per-test durations
         if: always()
         uses: actions/upload-artifact@v4
         with:
           name: rust-junit-shard-${{ matrix.shard }}
           path: ${{ steps.shard.outputs.dir }}/nextest-store/ci/junit.xml
+          if-no-files-found: ignore
+          retention-days: 7
+      - name: Report Rust tests nearing their timeout
+        if: ${{ !cancelled() && needs.select.outputs.full == 'true' }}
+        continue-on-error: true
+        env:
+          PG_TESTED_HEAD: ${{ github.event.pull_request.head.sha || github.sha }}
+        run: |
+          reporter="$RUST_SHARD_DIR/target/debug/plangraph"
+          if [ ! -x "$reporter" ]; then
+            printf '%s\n' 'Rust test timing is unavailable (the archive has no reporter).' >> "$GITHUB_STEP_SUMMARY"
+            exit 0
+          fi
+          "$reporter" ci-watch --junit-summary "$RUST_SHARD_DIR/nextest.toml" \
+            "$RUST_SHARD_DIR/nextest-store/ci/junit.xml" "$RUST_SHARD_DIR/timing.json" \
+            "$GITHUB_RUN_ID" "$GITHUB_RUN_ATTEMPT" "$PG_TESTED_HEAD" >> "$GITHUB_STEP_SUMMARY"
+      - name: Upload Rust timeout advisories
+        if: ${{ !cancelled() && needs.select.outputs.full == 'true' }}
+        continue-on-error: true
+        uses: actions/upload-artifact@v4
+        with:
+          name: test-timing-${{ github.run_attempt }}-${{ matrix.shard }}
+          path: ${{ steps.shard.outputs.dir }}/timing.json
           if-no-files-found: ignore
           retention-days: 7
       - uses: actions/setup-python@v5
@@ -822,8 +1260,11 @@ jobs:
         shell: bash
     steps:
       - uses: actions/checkout@v4
+        with: *rust-affected-checkout
       - uses: ./.github/actions/setup-rust
-      - uses: actions/cache@v4
+      # Restore only; the end of the job saves it on a push to the default branch alone.
+      - uses: actions/cache/restore@v4
+        id: rust-cache
         with:
           path: |
             ~/.cargo/registry
@@ -831,19 +1272,91 @@ jobs:
             rust/target
           # The dev profile lives in rust/Cargo.toml: a profile change must not reuse a target directory built with the old one.
           key: rust-dev-${{ runner.os }}-${{ hashFiles('rust/Cargo.lock', 'rust/Cargo.toml') }}
-      # Each crate runs when the selection names it or names no crates (the whole workspace).
+          restore-keys: rust-dev-${{ runner.os }}-
+      # The crate runs when the selection names it or names no crates (the whole workspace). pg-worker-core runs in the job
+      # rust-windows-core beside this one.
       - name: cargo test -p pg-spawnd
-        if: needs.select.outputs.rust-packages == '' || contains(format(' {0} ', needs.select.outputs.rust-packages), ' pg-spawnd ')
+        if: needs.select.outputs.affected != 'true' && (needs.select.outputs.rust-packages == '' || contains(format(' {0} ', needs.select.outputs.rust-packages), ' pg-spawnd '))
         run: cargo test -p pg-spawnd --no-fail-fast
-      # Both steps run to the end (no-fail-fast, and the second ignores the first's failure) so one run lists every failure.
+      - name: Setup contract on Windows
+        if: ${{ !cancelled() && (needs.select.outputs.rust-packages == '' || contains(format(' {0} ', needs.select.outputs.rust-packages), ' plangraph-cli ')) }}
+        run: cargo test --locked -p plangraph-cli --test setup_contract --no-fail-fast
+      - uses: actions/setup-python@v5
+        if: needs.select.outputs.affected == 'true'
+        with: {python-version: "3.12"}
+      - name: Build the disk test projection helper
+        if: needs.select.outputs.affected == 'true' && (needs.select.outputs.rust-packages == '' || contains(format(' {0} ', needs.select.outputs.rust-packages), ' pg-worker-core '))
+        run: &windows-disk-test-helper |
+          set -euo pipefail
+          cargo build --locked -p pg-spawnd --bin pg-spawnd
+          cygpath -wa "${CARGO_TARGET_DIR:-target}/debug" >> "$GITHUB_PATH"
+      - name: Affected Windows Rust tests
+        if: needs.select.outputs.affected == 'true'
+        working-directory: ${{ github.workspace }}
+        env:
+          BASE_SHA: ${{ needs.select.outputs.base }}
+        run: |
+          set -o pipefail
+          cargo run --manifest-path rust/Cargo.toml -p plangraph-cli --bin plangraph -- fast-checks --rust-test-plan --base "$BASE_SHA" |
+            python tools/ci_select.py run-affected-rust --family windows
+      - uses: ./.github/actions/cache-save
+        if: ${{ success() && github.event_name == 'push' && github.ref == format('refs/heads/{0}', github.event.repository.default_branch) && steps.rust-cache.outputs.cache-hit != 'true' }}
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+            rust/target
+          key: rust-dev-${{ runner.os }}-${{ hashFiles('rust/Cargo.lock', 'rust/Cargo.toml') }}
+
+
+  # The second Windows leg: pg-worker-core, beside the pg-spawnd leg of the job rust-windows.
+  rust-windows-core:
+    name: 'Rust pg-worker-core tests on Windows'
+    needs: select
+    if: needs.select.outputs.rust == 'true' && needs.select.outputs.affected != 'true'
+    runs-on: ${{ vars.CI_SELF_HOSTED_WIN == '1' && vars.CI_WIN_RUNNER_LABELS != '' && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && fromJSON(vars.CI_WIN_RUNNER_LABELS) || 'windows-latest' }}
+    timeout-minutes: 45
+    defaults:
+      run:
+        working-directory: rust
+        shell: bash
+    steps:
+      - uses: actions/checkout@v4
+      - uses: ./.github/actions/setup-rust
+      # Restore only; the end of the job saves it on a push to the default branch alone.
+      - uses: actions/cache/restore@v4
+        id: rust-cache
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+            rust/target
+          # The dev profile lives in rust/Cargo.toml: a profile change must not reuse a target directory built with the old one.
+          key: rust-dev-${{ runner.os }}-core-${{ hashFiles('rust/Cargo.lock', 'rust/Cargo.toml') }}
+          restore-keys: rust-dev-${{ runner.os }}-core-
+      - name: Build the disk test projection helper
+        if: needs.select.outputs.rust-packages == '' || contains(format(' {0} ', needs.select.outputs.rust-packages), ' pg-worker-core ')
+        run: *windows-disk-test-helper
       - name: cargo test -p pg-worker-core
-        if: ${{ !cancelled() && (needs.select.outputs.rust-packages == '' || contains(format(' {0} ', needs.select.outputs.rust-packages), ' pg-worker-core ')) }}
+        if: ${{ !cancelled() && (needs.select.outputs.rust-packages == '' || contains(format(' {0} ', needs.select.outputs.rust-packages), ' pg-worker-core ')) && needs.select.outputs.affected != 'true' }}
         run: cargo test -p pg-worker-core --no-fail-fast
+      - uses: ./.github/actions/cache-save
+        if: ${{ success() && github.event_name == 'push' && github.ref == format('refs/heads/{0}', github.event.repository.default_branch) && steps.rust-cache.outputs.cache-hit != 'true' }}
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+            rust/target
+          key: rust-dev-${{ runner.os }}-core-${{ hashFiles('rust/Cargo.lock', 'rust/Cargo.toml') }}
 
   rust-worker:
-    name: 'Rust worker crate: fmt, clippy, tests'
+    name: "Rust worker crate: ${{ matrix.partition == 1 && 'fmt, clippy, tests' || 'tests (shard 2 of 2)' }}"
     needs: select
     if: needs.select.outputs.rust-worker == 'true'
+    strategy:
+      fail-fast: false
+      matrix:
+        partition: ${{ fromJSON(needs.select.outputs.affected == 'true' && '[1]' || '[1,2]') }}
     runs-on: ${{ vars.CI_SELF_HOSTED == '1' && vars.CI_LINUX_RUNNER_LABELS != '' && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && fromJSON(vars.CI_LINUX_RUNNER_LABELS) || 'ubuntu-24.04' }}
     timeout-minutes: 45
     env:
@@ -854,11 +1367,14 @@ jobs:
         working-directory: rust/worker
     steps:
       - uses: actions/checkout@v4
+        with: *rust-affected-checkout
       - name: Install protobuf compiler
         run: (command -v protoc >/dev/null && test -f /usr/include/google/protobuf/field_mask.proto) || (sudo apt-get -o DPkg::Lock::Timeout=600 -o Acquire::Retries=3 -o Dir::Etc::sourcelist=/etc/apt/sources.list.d/ubuntu.sources -o Dir::Etc::sourceparts=- -o APT::Get::List-Cleanup=0 update && sudo apt-get -o DPkg::Lock::Timeout=600 install -y protobuf-compiler libprotobuf-dev)
       - uses: ./.github/actions/setup-rust
         with:
           components: rustfmt, clippy
+      - uses: ./.github/actions/setup-nextest
+        if: needs.select.outputs.affected != 'true'
       - name: Hosted cargo build settings
         if: env.CI_SELF_HOSTED_RUN != '1'
         run: |
@@ -868,7 +1384,7 @@ jobs:
         if: env.CI_SELF_HOSTED_RUN == '1'
         working-directory: ${{ github.workspace }}
         env:
-          CI_CARGO_PERSIST: ${{ (github.event_name == 'push' && github.ref == format('refs/heads/{0}', github.event.repository.default_branch)) && '1' || '0' }}
+          CI_CARGO_PERSIST: ${{ (matrix.partition == 1 && github.event_name == 'push' && github.ref == format('refs/heads/{0}', github.event.repository.default_branch)) && '1' || '0' }}
         run: |
           set -euo pipefail
           # Only pushes to the default branch share a persistent target dir ($HOME/cargo-target/<repository>/<job>/<key>, key = hash of Cargo.lock and manifests); every other run builds into an empty per-run dir under RUNNER_TEMP, so a pull request never plants artifacts that later runs execute.
@@ -886,9 +1402,11 @@ jobs:
           fi
           echo "CARGO_BUILD_JOBS=$(nproc)" >> "$GITHUB_ENV"
           # Test threads stay capped: one thread per CPU on a large runner makes the pg-spawnd launch tests flake.
-          echo "RUST_TEST_THREADS=8" >> "$GITHUB_ENV"
+          printf '%s\n' 'RUST_TEST_THREADS=8' 'NEXTEST_TEST_THREADS=8' >> "$GITHUB_ENV"
           echo "CARGO_TARGET_DIR=$target" >> "$GITHUB_ENV"
-      - uses: actions/cache@v4
+      # Restore only; the end of the job saves it on a push to the default branch alone.
+      - uses: actions/cache/restore@v4
+        id: rust-cache
         if: env.CI_SELF_HOSTED_RUN != '1'
         with:
           path: |
@@ -896,20 +1414,96 @@ jobs:
             ~/.cargo/git
             rust/worker/target
           key: rust-worker-dev-${{ runner.os }}-${{ hashFiles('rust/worker/Cargo.lock', 'rust/worker/Cargo.toml', 'rust/worker-core/Cargo.toml', 'rust/pg-spawnd/Cargo.toml', 'rust/Cargo.lock', 'rust/Cargo.toml') }}
+          restore-keys: rust-worker-dev-${{ runner.os }}-
       - uses: ./.github/actions/setup-temporal
       - name: cargo fmt --check
+        if: matrix.partition == 1
         run: cargo fmt --check
       - name: cargo clippy
+        if: matrix.partition == 1
         run: cargo clippy --all-targets -- -D warnings
-      - name: cargo test
+      - name: Worker doc tests
+        if: matrix.partition == 1 && needs.select.outputs.affected != 'true'
+        run: cargo test --doc
+      - name: Worker nextest partition
+        if: needs.select.outputs.affected != 'true'
         env:
           # Unit tests run attempts without the jail helper; the jail is covered by the rust job.
           PG_JAIL: "off"
           PG_TEST_ALLOW_UNJAILED: "1"
         run: |
-          # Inside the cached target dir: the guard's nested cargo checks stay warm between runs.
+          # Admission-policy binaries run in rust-worker-guard beside these partitions.
+          cargo run --manifest-path ../Cargo.toml -p pg-spawnd --bin ci-temporal -- cargo nextest run \
+            --config-file ../.config/nextest.toml --profile ci --partition "hash:${{ matrix.partition }}/2" \
+            -E 'not binary(admission_policy_guard) & not binary(admission_policy_guard_probes)'
+
+      - name: Affected worker tests
+        if: needs.select.outputs.affected == 'true'
+        working-directory: ${{ github.workspace }}
+        env:
+          BASE_SHA: ${{ needs.select.outputs.base }}
+          PG_JAIL: "off"
+          PG_TEST_ALLOW_UNJAILED: "1"
+        run: |
+          set -o pipefail
+          # The tests assert the jail helper path, as the archive path sets it.
+          cargo build --manifest-path rust/Cargo.toml -p pg-jail
+          export PG_JAIL_BIN="${CARGO_TARGET_DIR:-$PWD/rust/target}/debug/pg-jail"
+          cargo run --manifest-path rust/Cargo.toml -p plangraph-cli --bin plangraph -- fast-checks --rust-test-plan --base "$BASE_SHA" |
+            python3 tools/ci_select.py run-affected-rust --family worker
+      - uses: ./.github/actions/cache-save
+        if: ${{ success() && matrix.partition == 1 && github.event_name == 'push' && github.ref == format('refs/heads/{0}', github.event.repository.default_branch) && steps.rust-cache.outputs.cache-hit != 'true' && env.CI_SELF_HOSTED_RUN != '1' }}
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+            rust/worker/target
+          key: rust-worker-dev-${{ runner.os }}-${{ hashFiles('rust/worker/Cargo.lock', 'rust/worker/Cargo.toml', 'rust/worker-core/Cargo.toml', 'rust/pg-spawnd/Cargo.toml', 'rust/Cargo.lock', 'rust/Cargo.toml') }}
+          prune: ${{ github.workspace }}/rust/worker/target/debug/incremental
+
+  # The admission-policy guard tests of the worker crate (nested cargo checks), beside the job rust-worker.
+  rust-worker-guard:
+    name: 'Rust worker admission-policy guard tests'
+    needs: select
+    if: needs.select.outputs.rust-worker == 'true' && needs.select.outputs.affected != 'true'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    defaults:
+      run:
+        working-directory: rust/worker
+    env:
+      CARGO_BUILD_JOBS: "4"
+      CARGO_TARGET_DIR: ${{ github.workspace }}/rust/worker/target
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install protobuf compiler
+        run: (command -v protoc >/dev/null && test -f /usr/include/google/protobuf/field_mask.proto) || (sudo apt-get -o DPkg::Lock::Timeout=600 -o Acquire::Retries=3 -o Dir::Etc::sourcelist=/etc/apt/sources.list.d/ubuntu.sources -o Dir::Etc::sourceparts=- -o APT::Get::List-Cleanup=0 update && sudo apt-get -o DPkg::Lock::Timeout=600 install -y protobuf-compiler libprotobuf-dev)
+      - uses: ./.github/actions/setup-rust
+      - uses: actions/cache/restore@v4
+        id: rust-cache
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+            rust/worker/target
+          key: rust-worker-guard-${{ runner.os }}-${{ hashFiles('rust/worker/Cargo.lock', 'rust/worker/Cargo.toml', 'rust/worker-core/Cargo.toml', 'rust/pg-spawnd/Cargo.toml', 'rust/Cargo.lock', 'rust/Cargo.toml') }}
+          restore-keys: rust-worker-guard-${{ runner.os }}-
+      - name: cargo test (admission policy guard)
+        env:
+          PG_JAIL: "off"
+          PG_TEST_ALLOW_UNJAILED: "1"
+        run: |
           export PG_ADMISSION_GUARD_TARGET_DIR="$CARGO_TARGET_DIR/admission-guard"
-          cargo run --manifest-path ../Cargo.toml -p pg-spawnd --bin ci-temporal -- cargo test
+          cargo test --test admission_policy_guard --test admission_policy_guard_probes
+      - uses: ./.github/actions/cache-save
+        if: ${{ success() && github.event_name == 'push' && github.ref == format('refs/heads/{0}', github.event.repository.default_branch) && steps.rust-cache.outputs.cache-hit != 'true' }}
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+            rust/worker/target
+          key: rust-worker-guard-${{ runner.os }}-${{ hashFiles('rust/worker/Cargo.lock', 'rust/worker/Cargo.toml', 'rust/worker-core/Cargo.toml', 'rust/pg-spawnd/Cargo.toml', 'rust/Cargo.lock', 'rust/Cargo.toml') }}
+          prune: ${{ github.workspace }}/rust/worker/target/debug/incremental
 
   rust-spike:
     name: 'Rust replay spike tests'
@@ -922,6 +1516,7 @@ jobs:
       CI_CARGO_TARGET_CAP_GB: ${{ vars.CI_CARGO_TARGET_CAP_GB || '40' }}
     steps:
       - uses: actions/checkout@v4
+        with: *rust-affected-checkout
       - name: Install protobuf compiler
         run: (command -v protoc >/dev/null && test -f /usr/include/google/protobuf/field_mask.proto) || (sudo apt-get -o DPkg::Lock::Timeout=600 -o Acquire::Retries=3 -o Dir::Etc::sourcelist=/etc/apt/sources.list.d/ubuntu.sources -o Dir::Etc::sourceparts=- -o APT::Get::List-Cleanup=0 update && sudo apt-get -o DPkg::Lock::Timeout=600 install -y protobuf-compiler libprotobuf-dev)
       - uses: ./.github/actions/setup-rust
@@ -961,13 +1556,25 @@ jobs:
             ~/.cargo/git
             rust/spikes/temporal-spike/target
           key: temporal-spike-${{ hashFiles('rust/spikes/temporal-spike/Cargo.lock') }}
+      - name: Affected spike tests
+        if: needs.select.outputs.affected == 'true'
+        env:
+          BASE_SHA: ${{ needs.select.outputs.base }}
+        run: |
+          set -o pipefail
+          # The tests assert the jail helper path, as the archive path sets it.
+          cargo build --manifest-path rust/Cargo.toml -p pg-jail
+          export PG_JAIL_BIN="${CARGO_TARGET_DIR:-$PWD/rust/target}/debug/pg-jail"
+          cargo run --manifest-path rust/Cargo.toml -p plangraph-cli --bin plangraph -- fast-checks --rust-test-plan --base "$BASE_SHA" |
+            python3 tools/ci_select.py run-affected-rust --family spike
       - name: cargo test replay
+        if: needs.select.outputs.affected != 'true'
         run: cargo test --manifest-path rust/spikes/temporal-spike/Cargo.toml --test replay
 
   ci-gate:
     name: ${{ github.event_name == 'pull_request' && github.event.action == 'edited' && !github.event.changes.base && (github.event.changes.body || github.event.changes.title) && 'ci-pr-description' || 'ci-gate' }}
     runs-on: ubuntu-24.04
-    needs: [select, scrub, file-size, new-code-lang, changelog-docs, pytest, pytest-postgres, rust, rust-test, rust-worker, rust-spike, rust-windows, browser]
+    needs: [select, scrub, file-size, new-code-lang, changelog-docs, helper, pytest, pytest-postgres, rust, rust-lint, rust-cross, rust-test, rust-worker, rust-worker-guard, rust-spike, rust-windows, rust-windows-core, browser]
     if: ${{ always() }}
     permissions:
       contents: read
@@ -979,17 +1586,50 @@ jobs:
       - uses: actions/checkout@v4
         if: ${{ !(github.event_name == 'pull_request' && github.event.pull_request.draft && startsWith(github.head_ref, 'lane/') && !github.event.changes.base) || (github.event_name == 'pull_request' && github.event.action == 'edited' && !github.event.changes.base && (github.event.changes.body || github.event.changes.title)) }}
         with: {fetch-depth: 0, persist-credentials: false}
+      - name: Reuse completed full PR gate
+        if: ${{ needs.select.outputs.duplicate != '' }}
+        run: printf '%s\n' 'Full PR checks already ran on this merge commit.'
       - name: Gate
         if: *run-suites
         env:
           NEEDS_JSON: ${{ toJSON(needs) }}
           EVENT: ${{ github.event_name }}
           PR_BASE_REF: ${{ github.event.pull_request.base.ref }}
-          PR_HEAD_REF: ${{ github.event.pull_request.head.ref }}
+          PR_HEAD_REF: ${{ github.event.pull_request.head.ref || github.ref_name }}
           PR_LABELS: ${{ toJSON(github.event.pull_request.labels.*.name) }}
         run: |
           python3 tools/ci_select.py gate --needs "$NEEDS_JSON" --event "$EVENT" \
             --base-ref "$PR_BASE_REF" --head-ref "$PR_HEAD_REF" --labels "$PR_LABELS"
+      # The jobs ci_select.py gate does not list: each must have succeeded whenever its own `if` holds; a missing or
+      # skipped one fails here. deploy/ci-watch/matrix.toml names them for the computed GO as well.
+      - name: Gate (jobs added beside the suites)
+        if: *run-suites
+        env:
+          NEEDS_JSON: ${{ toJSON(needs) }}
+          SELECT_RESULT: ${{ needs.select.result }}
+          DUPLICATE: ${{ needs.select.outputs.duplicate }}
+          FULL: ${{ needs.select.outputs.full }}
+          AFFECTED: ${{ needs.select.outputs.affected }}
+          RUST: ${{ needs.select.outputs.rust }}
+          RUST_WORKER: ${{ needs.select.outputs.rust-worker }}
+          PYTEST: ${{ needs.select.outputs.pytest }}
+          PYTEST_PG: ${{ needs.select.outputs.pytest-postgres }}
+        run: |
+          set -euo pipefail
+          if [ "$SELECT_RESULT" != success ] || [ -n "$DUPLICATE" ]; then exit 0; fi
+          status=0
+          require() {
+            result=$(jq -r --arg job "$1" '.[$job].result // "missing"' <<< "$NEEDS_JSON")
+            if [ "$result" != success ]; then echo "$1: $result" >&2; status=1; fi
+          }
+          if [ "$RUST" = true ]; then
+            require rust-lint
+            require rust-cross
+            if [ "$AFFECTED" != true ]; then require rust-windows-core; fi
+          fi
+          if [ "$RUST_WORKER" = true ] && [ "$AFFECTED" != true ]; then require rust-worker-guard; fi
+          if [ "$FULL" = true ] && { [ "$PYTEST" = true ] || [ "$PYTEST_PG" = true ]; }; then require helper; fi
+          exit "$status"
       # Use BASE: a PR cannot weaken the gate that judges it; L1 needs green ci-gate at merge.
       - name: Commit trailers
         if: ${{ always() && (github.event_name == 'pull_request' || github.event_name == 'push') && (!(github.event_name == 'pull_request' && github.event.pull_request.draft && startsWith(github.head_ref, 'lane/') && !github.event.changes.base) || (github.event_name == 'pull_request' && github.event.action == 'edited' && !github.event.changes.base && (github.event.changes.body || github.event.changes.title))) }}
@@ -999,8 +1639,14 @@ jobs:
           PR_HEAD: ${{ github.event.pull_request.head.sha }}
           PUSH_BEFORE: ${{ github.event.before }}
           PUSH_AFTER: ${{ github.sha }}
+          EARLY: ${{ needs.new-code-lang.result }}
         run: |
           set -euo pipefail
+          # The job new-code-lang ran this same check beside the suites; a run where it did not succeed checks here.
+          if [ "$EARLY" = success ]; then
+            echo "checked in the job new-code-lang of this run"
+            exit 0
+          fi
           if [ "$EVENT" = "pull_request" ]; then
             BASE="$PR_BASE"
             HEAD="$PR_HEAD"
@@ -1039,8 +1685,14 @@ jobs:
           PR_BODY: ${{ github.event.pull_request.body }}
           PR_BASE: ${{ github.event.pull_request.base.sha }}
           PR_HEAD: ${{ github.event.pull_request.head.sha }}
+          EARLY: ${{ needs.new-code-lang.result }}
         run: |
           set -euo pipefail
+          # The job new-code-lang ran this same rule beside the suites; a run where it did not succeed checks here.
+          if [ "$EARLY" = success ]; then
+            echo "checked in the job new-code-lang of this run"
+            exit 0
+          fi
           printf '%s\n' "$PR_BODY" > "$RUNNER_TEMP/pr-body.md"
           cargo run --locked --quiet --manifest-path rust/Cargo.toml -p plangraph-cli --bin plangraph -- land-train require-migration --repo . --base "$(git merge-base "$PR_BASE" "$PR_HEAD")" --head "$PR_HEAD" --body-file "$RUNNER_TEMP/pr-body.md"
       # Evidence for the landing mode tested-ff: the full run of a train pull request says which tree it
@@ -1057,3 +1709,14 @@ jobs:
           text=$(python3 tools/ci_select.py ci-full --run-id "${{ github.run_id }}" --attempt "${{ github.run_attempt }}" \
             --tested-tree "$(git rev-parse 'HEAD^{tree}')" --head-tree "$(git rev-parse "$PR_HEAD^{tree}")") || exit 0
           gh api "repos/${{ github.repository }}/statuses/$PR_HEAD" -f state=success -f context=ci-full -f description="$text"
+      - name: Record the full PR gate result
+        if: ${{ always() && !cancelled() && github.event_name == 'pull_request' && needs.select.outputs.full == 'true' && needs.select.outputs.tested != 'true' }}
+        continue-on-error: true
+        env:
+          GH_TOKEN: ${{ github.token }}
+          PR_HEAD: ${{ github.event.pull_request.head.sha }}
+          PR_NUMBER: ${{ github.event.pull_request.number }}
+          RESULT: ${{ job.status == 'success' && 'success' || 'failure' }}
+        run: |
+          gh api "repos/$GITHUB_REPOSITORY/statuses/$PR_HEAD" -f state="$RESULT" -f context=train-ci \
+            -f description="$GITHUB_SHA pr $PR_NUMBER run $GITHUB_RUN_ID attempt $GITHUB_RUN_ATTEMPT"

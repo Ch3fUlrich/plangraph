@@ -7,6 +7,7 @@ writes, so "every attempt" in the contract includes a refused read.
 from __future__ import annotations
 
 import json
+from shlex import quote
 
 from .. import views
 from ..views_progress import progress
@@ -58,7 +59,7 @@ class ReadMixin:
                          lambda now: self._ready_text(project=project, n=n,
                                                    owner=owner, agent=bool(agent)))
 
-    def ready_data(self, principal, project=None, n=10, owner=None, agent=False):
+    def ready_data(self, principal, project=None, n=10, owner=None, agent=False, include_merged=False):
         """The JSON ready read: the groups plus ``unblocks``, built ONCE.
 
         The HTTP door used to call ``ready`` (a text build nobody read) and then
@@ -66,8 +67,39 @@ class ReadMixin:
         """
         def build(now):
             groups = self._ready_groups(project=project, n=n, owner=owner, agent=bool(agent))
+            if not include_merged:
+                groups["needs_reconcile"] = [row for row in groups["needs_reconcile"]
+                                             if not row.get("merged_on_default")]
             return {**groups, "unblocks": views.unblocks(self._all_items())}
         return self._run(principal, "ready", None, build)
+
+    def close_pending(self, principal, project=None):
+        """List active merged work with the last automatic close refusal and its next command."""
+        def build(now):
+            items = self._auto_merge_candidates(project, None, None)
+            deliveries = self._indexed_deliveries(items)
+            reasons = self._close_pending_reasons()
+            rows = []
+            for item in items:
+                key = item["key"]
+                if not deliveries[key]:
+                    continue
+                reason = reasons.get(key, "awaiting merge-close evaluation")
+                command = f"plangraph merge-close --count --project {quote(item['project'])}"
+                if "deploy_pending:" in reason:
+                    command = f"pg evidence {quote(key)} --kind deploy --ref '<verified-deploy-json>'"
+                elif reason.startswith(("coverage:", "same_family:", "family_unknown:",
+                                        "evidence_unverified: NO-WITNESS ")):
+                    command = f"pg review-missing --project {quote(item['project'])}"
+                elif "checks" in reason or "CI " in reason:
+                    latest = deliveries[key][0]
+                    pr = latest.get("pr") or (latest.get("merge") or {}).get("pr")
+                    if type(pr) is int:
+                        command = f"gh pr checks {pr}"
+                rows.append({"key": key, "reason": reason, "command": command,
+                             "merged_on_default": True})
+            return {"items": rows}
+        return self._run(principal, "close_pending", None, build)
 
     def show(self, principal, key, brief=False):
         if brief:

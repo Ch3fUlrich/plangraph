@@ -28,7 +28,7 @@ EVIDENCE_TTL_S = 6 * 60 * 60
 _SCOPE = "((account IS ? AND combo IS ?) OR (account IS NULL AND combo IS NULL AND source != 'provider-response'))"
 
 _AGY_GEMINI_POOL = ("gemini-4-hydrogen", "gemini-4-argon")
-_AGY_QUOTA_MODELS = (*_AGY_GEMINI_POOL, "gemini-4-neon", "claude-sonnet-5-5")
+_AGY_QUOTA_MODELS = (*_AGY_GEMINI_POOL, "gemini-4-neon", "claude-sonnet-5-5", "claude-opus-5-5")
 _AGY_EFFORTS = ("low", "medium", "high", "xhigh", "max")
 _AGY_QUOTA_KEY = re.compile(r"agy[/:](" + "|".join(_AGY_QUOTA_MODELS)
                            + r")(?:-(?:" + "|".join(_AGY_EFFORTS) + r"))?")
@@ -240,12 +240,46 @@ class LegStateStore:
         with self._connect() as db:
             db.execute("INSERT INTO leg_events VALUES (NULL,?,?,?,?,?,?,?,?,?,?)", (leg, account, combo, status, _redact(body), None if reset is None else reset - now, reset, now, caller, "provider-response"))
 
-    def record_probe_pass(self, leg, caller, now=None, account=None, combo=None):
+    def record_probe_pass(self, leg, caller, now=None, account=None, combo=None, *, recovered=()):
+        """Record liveness and retire the verified 429 bookings captured before the call."""
         leg = agy_model_key(leg)
         if not caller:
             raise LegStateError("requires successful provider response caller")
         with self._connect() as db:
             db.execute("INSERT INTO leg_events VALUES (NULL,?,?,?,?,?,?,?,?,?,?)", (leg, account, combo, 200, "", None, None, time.time() if now is None else now, caller, "provider-probe"))
+            db.executemany("UPDATE leg_events SET source='recovered-' || source WHERE id=? "
+                           "AND status=429 AND source IN ('harness-stderr','provider-response')",
+                           ((event_id,) for event_id in recovered))
+
+    def reserve_quota_reprobe(self, leg, interval, *, now):
+        """Claim one probe per pool interval and capture only unscoped bookings it can verify."""
+        pool = quota_key(leg)
+        keys = _event_keys(pool, pool.startswith("agy:"))
+        matching = "leg_key IN (" + ",".join("?" for _ in keys) + ") AND ts<=?"
+        with self._connect() as db:
+            db.execute("BEGIN IMMEDIATE")
+            recent = db.execute(
+                "SELECT 1 FROM leg_events WHERE " + matching + " AND ts>? AND "
+                "(source IN ('liveness-probe','review-liveness-probe','provider-probe',"
+                "'probe_failed_leg_serving','agy-quota-reprobe','quota-reprobe') OR "
+                "(status=429 AND caller='review-probe' AND source IN ('harness-stderr','provider-response'))) LIMIT 1",
+                (*keys, now, now - interval),
+            ).fetchone()
+            if recent:
+                return None
+            booked = db.execute(
+                "SELECT id FROM leg_events WHERE " + matching + " AND status=429 "
+                "AND source IN ('harness-stderr','provider-response') AND account IS NULL AND combo IS NULL",
+                (*keys, now),
+            )
+            recovery = tuple(row['id'] for row in booked)
+            db.execute("INSERT INTO leg_events (leg_key,status,ts,caller,source) "
+                       "VALUES (?,0,?,'review-probe','quota-reprobe')", (pool, now))
+            return recovery
+
+    def reserve_agy_reprobe(self, leg, interval, *, now):
+        """Keep the existing Antigravity reservation entry point."""
+        return self.reserve_quota_reprobe(leg, interval, now=now)
 
     def record_probe_fail(self, leg, reason, caller, now=None, down_s=None, account=None, combo=None, *, serving=False, stderr_excerpt=''):
         if not leg or not caller or not reason:
@@ -306,6 +340,19 @@ class LegStateStore:
                        (leg, account, combo, 429, _redact(line),
                         None if reset is None else reset - now, reset, now, caller, 'harness-stderr'))
 
+    def record_auth_required(self, leg):
+        """Block this host's leg until a successful probe and report the first refusal."""
+        leg = agy_model_key(leg)
+        with self._connect() as db:
+            result = db.execute(
+                "INSERT INTO leg_events"
+                " SELECT NULL,?,NULL,NULL,401,'auth_required',NULL,NULL,?,'spawner:harness','harness-auth'"
+                " WHERE COALESCE((SELECT source FROM leg_events WHERE leg_key=? AND"
+                " source IN ('harness-auth','provider-probe') ORDER BY ts DESC,id DESC LIMIT 1),'')"
+                " <> 'harness-auth'",
+                (leg, time.time(), leg))
+            return result.rowcount == 1
+
     def leg_status(self, leg, now=None, account=None, combo=None, *, harness=None):
         is_agy_harness = harness in (None, "agy")
         model_key = agy_model_key(leg) if is_agy_harness else leg
@@ -320,9 +367,15 @@ class LegStateStore:
             with sqlite3.connect(self.path.as_uri() + "?mode=ro", uri=True) as db:
                 db.row_factory = sqlite3.Row
                 rows = db.execute(
-                    "SELECT * FROM leg_events WHERE leg_key IN (" + ",".join("?" for _ in keys) + ") AND " + _SCOPE + " AND ts<=? ORDER BY ts DESC,id DESC",
+                    "SELECT * FROM leg_events WHERE leg_key IN (" + ",".join("?" for _ in keys) + ") AND " + _SCOPE
+                    + " AND ts<=? AND source NOT LIKE 'recovered-%' "
+                    "AND source NOT IN ('agy-quota-reprobe','quota-reprobe') ORDER BY ts DESC,id DESC",
                     (*keys, account, combo, now))
                 rows = list(rows)
+                auth = next((r for r in rows if r['leg_key'] == model_key and
+                             r['source'] in ('harness-auth', 'provider-probe')), None)
+                if auth is not None and auth['source'] == 'harness-auth':
+                    return {'state': 'down', 'reason': 'auth_required', 'evidence': _event_evidence(auth)}
                 if agy and leg == "agy:" + _AGY_GEMINI_POOL[0]:
                     # A real success can clear the pool's limit. Probe failures
                     # and other liveness evidence still belong to the model probed.
@@ -466,12 +519,28 @@ def record_provider_response(leg, status, body, headers, caller, now=None, accou
     return _default_store().record_provider_response(leg, status, body, headers, caller, now, account, combo)
 
 
-def record_probe_pass(leg, caller, now=None, account=None, combo=None):
-    return _default_store().record_probe_pass(leg, caller, now, account, combo)
+def record_probe_pass(leg, caller, now=None, account=None, combo=None, *, recovered=()):
+    """Record a probe pass in the default store."""
+    return _default_store().record_probe_pass(leg, caller, now, account, combo, recovered=recovered)
+
+
+def reserve_agy_reprobe(leg, interval, *, now):
+    """Reserve a scheduled Antigravity probe in the default store."""
+    return reserve_quota_reprobe(leg, interval, now=now)
+
+
+def reserve_quota_reprobe(leg, interval, *, now):
+    """Reserve a limited provider probe in the default store."""
+    return _default_store().reserve_quota_reprobe(leg, interval, now=now)
 
 
 def record_harness_limit(leg, line, caller, now=None, account=None, combo=None, down_s=None, *, harness=None):
     return _default_store().record_harness_limit(leg, line, caller, now, account, combo, down_s, harness=harness)
+
+
+def record_auth_required(leg):
+    """Record the first login failure in this host's leg store."""
+    return _default_store().record_auth_required(leg)
 
 
 def leg_status(leg, now=None, account=None, combo=None, *, harness=None):
@@ -519,6 +588,13 @@ class DiscoveryFailed(list):
         self.reason = reason
 
 
+def harness_error_reason(text):
+    """Name a managed-service collision while leaving other diagnostics to the caller."""
+    if re.search(r'Managed service port \d+ on \S+ is already in use', str(text or ''), re.I):
+        return 'managed_service_port_conflict'
+    return None
+
+
 def routing_status(status):
     """Keep legacy harness cooldowns for outages and auth distinct from quota."""
     evidence = status.get('evidence') or {}
@@ -537,6 +613,55 @@ def routing_status(status):
     return status
 
 
+def gateway_address(url):
+    """Read a validated gateway URL's TCP address without retaining credentials."""
+    from urllib.parse import urlsplit
+    from .opencode_render import _is_valid_url
+    if not _is_valid_url(url):
+        return None
+    try:
+        parts = urlsplit(url)
+        if parts.hostname:
+            return parts.hostname, parts.port or (443 if parts.scheme == 'https' else 80)
+    except ValueError:
+        pass
+    return None
+
+
+def gateway_launch_address(model):
+    """Resolve the listener from the same rendered config a gateway review launches with."""
+    import json
+    from plangraph.routing_errors import SpawnRefused
+    from .opencode_overlay import review_child_env
+    provider = model.split('/', 1)[0]
+    if provider not in ('mimo', 'omniroute') or '/' not in model:
+        return None
+    try:
+        config = json.loads(review_child_env(model).get('OPENCODE_CONFIG_CONTENT', '{}'))
+    except (ValueError, SpawnRefused):
+        return None
+    for name in ('providers', 'provider'):
+        block = config.get(name) if isinstance(config, dict) else None
+        block = block.get(provider) if isinstance(block, dict) else None
+        if not isinstance(block, dict):
+            continue
+        for section in ('settings', 'options'):
+            values = block.get(section)
+            if isinstance(values, dict) and (address := gateway_address(values.get('baseURL'))):
+                return address
+    return None
+
+
+def tcp_gateway_probe(address):
+    """Check the launch listener without sending a request or credentials."""
+    import socket
+    try:
+        socket.create_connection(address, timeout=1).close()
+    except (OSError, ValueError):
+        return False
+    return True
+
+
 class LegAdapter:
     """Explicit opt-in reader; one cached boundary shared by routing and probes.
 
@@ -545,10 +670,15 @@ class LegAdapter:
     """
 
     def __init__(self, store, provider, models=None, *, enabled=False,
-                 clock=time.monotonic, ttl_s=60):
+                 clock=time.monotonic, ttl_s=60, gateway_probe=None, host_probes=None):
+        """Cache management evidence and optional launch listener checks for one TTL."""
         self.store, self.provider = store, provider
         self.models = self.standalone_models if models is None else models
         self.enabled, self.clock, self.ttl_s = enabled, clock, ttl_s
+        self.gateway_probe = gateway_probe
+        self.host_probes = host_probes
+        self._host_refusals = {}
+        self._launch_addresses, self._listeners = {}, {}
         self._at, self._states, self._served = None, {}, set()
         self._quarantined = set()
     def __getattr__(self, name):
@@ -557,13 +687,23 @@ class LegAdapter:
     def standalone_models():
         """Standalone model ids; a failed discovery is an empty :class:`DiscoveryFailed`."""
         import subprocess
+        from plangraph._loaded_identity import harness_path
+        from .clients import resolve_harness_client
         from .opencode_render import drop_parent_only_env
+        env = drop_parent_only_env(dict(os.environ))
+        env['PATH'] = harness_path(env)
+        executable, searched = resolve_harness_client('opencode', env)
+        missing = 'harness_not_found opencode ' + searched
+        if executable is None:
+            return DiscoveryFailed(missing)
         try:
-            result = subprocess.run(['opencode', 'models', '--standalone'], capture_output=True,
+            result = subprocess.run([executable, 'models', '--standalone'], capture_output=True,
                                     text=True, timeout=8, shell=False, check=True,
-                                    env=drop_parent_only_env(dict(os.environ)))
+                                    env=env)
+        except FileNotFoundError:
+            return DiscoveryFailed(missing)
         except (OSError, subprocess.SubprocessError) as exc:
-            return DiscoveryFailed(type(exc).__name__)
+            return DiscoveryFailed(harness_error_reason(getattr(exc, 'stderr', None)) or type(exc).__name__)
         return result.stdout.splitlines()
     @staticmethod
     def identity(model):
@@ -576,10 +716,31 @@ class LegAdapter:
         if self.enabled:
             self.leg_status(leg)
             self._quarantined.add(self.identity(leg))
+
+    def _gateway_unreachable(self, leg):
+        """Check each resolved launch address once per snapshot refresh."""
+        if self.gateway_probe is None:
+            return False
+        if leg not in self._launch_addresses:
+            self._launch_addresses[leg] = gateway_launch_address(leg)
+        address = self._launch_addresses[leg]
+        if address is None:
+            return False
+        management = gateway_address(getattr(self.provider, 'base_url', None))
+        if not self._error and address == management:
+            return False
+        if address not in self._listeners:
+            self._listeners[address] = self.gateway_probe(address)
+        return not self._listeners[address]
+
     def leg_status(self, leg, **kwargs):
+        """Read the selected leg's availability, including its own launch listener."""
+        stored = self.store.leg_status(leg, **kwargs) if self.store is not None else None
+        if stored and stored.get('reason') == 'auth_required':
+            return stored
         if (not self.enabled or kwargs.get('harness') == 'codex' or leg.startswith((
                 "agy:", "agy/", "gemini-4-hydrogen-", "gemini-4-argon-", "gemini-4-neon-", "claude-sonnet-5-5"))):
-            return self.store.leg_status(leg, **kwargs)
+            return stored
         from .resolver import OPERATOR_REMOVED_MODELS
         if leg in OPERATOR_REMOVED_MODELS:
             return dict(state='unavailable', evidence=None)
@@ -587,10 +748,15 @@ class LegAdapter:
         if self._at is None or now - self._at >= self.ttl_s:
             from .quota_snapshots import OmniRouteAuthRefused
             self._auth_error = None
+            self._listeners.clear()
+            self._launch_addresses.clear()
+            self._host_refusals = self.host_probes() if self.host_probes is not None else {}
             try:
                 states = self.provider.snapshot()
                 listed = self.models() if callable(self.models) else self.models
                 if isinstance(listed, DiscoveryFailed):
+                    if listed.reason.startswith('harness_not_found '):
+                        raise FileNotFoundError(listed.reason)
                     # Not "every model is unlisted": keep the snapshot-error retry and probe.
                     raise RuntimeError(f'model discovery failed: {listed.reason}')
                 served = {self.identity(mid) for mid in listed}
@@ -600,17 +766,26 @@ class LegAdapter:
             except OmniRouteAuthRefused as exc:
                 self._error = str(exc)
                 self._auth_error = exc.evidence
+            except FileNotFoundError as exc:
+                if str(exc).startswith('harness_not_found '):
+                    self._error = f'harness_missing: {exc}'
+                else:
+                    self._error = f'leg_state_snapshot_error: FileNotFoundError: {_redact(str(exc))}'
             except Exception as exc:
                 self._error = f'leg_state_snapshot_error: {type(exc).__name__}: {_redact(str(exc))}'
             self._at = now
+        if refusal := self._host_refusals.get(leg):
+            return dict(state='down', reason='not_served_on_host', evidence=dict(reason=refusal))
+        if not self._auth_error and self._gateway_unreachable(leg):
+            return dict(state='down', reason='gateway_unreachable', evidence=None)
         if self._error:
-            return dict(state='down' if self._auth_error else 'unknown', reason=self._error,
+            return dict(state='down' if self._auth_error or self._error.startswith('harness_missing:') else 'unknown', reason=self._error,
                         evidence=dict(self._auth_error) if self._auth_error else None)
         identity = self.identity(leg)
         if identity in self._quarantined and self.store is not None:
-            stored = routing_status(self.store.leg_status(leg, **kwargs))
-            if stored['state'] in ('limited', 'down'):
-                return stored
+            quarantined = routing_status(stored)
+            if quarantined['state'] in ('limited', 'down'):
+                return quarantined
         if identity not in self._served or identity in self._quarantined:
             return dict(state='down', reason='not_listed', evidence=None)
         from .catalog_seed import omniroute_provider_id
@@ -628,8 +803,7 @@ class LegAdapter:
                 if reset is not None and reset > (time.time() if wall_now is None else wall_now):
                     return dict(state='limited', reason='rate_limited', evidence=dict(reset_at=reset))
             return dict(state='down', reason='provider_inactive', evidence=None)
-        if self.store is not None:
-            stored = self.store.leg_status(leg, **kwargs)
+        if stored is not None:
             # Only a scheduled review-probe down booking overrides a healthy snapshot.
             if stored.get('state') == 'down' and (stored.get('evidence') or {}).get('caller') == 'review-probe':
                 return dict(stored, reason=stored.get('reason') or 'down')

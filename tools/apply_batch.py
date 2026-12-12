@@ -439,11 +439,19 @@ def main(argv=None, out=None, err=None):
             line(f"resume with --from {refused[0][0]}")
             line(f"refused {len(refused)} of {total - start + 1} entries; nothing applied")
             return _done(1)
+        # Criteria changes depend on the item's current definition, so validate
+        # them under the same Keeper transaction as a real apply.
+        criteria_preview = opts.dry_run and any(
+            op["op"] == "edit" and "done_criteria" in op["fields"] for op in ops[start - 1:])
+        preview = opts.preview or criteria_preview
+        if preview and opts.per_op:
+            line("error: criteria dry runs need the atomic mode (drop --per-op)", refusal=True)
+            return _done(2)
         submitted_count = total - start + 1
         if not opts.per_op and submitted_count > ATOMIC_SPLIT_SIZE:
             line(f"warning: {submitted_count} operations may exceed the proxy deadline; "
                  f"use ordered, dependency-closed batches of at most {ATOMIC_SPLIT_SIZE} operations")
-        if opts.dry_run and not opts.preview:
+        if opts.dry_run and not preview:
             for n, op in enumerate(ops, 1):
                 if n < start:
                     continue
@@ -459,7 +467,7 @@ def main(argv=None, out=None, err=None):
                                           for name in sorted(counts))
                                  or "no ops") + " (no calls made)")
             return _done(0)
-        atomic_body = atomic.payload(ops, start, source, digest, base_seq, opts.preview,
+        atomic_body = atomic.payload(ops, start, source, digest, base_seq, preview,
                                     name=data["batch"])
         identity = transport.operation_identity(data["principal"], "apply_ops", atomic_body, digest, f"slice {start}-{total}")
         session = Session(url, token)
@@ -515,7 +523,7 @@ def main(argv=None, out=None, err=None):
             code, report = atomic.send(session, ops, start, source, digest,
                                        (ApiError, BatchError), op_key,
                                        base_seq=base_seq,
-                                       dry_run=opts.preview,
+                                       dry_run=preview,
                                        batch_label=data.get("batch"),
                                        identity=identity, submitted=submitted)
         except Exception as exc:
@@ -527,7 +535,7 @@ def main(argv=None, out=None, err=None):
         # refusal_lines()/send() put the error first, so index 0 is the refusal.
         for i, text in enumerate(report):
             line(text, refusal=bool(code and i == 0))
-        if opts.preview and not code:
+        if preview and not code:
             line("preview: nothing applied (dry run on the keeper)")
             return _done(code)
         if code:

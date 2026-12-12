@@ -16,7 +16,7 @@ def require_backend(backend):
         pytest.skip("PG_DSN not configured")
 
 
-@pytest.fixture(params=["sqlite", "postgres"])
+@pytest.fixture(params=["postgres"])
 def scoped(tmp_path, request):
     require_backend(request.param)
     world = World(tmp_path, backend=request.param)

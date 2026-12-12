@@ -14,6 +14,8 @@ fn busy_child_publishes_no_receipt() {
     use std::os::unix::process::ExitStatusExt;
     let (repo, head) = tests::repo();
     let root = repo.path();
+    let tree = git(root, &["rev-parse", &format!("{head}^{{tree}}")]).unwrap();
+    let tree_line = format!("tree {tree}");
     let results = root.join("results");
     let stamp = fast_check_stamp(root, &head).unwrap();
     let reference = stamp::local_receipt_ref(&head);
@@ -22,6 +24,7 @@ fn busy_child_publishes_no_receipt() {
         owned::settle(
             root,
             &head,
+            Some(&tree),
             &results,
             std::process::ExitStatus::from_raw(rc << 8),
         )
@@ -30,8 +33,8 @@ fn busy_child_publishes_no_receipt() {
     assert!(!stamp.exists());
     assert!(git(root, &["rev-parse", "--verify", &reference]).is_err());
     assert!(settle(1).is_err());
-    assert!(std::fs::read_to_string(stamp)
-        .unwrap()
-        .contains("result red\ncheck fast-checks rc=1 "));
+    let receipt = std::fs::read_to_string(stamp).unwrap();
+    assert!(receipt.contains("result red\ncheck fast-checks rc=1 "));
+    assert!(receipt.lines().any(|line| line == tree_line));
     assert!(git(root, &["rev-parse", "--verify", &reference]).is_ok());
 }

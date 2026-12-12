@@ -18,11 +18,12 @@ import hashlib
 import json
 import math
 import os
-import sqlite3
 import subprocess
 import time
 from datetime import UTC, datetime
 from pathlib import Path
+
+from ..routing_support.quota_snapshots import quota_container_script, quota_history_rows
 
 THRESHOLDS = (50, 75, 90)
 BURN_HOURS = 6
@@ -34,9 +35,7 @@ SQL = ("SELECT provider,connection_id,window_key,remaining_percentage,is_exhaust
        "next_reset_at,created_at FROM quota_snapshots WHERE julianday(created_at)>=julianday(?) OR id IN "
        "(SELECT max(id) FROM quota_snapshots GROUP BY provider,connection_id,window_key) "
        "ORDER BY id")
-JS = ('const D=require("better-sqlite3");'
-      'const d=new D("/app/data/storage.sqlite",{readonly:true});'
-      f'console.log(JSON.stringify(d.prepare({json.dumps(SQL)}).all(process.argv[2]||"")));')
+JS = quota_container_script(SQL)
 
 
 def fetch_rows(since_iso, container=CONTAINER):
@@ -50,13 +49,7 @@ def fetch_rows(since_iso, container=CONTAINER):
 
 def fetch_rows_db(since_iso, db_path):
     """Read the snapshots from a sqlite file opened read-only: no docker, no write."""
-    con = sqlite3.connect(Path(db_path).resolve().as_uri() + "?mode=ro", uri=True, timeout=30)
-    try:
-        cursor = con.execute(SQL, (since_iso,))
-        columns = [column[0] for column in cursor.description]
-        return [dict(zip(columns, row)) for row in cursor]
-    finally:
-        con.close()
+    return quota_history_rows(db_path, SQL, since_iso)
 
 
 def _ts(text):

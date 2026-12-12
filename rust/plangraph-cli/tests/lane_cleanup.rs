@@ -541,3 +541,5 @@ fn lane_cleanup_keeps_a_held_ref_until_its_hold_lapses() {
     assert!(text.contains("held-for-settlement"), "{text}");
     assert!(text.contains(&fresh) && text.contains(&lapsed), "{text}");
 }
+#[path = "lane_cleanup/protected_projects.rs"]
+mod protected_projects;

@@ -12,9 +12,8 @@ pub(super) struct Paths {
 impl Paths {
     pub fn new(ops: &Path) -> Self {
         let home = env::home_dir().unwrap_or_default();
-        let state = var("ROUTING_STATE_DIR")
-            .map(PathBuf::from)
-            .unwrap_or_else(|| home.join(".local/state/routing"));
+        let state =
+            pg_worker_core::shadow_follow::state_dir(&home, var("ROUTING_STATE_DIR").as_deref());
         Self {
             state,
             home,
@@ -29,6 +28,13 @@ impl Paths {
             Some(path) => PathBuf::from(path),
             None => self.ops.join("mcp-fleet-abs.json"),
         }
+    }
+
+    /// Locate the launch record for one validated numbered session name.
+    pub fn session_spec(&self, name: &str) -> PathBuf {
+        self.state
+            .join("launch/sessions")
+            .join(format!("{name}.json"))
     }
 
     pub fn remote_router(&self) -> Result<String, &'static str> {

@@ -88,9 +88,9 @@ pub(super) fn taken(log: &str, changelog: &str, id: u64) -> bool {
     log.lines().any(|l| l.starts_with(&row)) || changelog.lines().any(|l| l.starts_with(&line))
 }
 
-/// Whether the keeper already shows `key` done or cancelled (a rerun skips it).
+/// Whether the deploy-evidence principal sees a key that no longer needs evidence.
 pub(super) fn key_done(f: &Finish, host: &mut dyn Host, key: &str) -> Result<bool, String> {
-    let shown = host.run(keeper(&f.keeper_router, &["show", key]))?;
+    let shown = host.run(keeper(&f.keeper_l1, &["show", key]))?;
     let state = Regex::new(r"(?m)^state (\w+)").expect("static regex");
     let found = state
         .captures(&shown)

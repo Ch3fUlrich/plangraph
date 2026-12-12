@@ -15,6 +15,7 @@ fn cargo_queue_emits_one_finding_per_host_after_ten_minutes() {
         (1, 601_000, "worker-a", Some(now)),
         (std::process::id(), 701_000, "worker-a", None),
         (3, 15_000, "worker-b", Some(now)),
+        (std::process::id(), 301_000, "worker-c", None),
     ] {
         record_check_queue(
             &state,
@@ -26,7 +27,11 @@ fn cargo_queue_emits_one_finding_per_host_after_ten_minutes() {
                 started: now - waited_ms / 1000,
                 finished,
                 waited_ms: if finished.is_some() { waited_ms } else { 0 },
-                queued_on: Vec::new(),
+                queued_on: vec![pg_worker_core::cargo_pool::CheckQueueHolder {
+                    lock_path: state.join("fixture-lock"),
+                    pid: Some(42),
+                    run_id: Some("holder-fixture".into()),
+                }],
             },
         )
         .unwrap();
@@ -45,6 +50,15 @@ fn cargo_queue_emits_one_finding_per_host_after_ten_minutes() {
         },
     )
     .unwrap();
+    std::fs::write(
+        state.join("cargo-check-waits/legacy.json"),
+        serde_json::json!({
+            "host":"fixture", "run_id":"run-legacy", "pid":99, "started":now-5,
+            "finished":null, "waited_ms":0, "queued_on":[]
+        })
+        .to_string(),
+    )
+    .unwrap();
     let observation = evaluate(&Context {
         check: &Check::test("cargo.queue", 60),
         probe: &FakeProbe::default(),
@@ -55,7 +69,16 @@ fn cargo_queue_emits_one_finding_per_host_after_ten_minutes() {
         heartbeat_age: Some(0),
     })
     .unwrap();
-    assert_eq!(observation.signals.len(), 1);
+    assert!(!observation.complete);
+    assert!(observation
+        .blind
+        .as_deref()
+        .unwrap()
+        .contains("1 queue record"));
+    assert_eq!(observation.signals.len(), 2);
     assert_eq!(observation.signals[0].subject, "worker-a");
     assert_eq!(observation.signals[0].evidence["max_wait_ms"], 701_000);
+    let early = &observation.signals[1];
+    assert_eq!(early.subject, "worker-c");
+    assert_eq!(early.evidence["active_waits"][0]["queued_on"][0]["pid"], 42);
 }

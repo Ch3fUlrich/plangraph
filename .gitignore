@@ -12,9 +12,19 @@ logs/
 .venv/
 .devstack/
 
+# Cargo leases sit beside their target directory.
+*.plangraph-lock
+
 # Built Git hook
 /tools/hooks/commit-msg
 /tools/hooks/.commit-msg-gate
 
 # Writer handoffs belong outside the checkout, at every depth.
 STATUS-*.txt
+
+# Optional checkout-local site configuration.
+/site.toml
+
+# OmniRoute keys file and Vertex credentials (deploy/omniroute/README.md): host-only, never committed
+/configuration/api-keys.yml
+/configuration/vertex-credentials-*.json

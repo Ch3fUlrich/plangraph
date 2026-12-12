@@ -4,9 +4,68 @@ mod binary;
 #[path = "common/named_host_policy.rs"]
 mod policy;
 use policy::host_policy_cases;
+use regex::Regex;
+use std::collections::BTreeSet;
 
 #[path = "../../test_support/python.rs"]
 mod test_python;
+
+/// Both launch paths publish host identity that the Python test entry points must scrub.
+#[test]
+fn placed_host_identity_is_scrubbed_by_both_test_entry_points() {
+    let overflow = include_str!("../../../src/plangraph/spawner/overflow.py");
+    let (_, envelope) = overflow.split_once("\n        env = dict(").unwrap();
+    let (envelope, _) = envelope.split_once("\n        assignments = ").unwrap();
+    let export = Regex::new(r#"\b(PLANGRAPH_[A-Z0-9_]+)(?:\s*=|['"]\]\s*=)"#).unwrap();
+    let mut names: BTreeSet<_> = export
+        .captures_iter(envelope)
+        .map(|capture| capture.get(1).unwrap().as_str())
+        .collect();
+    assert!(names.contains("PLANGRAPH_PLACED_HOST"));
+    // These fields carry proof for an individual Git transfer. The host fixture
+    // scrubs identity metadata, which can influence routing for any request.
+    for proof_input in ["PLANGRAPH_PLACED_BASE", "PLANGRAPH_REVIEW_BUNDLE_INPUT"] {
+        names.remove(proof_input);
+    }
+
+    let native = include_str!("../src/native_writer_review.rs");
+    let (_, launch) = native.split_once("let review_command = ").unwrap();
+    let (launch, _) = launch.split_once("if self.review_override").unwrap();
+    let export = Regex::new(r#"\.env\(\s*"(PLANGRAPH_[A-Z0-9_]+)""#).unwrap();
+    names.extend(
+        export
+            .captures_iter(launch)
+            .map(|capture| capture.get(1).unwrap().as_str()),
+    );
+
+    let conftest = include_str!("../../../tests/conftest.py");
+    let (_, fixture) = conftest.split_once("def hermetic_spawner_host(").unwrap();
+    let (_, removals) = fixture.split_once("for name in (").unwrap();
+    let (removals, _) = removals
+        .split_once("):\n        monkeypatch.delenv(name, raising=False)")
+        .unwrap();
+    let quoted_name = Regex::new(r"'(PLANGRAPH_[A-Z0-9_]+)'").unwrap();
+    let pytest_removals: BTreeSet<_> = quoted_name
+        .captures_iter(removals)
+        .map(|capture| capture.get(1).unwrap().as_str())
+        .collect();
+    let rust_command = test_python::command();
+    let rust_removals: BTreeSet<_> = rust_command
+        .get_envs()
+        .filter(|(_, value)| value.is_none())
+        .filter_map(|(key, _)| key.to_str())
+        .collect();
+    for (launcher, removals) in [
+        ("pytest", pytest_removals),
+        ("Rust test command", rust_removals),
+    ] {
+        let missing: Vec<_> = names.difference(&removals).copied().collect();
+        assert!(
+            missing.is_empty(),
+            "{launcher} inherits placed host variables {missing:?}"
+        );
+    }
+}
 
 #[test]
 fn named_host_policy_at_overflow_transport() {

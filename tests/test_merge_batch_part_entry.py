@@ -72,20 +72,22 @@ def test_build_refuses_a_part_the_predicate_refuses_and_force_set_logs_it(env, t
     ("src/plangraph/planner/provider_stop.py", False),
 ])
 def test_runner_wide_part_requires_full_ci_before_build(env, path, runner_wide):
-    head = env.branch_pr(1, {path: "value = 1\n"})
+    # The former runner-wide forge requirement is covered by the receipt reader
+    # below. A build uses the writer gate for both change classes.
+    env.branch_pr(1, {path: "value = 1\n"}, ci="none")
     result = env.run("build", "--name", "runner-wide", "--prs", "1", "--force-set")
-    if not runner_wide:
-        assert result.returncode == 0, result.stderr
-    else:
-        assert result.returncode == 1, result.stderr
-        assert f"PR #1: runner-wide part {head} needs green full CI" in result.stderr
-        assert not env.state_file("runner-wide").exists()
+    from merge_batch_plan import runner_wide_path
+
+    assert runner_wide_path(path) == runner_wide
+    assert result.returncode == 0, result.stderr
+    assert not [call for call in env.calls("api") if "/actions/" in " ".join(call)]
 
 
 @pytest.mark.parametrize("case", ["dispatch", "pull_request", "affected-only", "wrong-head",
                                  "wrong-tree", "failed-job"])
 def test_runner_wide_receipt_proves_a_full_run_on_the_part_head(env, monkeypatch, case):
     from merge_batch_land import JOB_DISPLAY, SHARD_DISPLAY, render_body
+    from merge_batch_plan import runner_wide_receipts
 
     head = env.branch_pr(1, {"tests/conftest.py": "value = 1\n"})
     tree = env.git("rev-parse", f"{head}^{{tree}}")
@@ -114,7 +116,7 @@ def test_runner_wide_receipt_proves_a_full_run_on_the_part_head(env, monkeypatch
 
     pr = {"head": head, "ref": "lane/p1", "title": "Part", "own_paths": ["tests/conftest.py"]}
     if case in ("dispatch", "pull_request"):
-        receipts = build.runner_wide_receipts("o/p", {1: pr}, [1], api=api)
+        receipts = runner_wide_receipts("o/p", {1: pr}, [1], api=api)
         assert receipts == {1: 51}
         env.git("checkout", "-q", "main")
         env.git("merge", "--no-ff", "-m", "Merge fixture", head)
@@ -125,7 +127,7 @@ def test_runner_wide_receipt_proves_a_full_run_on_the_part_head(env, monkeypatch
         assert "Full CI run 51" in render_body(state)
     else:
         with pytest.raises(build.MergeBatchError, match=f"runner-wide part {head} needs green full CI"):
-            build.runner_wide_receipts("o/p", {1: pr}, [1], api=api)
+            runner_wide_receipts("o/p", {1: pr}, [1], api=api)
 
 
 def test_open_pull_requests_outside_the_batch_are_compared_too():
@@ -257,16 +259,116 @@ def test_stacked_readiness_uses_its_parent_receipt(env, tmp_path):
     for key, value in cases.items():
         path.write_text(json.dumps({**valid, key: value}))
         result = env.run("build", "--name", f"wrong-{key}", "--prs", "2,1")
-        assert result.returncode == 1, result.stderr
-        assert "PR #2:" in result.stderr and f"replay receipt default {key}" in result.stderr
-        assert not env.state_file(f"wrong-{key}").exists()
+        assert result.returncode == 0, result.stderr
+        assert "Dropped PR #2:" in result.stderr and f"replay receipt default {key}" in result.stderr
+        assert [row["pr"] for row in json.loads(env.state_file(f"wrong-{key}").read_text())["merged"]] == [1]
 
     path.write_text(json.dumps({**valid, "flaky": ["tests/test_child.py::test_child"], "ok": False}))
     flaky = env.run("build", "--name", "flaky", "--prs", "2,1")
-    assert flaky.returncode == 1
+    assert flaky.returncode == 0, flaky.stderr
     assert "FLAKY (default): tests/test_child.py::test_child" in flaky.stderr
+    assert [row["pr"] for row in json.loads(env.state_file("flaky").read_text())["merged"]] == [1]
 
     path.write_text(json.dumps(valid))
     result = env.run("build", "--name", "own-base", "--prs", "2,1")
     assert result.returncode == 0, result.stderr
     assert [row["pr"] for row in json.loads(env.state_file("own-base").read_text())["merged"]] == [1, 2]
+
+
+@pytest.mark.parametrize("check_status", ["failed", "running"])
+def test_build_drops_unready_part_and_its_child_even_when_forced(env, check_status):
+    import json
+
+    bad = env.branch_pr(1, {"app/bad.py": "bad = True\n"})
+    receipt = env.part_gate_record(1, bad)
+    record = json.loads(receipt.read_text())
+    record["fast_checks"]["status"] = check_status
+    receipt.write_text(json.dumps(record))
+    env.branch_pr(2, {"app/child.py": "child = True\n"}, base="lane/p1")
+    env.branch_pr(3, {"app/good.py": "good = True\n"})
+    result = env.run("build", "--name", "mixed", "--prs", "2,3,1", "--force-set")
+    assert result.returncode == 0, result.stderr
+    dropped = [line for line in result.stderr.splitlines() if line.startswith("Dropped PR ")]
+    assert len(dropped) == 2
+    assert dropped[0].startswith("Dropped PR #1:") and "fast-checks stamp" in dropped[0]
+    assert dropped[1] == "Dropped PR #2: depends on dropped PR #1"
+    state = json.loads(env.state_file("mixed").read_text())
+    assert [part["pr"] for part in state["merged"]] == [3]
+    assert [(part["pr"], part["head"]) for part in state["skipped"]][0] == (1, bad)
+    assert state["prs"]["3"]["part_receipt"] == "run-writer-3"
+
+
+def test_unfinished_ci_attempt_overrides_older_green(no_changed_tests):
+    rows = [{"run_id": 5, "attempt": 1, "conclusion": "success"},
+            {"run_id": 5, "attempt": 2, "conclusion": None}]
+    problems = build.part_readiness_problems("o/p", {1: info()}, [1], no_changed_tests,
+                                             attempts_for=lambda *args: rows)
+    assert any("ci-gate" in p and "unfinished" in p for p in problems)
+
+
+def test_build_drops_a_part_with_a_bare_plan_item(env):
+    import json
+
+    env.branch_pr(1, {"app/bad.py": "bad = True\n"}, trailer="\n\nPlan-Item: BARE-KEY")
+    env.branch_pr(2, {"app/good.py": "good = True\n"}, item="GOOD-KEY", trailer="\nPlan-Item: GOOD-KEY")
+    result = env.run("build", "--name", "keys", "--prs", "1,2")
+    assert result.returncode == 0, result.stderr
+    assert "Dropped PR #1: bare Plan-Item BARE-KEY" in result.stderr
+    state = json.loads(env.state_file("keys").read_text())
+    assert [part["pr"] for part in state["merged"]] == [2]
+
+
+@pytest.mark.parametrize("defect, message", [
+    ("missing", "writer-host receipt"),
+    ("stale-checks", "fast-checks stamp"),
+    ("red-checks", "fast-checks stamp"),
+    ("stale-review", "review ACCEPT"),
+    ("rejected", "review ACCEPT"),
+    ("unrecorded-accept", "review ACCEPT"),
+    ("same-family", "independent review"),
+    ("other-writer-family", "independent review"),
+])
+def test_build_admits_only_parts_with_their_own_writer_gate(env, defect, message):
+    import json
+
+    head = env.branch_pr(1, {"bad.txt": "bad\n"}, ci="green",
+                         trailer="\n\nWriter: gemini-test" if defect == "other-writer-family" else "")
+    good = env.branch_pr(2, {"good.txt": "good\n"}, ci="none")
+    good_path = env.part_gate_record(2, good)
+    good_record = json.loads(good_path.read_text())
+    good_review = good_record["review"]
+    model = good_review.pop("served_model")
+    good_review["host"] = good_record["host"]
+    good_path.write_text(json.dumps(good_record))
+    seat_path = good_path.parent.parent / good_review["run_id"] / "record.json"
+    seat_path.parent.mkdir()
+    seat_path.write_text(json.dumps({
+        "run_id": good_review["run_id"], "host": good_review["host"], "role": "review", "head_sha": good,
+        "status": "completed", "served_model": model,
+    }))
+    path = env.part_gate_record(1, head)
+    record = json.loads(path.read_text())
+    if defect == "missing":
+        path.unlink()
+    else:
+        if defect == "stale-checks":
+            record["fast_checks"]["head"] = "a" * 40
+        elif defect == "red-checks":
+            record["fast_checks"]["status"] = "failed"
+        elif defect == "stale-review":
+            record["review"]["head"] = "a" * 40
+        elif defect == "rejected":
+            record["review"]["verdict"] = "REQUEST_CHANGES"
+        elif defect == "unrecorded-accept":
+            record["reviews"] = []
+        elif defect == "same-family":
+            record["review"]["served_model"] = "gpt-test"
+        path.write_text(json.dumps(record))
+
+    result = env.run("build", "--name", "writer-gate", "--prs", "1,2", "--force-set")
+    assert result.returncode == 0, result.stderr
+    assert any(line.startswith("Dropped PR #1:") and message in line for line in result.stderr.splitlines())
+    state = json.loads(env.state_file("writer-gate").read_text())
+    assert [part["pr"] for part in state["merged"]] == [2]
+    assert state["prs"]["2"]["part_receipt"] == "run-writer-2"
+    assert not [call for call in env.calls("api") if "/actions/" in " ".join(call)]

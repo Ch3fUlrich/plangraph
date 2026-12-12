@@ -1,0 +1,1 @@
+The session CLI exposes each numbered writer's own launch spec to watchdog and status wrappers and marks parallel writers ineligible for duplicate stops. Deploy the pg-spawnd release and wire the data checkout's wrappers to the lookup.

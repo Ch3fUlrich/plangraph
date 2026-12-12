@@ -56,7 +56,7 @@ fn record_item_key() {
         assert!(route.get("error").is_none(), "{route}");
         let r = payload(f.call(
             "spawn",
-            json!({"prompt":"p", "card":{"item":item}, "wait_seconds":5}),
+            json!({"prompt":"p", "card":{"item":item}, "wait_seconds":5, "verbose":true}),
         ));
         assert_eq!(r["status"], "completed");
         assert!(r.get("item_key").is_some());
@@ -107,7 +107,7 @@ fn seat_card_item_key_alias() {
         let mut f = Fixture::new(Some("plangraph:D-5048"));
         let r = payload(f.call(
             "spawn",
-            json!({"prompt":"p", "card":{"item_key":alias,"item":item}, "wait_seconds":5}),
+            json!({"prompt":"p", "card":{"item_key":alias,"item":item}, "wait_seconds":5, "verbose":true}),
         ));
         assert_eq!(r["status"], "completed");
         assert_eq!(r["item_key"], expected);
@@ -119,7 +119,7 @@ fn record_item_key_ignores_prompt_mentions() {
     let mut f = Fixture::new(None);
     let r = payload(f.call(
         "spawn",
-        json!({"prompt":"Review plangraph:D-5047 now", "card":{"estimate_tokens":100}, "role":"review", "wait_seconds":5}),
+        json!({"prompt":"Review plangraph:D-5047 now", "card":{"estimate_tokens":100}, "role":"review", "wait_seconds":5, "verbose":true}),
     ));
     assert_eq!(r["status"], "completed");
     assert_eq!(r["item_key"], Value::Null);
@@ -144,7 +144,7 @@ fn record_item_key_missing_event_is_persisted() {
         );
         let r = payload(f.call(
             "spawn",
-            json!({"prompt":"p", "card":{"estimate_tokens":100}, "role":"review", "dry_run":dry, "wait_seconds":5}),
+            json!({"prompt":"p", "card":{"estimate_tokens":100}, "role":"review", "dry_run":dry, "wait_seconds":5, "verbose":true}),
         ));
         assert_eq!(r["status"], if dry { "dry_run" } else { "completed" });
         assert_eq!(r["item_key"], Value::Null);

@@ -122,6 +122,10 @@ Use LSP for symbol navigation or `pg-ctx nav <symbol|path|key>` in Codex and agy
 
 ## End
 
+Put orchestrator commands in fenced shell blocks in STATUS_FILE. Use concrete arguments or a
+named config file. Omit `Read-Host`, `read` and angle-bracket placeholders.
+source: `rust/pg-spawnd/src/native_writer_deferral_tests.rs::batch_report_command_blocks_require_unattended_arguments`
+
 STATUS_FILE: one line per item, `DONE <key> <sha>` or `SKIPPED <key> <reason>`, any
 `LESSON <what happened> <evidence: run id, file:line, command output>` line (written the turn it
 happens), any BLOCKED line, then the line `<NAME> DONE`. Your last three lines, exactly:

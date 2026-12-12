@@ -1,4 +1,4 @@
-"""D-6652 (rule 3.66 (f)): Codex writes while it serves, Sonnet only while it is limited; two OpenCode seats review every head."""
+"""Writer and review order, including the D-7209 all-role Claude fallback."""
 import pytest
 
 from plangraph.planner.legs import (DEFAULT_LEGS, REVIEW_ORDER, REVIEW_REQUIRED, REVIEW_SEAT_LEGS, SONNET_WRITER,
@@ -14,6 +14,7 @@ SEAT_MODELS = {BY_ID[leg_id].model for leg_id in REVIEW_SEAT_LEGS}
 MUSE, META, SUBQ, DEEPSEEK_GO = ("opencode-go-muse-ember", "opencode-meta-muse-ember",
                                  "opencode-go-subq-savant", "opencode-go-deepseek-v4-flash")
 AGY_SONNET = "agy-claude-sonnet-5-5-high"
+AGY_OPUS = "agy-claude-opus-5-5-high"
 SUBSCRIPTION_SONNET = "claude-sonnet-5-5-high"
 
 
@@ -32,6 +33,43 @@ def review(card=None, writers=("gpt",), down=()):
 
 
 CODEX = {"cx-gpt-6.2-sol-medium", "omniroute/cx-gpt-6.2-sol-medium"}
+HYDROGEN = {"gemini-4-hydrogen-high", "gemini-4-hydrogen-medium"}
+FIRST_CHOICES_OUT = CODEX | HYDROGEN
+
+
+@pytest.mark.parametrize("role", ("implement", "research", "review", "orchestrate"))
+@pytest.mark.parametrize("down", (set(), CODEX, HYDROGEN, FIRST_CHOICES_OUT))
+def test_d7209_claude_is_an_all_role_fallback(role, down):
+    plan = plan_spawn({"estimate_tokens": 1000}, role=role, writer_families=("gpt",),
+                      leg_reader=reader(down), catalog_rows=(), installed=lambda _: True)
+    assert [leg.id for leg in plan.legs if leg.claude_family] == (
+        [AGY_SONNET, AGY_OPUS, SUBSCRIPTION_SONNET] if down == FIRST_CHOICES_OUT else [])
+
+
+def test_d7209_claude_review_fence_applies_when_both_preferred_models_are_out():
+    assert not any(leg.claude_family for leg in review(writers=("claude",), down=FIRST_CHOICES_OUT).legs)
+
+
+@pytest.mark.parametrize("model", ("claude-sonnet-5-5", "claude-opus-5-5"))
+def test_d7209_antigravity_claude_quota_is_independent_of_hydrogen(tmp_path, model):
+    store = LegStateStore(tmp_path / "legs.sqlite")
+
+    def route(now):
+        return plan_spawn({"estimate_tokens": 1000}, role="implement", leg_reader=store,
+                          now=now, catalog_rows=(), installed=lambda _: True)
+
+    store.record_provider_response(f"agy/{model}-high", 429, "quota",
+                                   {"Retry-After": "60"}, "fixture", now=100)
+    assert store.leg_status("agy/gemini-4-hydrogen-high", now=101)["state"] != "limited"
+    assert "agy-gemini-4-hydrogen-high" in {leg.id for leg in route(101).legs}
+    store.record_provider_response("agy/gemini-4-hydrogen-high", 429, "quota",
+                                   {"Retry-After": "120"}, "fixture", now=110)
+    store.record_provider_response("omniroute/cx-gpt-6.2-sol-medium", 429, "quota",
+                                   {"Retry-After": "120"}, "fixture", now=110)
+    assert store.leg_status(f"agy/{model}-medium", now=111)["state"] == "limited"
+    assert store.leg_status(f"agy/{model}-high", now=160)["state"] != "limited"
+    assert {leg.id for leg in route(160).legs if leg.claude_family} == {
+        AGY_SONNET, AGY_OPUS, SUBSCRIPTION_SONNET}
 
 
 def test_agy_quota_states_share_the_gemini_pool(tmp_path):
@@ -66,9 +104,10 @@ def test_implement_route_unchanged_gpt_first():
 
 
 def test_with_codex_limited_implement_returns_sonnet_high_with_reason_codex_limited():
-    plan = implement(down=CODEX)
+    assert not any(leg.claude_family for leg in implement(down=CODEX).legs)
+    plan = implement(down=FIRST_CHOICES_OUT)
     assert (plan.first_leg.id, plan.first_leg.harness, plan.first_leg.effort) == (
-        "claude-sonnet-5-5-high", "claude", "high")
+        AGY_SONNET, "agy", "high")
     assert "codex_limited" in plan.reasons
     assert SONNET_WRITER_HARD not in [leg.id for leg in plan.legs]
 
@@ -77,7 +116,7 @@ def test_the_run_record_carries_reason_codex_limited(tmp_path):
     import asyncio
 
     from plangraph.spawner.service import SpawnService
-    for down, expected in ((CODEX, "codex_limited"), ((), None)):
+    for down, expected in ((FIRST_CHOICES_OUT, "codex_limited"), (CODEX, None), ((), None)):
         service = SpawnService(state=tmp_path, leg_reader=reader(down))
         record = asyncio.run(service.spawn(card={"estimate_tokens": 1000}, prompt="x", role="implement",
                                            dry_run=True))
@@ -88,17 +127,25 @@ def test_the_route_returns_to_codex_when_codex_serves_again(tmp_path):
     from plangraph.routing_support.leg_state import LegStateStore
     store = LegStateStore(tmp_path / "legs.sqlite")
     card = {"estimate_tokens": 1000}
-    first = lambda now: plan_spawn(card, role="implement", leg_reader=store, now=now, catalog_rows=()).first_leg.id
-    assert first(100) == "cx-gpt-6.2-sol-medium"
+    def route(now):
+        return plan_spawn(card, role="implement", leg_reader=store, now=now, catalog_rows=())
+
+    assert route(100).first_leg.id == "cx-gpt-6.2-sol-medium"
     store.record_provider_response("omniroute/cx-gpt-6.2-sol-medium", 429, "quota",
                                    {"Retry-After": "60"}, "fixture", now=100)
-    assert first(110) == "claude-sonnet-5-5-high"
-    assert first(100 + 61) == "cx-gpt-6.2-sol-medium"   # the limit expired: Codex again
+    still_serving = route(110)
+    assert "agy-gemini-4-hydrogen-high" in {leg.id for leg in still_serving.legs}
+    assert not any(leg.claude_family for leg in still_serving.legs)
+    store.record_provider_response("agy/gemini-4-hydrogen-high", 429, "quota",
+                                   {"Retry-After": "120"}, "fixture", now=110)
+    assert route(110).first_leg.id == AGY_SONNET
+    assert route(161).first_leg.id == "cx-gpt-6.2-sol-medium"
 
 
 def test_a_hard_card_gets_sonnet_xhigh_first_while_codex_is_limited():
-    plan = implement({"hard": True}, down=CODEX)
-    assert [(leg.id, leg.effort) for leg in plan.legs[:2]] == [
+    plan = implement({"hard": True}, down=FIRST_CHOICES_OUT)
+    assert [(leg.id, leg.effort) for leg in plan.legs if leg.claude_family] == [
+        (AGY_SONNET, "high"), (AGY_OPUS, "high"),
         (SONNET_WRITER_HARD, "xhigh"), (SONNET_WRITER, "high")]
     assert set(SONNET_WRITERS) <= {leg.id for leg in plan.legs}
     with pytest.raises(Exception, match="hard must be boolean"):
@@ -128,18 +175,20 @@ def test_review_route_excludes_neon_on_operator_cost_hold():
 
 
 def test_review_route_agy_sonnet_before_subscription():
-    plan = review({"risk_tags": ["auth"]})
+    plan = review({"risk_tags": ["auth"]}, down=FIRST_CHOICES_OUT)
     index = REVIEW_ORDER.index(SUBSCRIPTION_SONNET)
-    assert REVIEW_ORDER[index - 1] == AGY_SONNET
+    assert REVIEW_ORDER[index - 2:index] == (AGY_SONNET, AGY_OPUS)
     assert (plan.first_leg.id, plan.first_leg.harness) == (AGY_SONNET, "agy")
     assert plan.review_seats[0] == plan.first_leg
     assert plan.seat_coverage[0] == {"leg": AGY_SONNET, "covers": ["openai"]}
-    assert SUBSCRIPTION_SONNET not in {leg.id for leg in plan.legs}
+    assert [leg.id for leg in plan.legs if leg.claude_family] == [AGY_SONNET, AGY_OPUS, SUBSCRIPTION_SONNET]
     assert AGY_SONNET not in {row["leg"] for row in explicit_only_skips("review")}
 
 
 def test_review_route_subscription_when_agy_sonnet_limited(tmp_path):
     store = LegStateStore(tmp_path / "legs.sqlite")
+    for model in ("omniroute/cx-gpt-6.2-sol-medium", "agy/gemini-4-hydrogen-high"):
+        store.record_provider_response(model, 429, "quota", {"Retry-After": "120"}, "fixture", now=100)
     store.record_provider_response("agy:claude-sonnet-5-5", 429, "quota",
                                    {"Retry-After": "60"}, "fixture", now=100)
     card = {"estimate_tokens": 1000, "risk_tags": ["auth"]}
@@ -148,7 +197,10 @@ def test_review_route_subscription_when_agy_sonnet_limited(tmp_path):
         return plan_spawn(card, role="review", writer_families=("gpt",),
                           leg_reader=store, now=now, catalog_rows=(), installed=lambda _: True)
 
-    limited = route(101)
+    assert route(101).first_leg.id == AGY_OPUS
+    store.record_provider_response("agy:claude-opus-5-5", 429, "quota",
+                                   {"Retry-After": "60"}, "fixture", now=102)
+    limited = route(103)
     assert (limited.first_leg.id, limited.first_leg.harness) == (SUBSCRIPTION_SONNET, "claude")
     assert limited.review_seats[0] == limited.first_leg
     assert limited.seat_coverage[0]["leg"] == SUBSCRIPTION_SONNET
@@ -159,7 +211,7 @@ def test_review_route_subscription_when_agy_sonnet_limited(tmp_path):
 
 def test_review_route_subscription_when_agy_client_missing():
     plan = plan_spawn({"estimate_tokens": 1000, "risk_tags": ["auth"]}, role="review",
-                      writer_families=("gpt",), leg_reader=reader(), catalog_rows=(),
+                      writer_families=("gpt",), leg_reader=reader(CODEX), catalog_rows=(),
                       installed=lambda name: name != "agy")
     assert (plan.first_leg.id, plan.first_leg.harness) == (SUBSCRIPTION_SONNET, "claude")
     assert any(row["leg"] == AGY_SONNET and row["reason"] == "client_missing" for row in plan.skipped)
@@ -174,7 +226,8 @@ def test_review_route_does_not_use_subscription_for_a_paused_agy_client():
 
 def test_a_credential_tagged_diff_gets_the_claude_seat():
     for card in ({"risk_tags": ["secrets"]}, {"risk_tags": ["auth"]}, {"paths": ["src/auth/session.rs"]}):
-        plan = review(card)
+        assert not any(leg.claude_family for leg in review(card).legs)
+        plan = review(card, down=FIRST_CHOICES_OUT)
         assert plan.first_leg.id == AGY_SONNET, card
     assert not any(leg.claude_family for leg in review().legs)
 
@@ -182,14 +235,14 @@ def test_a_credential_tagged_diff_gets_the_claude_seat():
 def test_a_credential_diff_keeps_both_required_seats_and_adds_sonnet():
     # SubQ trains on data (prompts retained): a secrets-tagged head gives its slot to the deepseek substitute.
     for card, second in (({"risk_tags": ["secrets"]}, DEEPSEEK_GO), ({"paths": ["src/auth/session.rs"]}, SUBQ)):
-        plan = review(card)
+        plan = review(card, down=FIRST_CHOICES_OUT)
         ids = [leg.id for leg in plan.review_seats]
         assert ids == [AGY_SONNET, MUSE, second] and plan.error is None, (card, ids)
     # A deepseek-written credential diff fences that required seat; the other stays beside Sonnet.
-    plan = review({"risk_tags": ["secrets"]}, writers=("deepseek",))
+    plan = review({"risk_tags": ["secrets"]}, writers=("deepseek",), down=FIRST_CHOICES_OUT)
     ids = [leg.id for leg in plan.review_seats]
     assert ids[0] == AGY_SONNET and MUSE in ids and SUBQ not in ids and DEEPSEEK_GO not in ids
-    plan_muse = review({"risk_tags": ["secrets"]}, writers=("muse",))
+    plan_muse = review({"risk_tags": ["secrets"]}, writers=("muse",), down=FIRST_CHOICES_OUT)
     ids_muse = [leg.id for leg in plan_muse.review_seats]
     assert ids_muse == [AGY_SONNET, DEEPSEEK_GO]
     # Without a credential tag the seats stay the two required ones.
@@ -199,7 +252,9 @@ def test_a_credential_diff_keeps_both_required_seats_and_adds_sonnet():
 def test_the_claude_seat_serves_only_when_both_required_seats_and_their_substitutes_are_out():
     assert not any(leg.claude_family for leg in review(down=REQUIRED_MODELS).legs)  # substitutes still serve
     assert not any(leg.claude_family for leg in review(down=SEAT_MODELS - {BY_ID[DEEPSEEK_GO].model}).legs)
-    assert [leg.id for leg in review(down=SEAT_MODELS).legs if leg.claude_family] == [AGY_SONNET]
+    assert not any(leg.claude_family for leg in review(down=SEAT_MODELS).legs)
+    assert [leg.id for leg in review(down=SEAT_MODELS | FIRST_CHOICES_OUT).legs if leg.claude_family] == [
+        AGY_SONNET, AGY_OPUS, SUBSCRIPTION_SONNET]
     # A witness-required deepseek-written diff fences one required seat; its older route stays in force.
     plan = review({"witness_required": True}, writers=("deepseek",))
     assert plan.legs[0].id == MUSE
@@ -209,10 +264,10 @@ def test_the_claude_seat_serves_only_when_both_required_seats_and_their_substitu
 
 
 def test_f10_routes_one_independent_smart_seat_joined_by_muse_on_ordinary_heads():
-    for writer, expected in (("claude", "agy-gemini-4-hydrogen-high"),
-                             ("gemini", SUBSCRIPTION_SONNET),
-                             ("deepseek", SUBSCRIPTION_SONNET)):
-        plan = review(writers=(writer,))
+    for writer, down, expected in (("claude", set(), "agy-gemini-4-hydrogen-high"),
+                                   ("gemini", FIRST_CHOICES_OUT, AGY_SONNET),
+                                   ("deepseek", FIRST_CHOICES_OUT, AGY_SONNET)):
+        plan = review(writers=(writer,), down=down)
         assert plan.error is None
         assert [leg.id for leg in plan.review_seats] == [expected, MUSE]  # D-7192: Muse joins, never replaces
         assert plan.first_leg.id == expected
@@ -416,3 +471,14 @@ def test_subq_savant_large_context_research_and_audit_leg(tmp_path):
         fallback = plan_spawn(large, role="research", legs=(subq, peer), leg_reader=store, catalog_rows=())
         assert fallback.first_leg.id == peer.id
         assert any(row["leg"] == subq.id and row["reason"] == "limited" for row in fallback.skipped)
+
+
+def test_muse_and_subq_review_at_max_effort():
+    """Owner 2026-12-11 (D-7206): the shipped provider file starts both review seats at max."""
+    import json
+    from pathlib import Path
+    shipped = Path(__file__).resolve().parents[1] / "configuration/opencode/providers.json"
+    providers = json.loads(shipped.read_text())["providers"]
+    for leg_id in ("opencode-go-muse-ember", "opencode-meta-muse-ember", "opencode-go-subq-savant"):
+        provider, model = next(leg.model for leg in DEFAULT_LEGS if leg.id == leg_id).split("/", 1)
+        assert providers[provider]["models"][model]["settings"] == {"reasoningEffort": "max"}, leg_id

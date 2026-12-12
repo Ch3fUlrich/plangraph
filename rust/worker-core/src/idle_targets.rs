@@ -170,8 +170,21 @@ pub fn sweep(
                 ));
                 continue;
             }
+            let owner = crate::cleanup_policy::enclosing_repo(&canonical)?;
+            if let Err(error) = crate::cleanup_policy::Policy::load()?.check(&target, owner) {
+                report
+                    .skipped
+                    .push(format!("{} ({error})", target.display()));
+                continue;
+            }
             if apply {
-                fs::remove_dir_all(&target)?;
+                crate::cleanup_policy::remove(
+                    &target,
+                    owner,
+                    None,
+                    "idle-legacy-cargo-target",
+                    || fs::remove_dir_all(&target),
+                )?;
                 report.freed_bytes = report.freed_bytes.saturating_add(bytes);
             }
             report.actions.push(format!(

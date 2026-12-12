@@ -13,7 +13,12 @@ use std::{
 
 const USAGE: &str = "usage: pg-spawnd lane-admit --state PATH (JSON {prompt, card} on stdin)";
 /// The refusal reasons of the lane guard, as they open a refusal message.
-const REASONS: [&str; 3] = ["lane_unreadable", "lane_collision", "lane_too_many_keys"];
+const REASONS: [&str; 4] = [
+    "lane_unreadable",
+    "lane_collision",
+    "lane_too_many_keys",
+    "keeper_lanes_unknown",
+];
 
 /// The stable reason a refusal message opens with, when the lane guard refused.
 pub(crate) fn refusal_reason(message: &str) -> Option<&'static str> {
@@ -28,8 +33,18 @@ pub(crate) fn refusal_reason(message: &str) -> Option<&'static str> {
 /// admitted `item_keys` and the mark that they were admitted. Only this verb sets the mark.
 pub(crate) fn execute(
     args: &[String],
+    input: impl Read,
+    out: &mut dyn Write,
+) -> Result<(), String> {
+    execute_with(args, input, out, admit_lane)
+}
+
+/// Parse, validate, and print the CLI request using the supplied admission boundary.
+fn execute_with(
+    args: &[String],
     mut input: impl Read,
     out: &mut dyn Write,
+    admit: impl FnOnce(&Path, &Args) -> Result<Args, ToolError>,
 ) -> Result<(), String> {
     let [flag, state] = args else {
         return Err(USAGE.into());
@@ -56,7 +71,7 @@ pub(crate) fn execute(
     }
     // The options no host state decides are refused before any run record is read.
     crate::native_writer_host::check_launch_card(&args["card"])?;
-    let admitted = admit_lane(&PathBuf::from(state), &args)
+    let admitted = admit(&PathBuf::from(state), &args)
         .map_err(|error| error.into_error_data().message.into_owned())?;
     writeln!(out, "{}", admitted["card"]).map_err(|error| error.to_string())
 }
@@ -90,17 +105,44 @@ pub(crate) fn card_keys(card: &Value, inherited: Option<String>) -> Vec<String> 
 /// keys replace the card's `item_keys`, with the mark that they were admitted; any `item_keys`
 /// or mark the caller sent is dropped.
 pub(crate) fn admit_lane(state: &Path, args: &Args) -> Result<Args, ToolError> {
-    use pg_spawnd::lane_guard::{admit_launch, LaunchRequest};
+    admit_with(
+        state,
+        args,
+        std::env::var("PLANGRAPH_SPAWN_ITEM").ok(),
+        pg_spawnd::lane_keeper::admit,
+    )
+}
+
+/// Check local ownership first, confirm the keys with Keeper, then mark the returned card.
+fn admit_with(
+    state: &Path,
+    args: &Args,
+    inherited_item: Option<String>,
+    keeper: impl FnOnce(
+        &[String],
+        Option<&Path>,
+        Option<&str>,
+    ) -> Result<bool, pg_spawnd::lane_guard::Refusal>,
+) -> Result<Args, ToolError> {
+    use pg_spawnd::lane_guard::launch_keys;
     let card = &args["card"];
     let prompt = args["prompt"]
         .as_str()
         .ok_or_else(|| parameter("prompt must be a string"))?;
-    let extra = card_keys(card, std::env::var("PLANGRAPH_SPAWN_ITEM").ok());
-    let keys = admit_launch(&LaunchRequest {
-        prompt,
-        extra: &extra,
-        state,
-    })
+    let extra = card_keys(card, inherited_item);
+    let keys = launch_keys(prompt, &extra).map_err(parameter)?;
+    let repo = card["repo"].as_str().map(Path::new);
+    let reason = card
+        .get("lane_override_reason")
+        .map(|value| {
+            value
+                .as_str()
+                .ok_or_else(|| parameter("lane override requires a nonblank single-line reason"))
+        })
+        .transpose()?;
+    let override_used = pg_spawnd::lane_launch::check_writer_lanes(
+        state, repo, &keys, reason, keeper,
+    )
     .map_err(|refusal| match refusal.code {
         "batch_input" => parameter(refusal.message),
         code => ToolError::Refused {
@@ -113,11 +155,21 @@ pub(crate) fn admit_lane(state: &Path, args: &Args) -> Result<Args, ToolError> {
     // Only this guard may say the keys were admitted; a caller-supplied mark is dropped.
     let card = admitted["card"].as_object_mut().expect("card is an object");
     card.remove("item_keys");
+    card.remove("lane_override");
     if !keys.is_empty() {
         card.insert("item_keys".into(), serde_json::json!(keys));
     }
     card.insert("lane_admitted".into(), Value::Bool(true));
+    if let Some(reason) = override_used {
+        card.insert("lane_override".into(), Value::String(reason));
+    }
     Ok(admitted)
+}
+
+/// Admit against fixture run records and a Keeper response with no open lanes.
+#[cfg(test)]
+pub(crate) fn admit_fixture(state: &Path, args: &Args) -> Result<Args, ToolError> {
+    admit_with(state, args, None, |_, _, _| Ok(false))
 }
 
 #[cfg(test)]

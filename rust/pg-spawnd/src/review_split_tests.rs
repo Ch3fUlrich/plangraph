@@ -1,5 +1,43 @@
 use super::*;
+use crate::launch::LaunchSpec;
+use pg_worker_core::review_split::{plan_review_parts, MeasuredPatch, ReviewLimits};
+
+fn fixture_scopes() -> crate::review_part_scope::ScopePlan {
+    let limits = ReviewLimits {
+        max_changed_lines: 400,
+        max_files: 1,
+        max_patch_bytes: pg_worker_core::review_split::DEFAULT_DIFF_CAP,
+        max_attempts_per_part: 3,
+    };
+    let files = ["a/x", "b/y"].map(|path| MeasuredPatch {
+        paths: vec![path.into()],
+        bytes: b"@@ -0,0 +1 @@\n+sample\n".to_vec(),
+        item: None,
+        generated: false,
+    });
+    let plan = plan_review_parts(
+        &"a".repeat(40),
+        &"b".repeat(40),
+        &files,
+        limits,
+        &Value::Null,
+        "",
+        false,
+        false,
+    )
+    .unwrap();
+    crate::review_part_scope::ScopePlan {
+        plan,
+        limits,
+        policy: Value::Null,
+        inline: true,
+        reused: vec![],
+    }
+}
 use serde_json::json;
+
+#[path = "review_large_input_tests.rs"]
+mod large_input;
 
 #[test]
 fn groups_by_top_level_dir_and_packs_small_dirs_and_splits_big_dir() {
@@ -144,7 +182,7 @@ fn a_refused_later_group_keeps_the_started_run_ids_and_never_reads_as_a_pass() {
         .as_object()
         .unwrap()
         .clone();
-    let groups = vec![vec!["a/x".to_string()], vec!["b/y".to_string()]];
+    let groups = fixture_scopes();
     let mut launched = 0;
     let mut launch = |_: &Path, _: &Value| {
         launched += 1;
@@ -167,7 +205,7 @@ fn a_refused_later_group_keeps_the_started_run_ids_and_never_reads_as_a_pass() {
             warnings: None,
         })
     };
-    let answer = spawn_rust_split_groups(
+    let answer = crate::review_part_executor::run(
         &runs,
         &state,
         &args,
@@ -212,7 +250,7 @@ fn a_fallback_seat_gets_one_transition_and_fails_its_group_with_its_started_ids(
         .unwrap()
         .clone();
     args.insert(crate::seat_fallback::FLAG.into(), json!(true));
-    let groups = vec![vec!["a/x".to_string()], vec!["b/y".to_string()]];
+    let groups = fixture_scopes();
     let mut launched = 0;
     let mut launch = |_: &Path, _: &Value| {
         launched += 1;
@@ -235,7 +273,7 @@ fn a_fallback_seat_gets_one_transition_and_fails_its_group_with_its_started_ids(
             warnings: None,
         })
     };
-    let answer = spawn_rust_split_groups(
+    let answer = crate::review_part_executor::run(
         &runs,
         &state,
         &args,

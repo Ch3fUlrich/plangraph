@@ -1,6 +1,8 @@
 //! Timer-driven activity boundaries. Selection/admission/briefs are pure;
 //! spawn is an effectful activity behind `Launch` (including compensating release).
 mod adapters;
+mod batch_admission;
+pub use batch_admission::run as admit_batch;
 mod attempts;
 pub use attempts::Fleet;
 mod capacity;
@@ -114,6 +116,8 @@ pub struct Run {
     #[serde(default, deserialize_with = "null_default")]
     pub role: String,
     #[serde(default, deserialize_with = "null_default")]
+    pub leg_id: String,
+    #[serde(default, deserialize_with = "null_default")]
     pub files: Vec<String>,
     /// Every item of a batch run; empty for a run of one item.
     #[serde(default, deserialize_with = "null_default")]
@@ -185,6 +189,7 @@ pub fn refusals(f: &HostFacts, p: &Policy, quota_stale: Option<&str>) -> Vec<Str
     refusals_with_ram(f, p, quota_stale, None)
 }
 
+/// Evaluate the host's capacity, attempt history and probe failures in check order.
 fn refusals_with_ram(
     f: &HostFacts,
     p: &Policy,
@@ -241,6 +246,9 @@ fn refusals_with_ram(
                     "barren_rate:{barren}/{}",
                     f.fleet.host_recent.len()
                 ));
+            }
+            if f.fleet.host_ok_24h == 0 && f.running_writers > 0 {
+                reasons.push("canary_in_progress".into());
             }
         }
     }
@@ -305,7 +313,7 @@ pub fn brief(item: &Task, house_rules: &str) -> String {
 }
 
 pub fn card(item: &Task, repo: &str, review_dir: &str, policy: &Policy) -> Value {
-    json!({"run_kind":"native-codex", "repo":repo, "base_ref":"refs/heads/main",
+    json!({"run_kind":"native-codex", "repo":repo, "base_ref":"refs/heads/alpha-good",
         "item_key":item.key, "review_dir":review_dir, "estimate_tokens":policy.estimate_tokens, "files":item.files})
 }
 

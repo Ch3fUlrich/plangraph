@@ -1,6 +1,10 @@
 //! Hourly throughput collection in the landing database, with UTC daily rollups.
+mod ancestry;
 mod database;
+mod readiness;
+mod report;
 mod runs;
+pub mod weekly;
 
 use chrono::{DateTime, Utc};
 use serde_json::{json, Value};
@@ -24,9 +28,14 @@ struct Hour {
 struct Arrival {
     sha: String,
     at: i64,
-    parents: Vec<String>,
     commits: u64,
+    /// Every commit the arrival made reachable, oldest first, with its parents.
+    members: Vec<(String, Vec<String>)>,
     items: Vec<String>,
+    /// How many parts the lander recorded for the landing this arrival stands for; `None` for a plain arrival.
+    parts: Option<usize>,
+    /// The part heads the landing's history shows; `None` for a plain arrival.
+    part_heads: Option<Vec<String>>,
 }
 
 fn git(args: &[&str]) -> Result<String, String> {
@@ -37,6 +46,38 @@ fn git(args: &[&str]) -> Result<String, String> {
     )
     .map_err(|e| format!("cannot read main history: {e}"))?;
     String::from_utf8(output).map_err(|_| "non-UTF8 Git response".into())
+}
+
+/// Read the parent graph with a deadline and without the one-megabyte probe output cap.
+fn git_ancestry(reference: &str) -> Result<String, String> {
+    use std::{
+        io,
+        time::{Duration, Instant},
+    };
+    let mut command = Command::new("git");
+    pg_worker_core::host_command::isolate_git(&mut command);
+    command.args([
+        "rev-list",
+        "--parents",
+        "--topo-order",
+        "--reverse",
+        "--end-of-options",
+        reference,
+    ]);
+    let deadline = Instant::now() + Duration::from_secs(30);
+    pg_worker_core::host_command::capture_until(
+        &mut command,
+        Some((deadline, deadline)),
+        &mut false,
+        false,
+        |output| {
+            if !output.status.success() {
+                return Err(io::Error::other("git rev-list failed"));
+            }
+            String::from_utf8(output.stdout).map_err(io::Error::other)
+        },
+    )
+    .map_err(|error| format!("cannot read main ancestry: {error}"))
 }
 
 fn arrivals(reference: &str, project: &str, start: i64, end: i64) -> Result<Vec<Arrival>, String> {
@@ -68,10 +109,14 @@ fn arrivals(reference: &str, project: &str, start: i64, end: i64) -> Result<Vec<
             let range = parents
                 .first()
                 .map_or_else(|| sha.to_owned(), |parent| format!("{parent}..{sha}"));
-            let commits = git(&["rev-list", "--count", &range])?
-                .trim()
-                .parse()
-                .map_err(|_| "invalid Git commit count")?;
+            let members: Vec<(String, Vec<String>)> =
+                git(&["rev-list", "--parents", "--reverse", &range])?
+                    .lines()
+                    .map(|line| {
+                        let mut fields = line.split_whitespace().map(str::to_owned);
+                        (fields.next().unwrap_or_default(), fields.collect())
+                    })
+                    .collect();
             let trailers = git(&[
                 "log",
                 "--format=%(trailers:key=Plan-Item,valueonly)",
@@ -93,12 +138,112 @@ fn arrivals(reference: &str, project: &str, start: i64, end: i64) -> Result<Vec<
             Ok(Arrival {
                 sha: sha.into(),
                 at,
-                parents,
-                commits,
+                commits: members.len() as u64,
+                members,
                 items,
+                parts: None,
+                part_heads: None,
             })
         })
         .collect()
+}
+
+/// What each landing in the window brought to main, at the landing's own time, and which part heads it held. The
+/// lander builds a train by merging each part's head, so the parts are the second parents of the merges on the
+/// first-parent chain from the train's base to its tip: for a merging landing the chain is `first-parent..second-
+/// parent` of the landed merge, for a tested fast-forward `latest recorded landing in the ancestry..landed` (never a
+/// landing chosen by clock). A head that reached main on its own is no such second parent, so it never counts. The
+/// landed SHA must lie on the selected main ref, and the number of parts found must equal the number the lander
+/// recorded, else the join stays unverified. A landing with no verified base joins nothing here.
+fn train_arrivals(
+    db: &database::Db,
+    repo: &str,
+    reference: &str,
+    start: i64,
+    end: i64,
+) -> Result<Vec<Arrival>, String> {
+    let landings = db.landings(repo)?;
+    if !landings
+        .iter()
+        .any(|landing| (start..end).contains(&landing.at))
+    {
+        return Ok(Vec::new());
+    }
+    let main = git(&[
+        "rev-parse",
+        "--verify",
+        "--end-of-options",
+        &format!("{reference}^{{commit}}"),
+    ])?;
+    let history = git_ancestry(main.trim())?;
+    let locations = ancestry::locations(&history, &landings);
+    let mut trains = Vec::new();
+    for landing in &landings {
+        let (sha, at, parts) = (&landing.sha, &landing.at, &landing.parts);
+        if !(start..end).contains(at) {
+            continue;
+        }
+        let Some(location) = locations.get(sha.as_str()) else {
+            continue;
+        };
+        // A merge commit names its own base: the first parent is main as the train met it, so what the merge
+        // brought is exactly `first-parent..landed`, whatever else landed before. A fast-forward has no such
+        // record: its base is the latest recorded landing in its ancestry (the one no other ancestor landing
+        // descends from), and none means no verified base.
+        // The lander's mode says which: a tested fast-forward lands the tip of a chain that may itself end in a
+        // merge, so only the merging modes name their base in the first parent.
+        let merging = matches!(
+            landing.mode.as_deref(),
+            Some("train-pr-merge" | "single-pr")
+        );
+        let (base, tip) = match location.parents.as_slice() {
+            [first, second, ..] if merging => (first.as_str(), second.as_str()),
+            _ => {
+                let Some(base) = location.earlier else {
+                    continue;
+                };
+                (base, sha.as_str())
+            }
+        };
+        let range = format!("{base}..{sha}");
+        let Ok(listing) = git(&["rev-list", "--parents", "--reverse", "-n", "20000", &range])
+        else {
+            continue;
+        };
+        let members: Vec<(String, Vec<String>)> = listing
+            .lines()
+            .map(|line| {
+                let mut fields = line.split_whitespace().map(str::to_owned);
+                (fields.next().unwrap_or_default(), fields.collect())
+            })
+            .collect();
+        let merges = git(&[
+            "log",
+            "--first-parent",
+            "--merges",
+            "--format=%P",
+            &format!("{base}..{tip}"),
+        ])
+        .unwrap_or_default();
+        let mut part_heads: Vec<String> = merges
+            .lines()
+            .flat_map(|parents| parents.split_whitespace().skip(1).map(str::to_owned))
+            .collect();
+        if part_heads.is_empty() {
+            // A train of one part with no merge: its tip is the part's head.
+            part_heads.push(tip.to_owned());
+        }
+        trains.push(Arrival {
+            sha: sha.clone(),
+            at: *at,
+            commits: members.len() as u64,
+            members,
+            items: Vec::new(),
+            parts: *parts,
+            part_heads: Some(part_heads),
+        });
+    }
+    Ok(trains)
 }
 
 fn timestamp(text: &str) -> Result<i64, String> {
@@ -171,6 +316,7 @@ fn collect(
         .map(|t| (t, Hour::default()))
         .collect();
     let arrivals = arrivals(reference, project, start, end)?;
+    let trains = train_arrivals(db, repo, reference, start, end)?;
     for arrival in &arrivals {
         hours
             .get_mut(&(arrival.at.div_euclid(HOUR) * HOUR))
@@ -179,7 +325,7 @@ fn collect(
     }
     snapshot(keeper, project, start, end, &mut hours)?;
     let inputs = runs::Inputs::load(env)?;
-    db.store(repo, end, &hours, &arrivals, &inputs)?;
+    db.store(repo, end, &hours, &arrivals, &trains, &inputs)?;
     let display =
         |seconds| DateTime::<Utc>::from_timestamp(seconds, 0).map(|time| time.to_rfc3339());
     Ok(json!({"hours": hours.len(), "from": display(start), "through": display(end)}))
@@ -203,6 +349,9 @@ fn execute(home: &Path, env: &Env, args: &[String]) -> Result<Value, String> {
             &db, env, repo, project, reference, Path::new(keeper), timestamp(start)?..timestamp(end)?,
         ),
         [verb, repo] if verb == "report" => db.report(repo),
+        [verb, repo, project, keeper] if verb == "observe-ready" => {
+            readiness::observe(&db, env, repo, project, Path::new(keeper))
+        }
         [verb, repo, project, reference, keeper] if verb == "tick" => {
             let end = Utc::now().timestamp().div_euclid(HOUR) * HOUR;
             db.check_landing()?;
@@ -214,7 +363,7 @@ fn execute(home: &Path, env: &Env, args: &[String]) -> Result<Value, String> {
             let end = end.min(start.saturating_add(31 * 24 * HOUR));
             collect(&db, env, repo, project, reference, Path::new(keeper), start..end)
         }
-        _ => Err("usage: plangraph throughput collect FORGE_REPO KEEPER_PROJECT MAIN_REF KEEPER_SNAPSHOT FROM_UTC UNTIL_UTC | throughput tick FORGE_REPO KEEPER_PROJECT MAIN_REF KEEPER_SNAPSHOT | throughput report FORGE_REPO".into()),
+        _ => Err("usage: plangraph throughput collect FORGE_REPO KEEPER_PROJECT MAIN_REF KEEPER_SNAPSHOT FROM_UTC UNTIL_UTC | throughput tick FORGE_REPO KEEPER_PROJECT MAIN_REF KEEPER_SNAPSHOT | throughput observe-ready FORGE_REPO KEEPER_PROJECT KEEPER_SNAPSHOT | throughput report FORGE_REPO".into()),
     }
 }
 

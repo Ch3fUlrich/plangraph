@@ -6,10 +6,10 @@ use std::io::Write;
 
 #[cfg(target_os = "linux")]
 pub(crate) const USAGE: &str =
-    "Usage: pg-spawnd <probe|place|serve|shim|steps|check|batch-steps|host|health|agents-view|ledger-report|check-manage-key|check-install|resume|resume-local|writer-stop|writer-resume|steer-local|session|hand-run|settings-web> [args]";
+    "Usage: pg-spawnd <probe|place|serve|shim|steps|check|batch-steps|head-gate|host|health|agents-view|ledger-report|review-parts|check-manage-key|check-install|resume|resume-local|writer-stop|writer-resume|steer-local|session|hand-run|settings-web> [args]";
 #[cfg(not(target_os = "linux"))]
 pub(crate) const USAGE: &str =
-    "Usage: pg-spawnd <probe|place|serve|shim|steps|check|host|health|agents-view|ledger-report|check-manage-key|check-install|worker-liveness|worker-maintenance|resume|writer-stop|writer-resume|steer-local|settings-web> [args]";
+    "Usage: pg-spawnd <probe|place|serve|shim|steps|check|head-gate|host|health|agents-view|ledger-report|review-parts|check-manage-key|check-install|worker-liveness|worker-maintenance|resume|writer-stop|writer-resume|steer-local|settings-web> [args]";
 
 /// `--help`/`-h` print usage and exit 0 only as the CLI's first argument or a
 /// verb's first argument; anywhere else they are unknown flags and fail. As a
@@ -147,6 +147,14 @@ pub(crate) fn execute(
     }
     let verb = first;
     let rest: Vec<String> = args.collect();
+    if verb.as_deref() == Some("head-gate") {
+        let code = pg_spawnd::head_gate::execute(&rest, out)?;
+        out.flush().map_err(|e| e.to_string())?;
+        if code != 0 {
+            std::process::exit(code);
+        }
+        return Ok(());
+    }
     if verb.as_deref() == Some("place") {
         return crate::place::execute(&rest, out);
     }
@@ -201,6 +209,9 @@ pub(crate) fn execute(
     if verb.as_deref() == Some("check-install") {
         return crate::install_check::execute(rest, out);
     }
+    if verb.as_deref() == Some("context-usage") {
+        return crate::context_usage::execute(&rest, out);
+    }
     if verb.as_deref() == Some("worker-liveness") {
         return crate::worker_liveness::execute(&rest, out);
     }
@@ -218,6 +229,38 @@ pub(crate) fn execute(
     }
     if verb.as_deref() == Some("lane-admit") {
         return crate::lane_admit::execute(&rest, std::io::stdin(), out);
+    }
+    if verb.as_deref() == Some("native-writer-policy") {
+        return crate::native_writer_policy::execute(&rest, std::io::stdin(), out);
+    }
+    if verb.as_deref() == Some("codex-approval") {
+        let [home] = rest.as_slice() else {
+            return Err("codex-approval requires the Codex home".into());
+        };
+        return writeln!(
+            out,
+            "{}",
+            pg_worker_core::host_readiness::unattended_codex_approval(std::path::Path::new(home))
+        )
+        .map_err(|error| error.to_string());
+    }
+    if verb.as_deref() == Some("review-cleanup-owner") {
+        let [role, status, cancelled] = rest.as_slice() else {
+            return Err(
+                "review-cleanup-owner requires role, job status, and the cancellation marker path"
+                    .into(),
+            );
+        };
+        return writeln!(
+            out,
+            "{}",
+            crate::cli_review::cleanup_owner_can_finish(
+                role,
+                status,
+                std::path::Path::new(cancelled)
+            )
+        )
+        .map_err(|error| error.to_string());
     }
     if verb.as_deref() == Some("test-inventory") {
         return crate::test_inventory::execute(&rest, std::io::stdin(), out);
@@ -258,6 +301,12 @@ pub(crate) fn execute(
     {
         writeln!(out, "{USAGE}").map_err(|e| e.to_string())?;
         return Ok(());
+    }
+    if verb.as_deref() == Some("review-parts") {
+        if !rest.is_empty() {
+            return Err("review-parts reads its request from standard input".into());
+        }
+        return crate::review_part_cli::run(out);
     }
     let rest = rest.into_iter();
     match verb.as_deref() {

@@ -1,5 +1,4 @@
 """MODEL-HOST: ``host`` is a nullable first-class item field, shown like description."""
-import sqlite3
 
 import pytest
 import yaml
@@ -55,10 +54,7 @@ def test_edit_bad_host_refused(w):
 
 def test_tampered_host_is_an_integrity_problem(w):
     w.store.edit_definition(w.p("router"), "demo:A", {"host": "real"})
-    raw = sqlite3.connect(str(w.path))
-    raw.execute("UPDATE items SET host='forged' WHERE key='demo:A'")
-    raw.commit()
-    raw.close()
+    w.conn.execute("UPDATE items SET host='forged' WHERE key='demo:A'")
     assert [(p["field"], p["expected"], p["got"])
             for p in verify_integrity(w.conn)] == [("host", "real", "forged")]
 
@@ -95,24 +91,3 @@ def test_import_items_honours_host(w):
         defn("L", host="legacy-box"), defn("G2", ["L"], kind="goal")])
     assert _item(w, "demo:L")["host"] == "legacy-box"
     assert verify_integrity(w.conn) == []
-
-
-def test_existing_database_gains_host_and_aliases(tmp_path):
-    path = tmp_path / "old.db"
-    kdb.open_db(path, create=True).close()
-    raw = sqlite3.connect(str(path))
-    raw.execute("ALTER TABLE items DROP COLUMN host")
-    raw.execute("DROP TABLE aliases")
-    raw.commit()
-    raw.close()
-    for _ in range(2):  # the second open is a no-op
-        conn = kdb.open_db(path)
-        cols = {r[1] for r in conn.execute("PRAGMA table_info(items)")}
-        tables = {r[0] for r in conn.execute(
-            "SELECT name FROM sqlite_master WHERE type='table'")}
-        assert "host" in cols and "aliases" in tables
-        with pytest.raises(sqlite3.DatabaseError):  # append-only trigger came back
-            conn.execute("DELETE FROM aliases")
-            conn.execute("INSERT INTO aliases(old_key,new_key) VALUES('a:b','c:d')")
-            conn.execute("DELETE FROM aliases")
-        conn.close()

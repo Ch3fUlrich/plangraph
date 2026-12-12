@@ -234,6 +234,10 @@ impl StepActions for Actions {
             return Ok(());
         }
         self.record["exit_code"] = json!(code);
+        if let Ok(head) = self.host.head() {
+            self.record["final_head"] = json!(head);
+            native_writer::collect_terminal_head(&mut self.host, &mut self.record, &head);
+        }
         self.record["status"] = json!(if code == 0 { "completed" } else { "failed" });
         self.record["ended"] = json!(pg_worker_core::run::finalize::now());
         self.host.save(&self.record)
@@ -258,6 +262,7 @@ impl StepActions for Actions {
         // Worktree creation can consume disk after admission, exactly as in the native driver.
         native_writer::check_disk_floor(self.host.disk_gb()?)?;
         self.record["base_admitted"] = json!(true);
+        self.record["admitted_base_sha"] = json!(base);
         self.host.save(&self.record)?;
         Ok(Worktree {
             worktree: self
@@ -341,6 +346,8 @@ impl StepActions for Actions {
 
     fn fix(&mut self, head: &str, session: &str, review: &str) -> Result<Fix, String> {
         self.renew()?;
+        native_writer::verify_round_head(&mut self.host, &self.record, session, head)
+            .map_err(|(_, reason)| reason)?;
         self.clean_head(Some(head))?;
         if self.record["session_id"] != session {
             return Err("fix requested another writer session".into());
@@ -351,7 +358,10 @@ impl StepActions for Actions {
         let receipt = self.load_review(head, review, Verdict::RequestChanges)?;
         let text = receipt["text"].as_str().ok_or("missing review findings")?;
         let prompt = format!("Open findings for {head}; fix them in this writer session:\n{text}");
+        native_writer::begin_fix_round(&mut self.record, session, head);
         let (_, fixed) = self.turn(Some(session), &prompt)?;
+        native_writer::complete_fix_round(&mut self.record, &fixed);
+        self.host.save(&self.record)?;
         if fixed == head {
             return Err("fix left the batch head unchanged".into());
         }
@@ -502,6 +512,9 @@ mod tests {
 
     fn ledger_host(root: &Path, run: &Path) -> Host {
         Host {
+            cargo_slot: Default::default(),
+            fixture_build: Default::default(),
+            lab: Default::default(),
             repo: root.into(),
             run_id: "run-fixture".into(),
             cwd: root.into(),

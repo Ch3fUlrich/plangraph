@@ -58,9 +58,11 @@ One set of names for every agent (owner, 2026-12-11). Work moves
   line of every check you ran, and what you did not finish.
 - Start another agent only where your role skill says so.
 - Coding discipline: `skills/coding-principles/SKILL.md`.
-- Language: new code is Rust with Rust tests. No new Python, shell or Node source file
-  and no new line in `tools/new_code_allowlist.txt` without an operator D-id. Fixes
-  inside existing Python files stay allowed until that file's port.
+- Language: all code is written in Rust with Rust tests. Python is frozen (D-7207): no new
+  Python and no changed Python line, tests included. Where Python is wrong or must change,
+  build the behaviour in Rust, point the callers at it and delete the Python; the only
+  Python edits are deletions and the one line that calls the Rust command. No new shell or
+  Node source file and no new line in `tools/new_code_allowlist.txt` without an operator D-id.
 - One implementation per capability: extend what exists, add no second copy. Comments
   state behaviour; history goes in commits.
 - Never push or merge unless your brief says so. Never change git config. Never bypass
@@ -69,6 +71,8 @@ One set of names for every agent (owner, 2026-12-11). Work moves
 
 ## Other skills, and when to read them
 
+- `skills/rust-builds/SKILL.md`: before you run cargo build, check, clippy or test, and when a build
+  is slow: check first, one package, one build at a time, no target or incremental setting of your own.
 - `skills/plangraph-spawn/SKILL.md`: before you dispatch an agent to a host with a card.
 - `skills/structured-memory/SKILL.md`: at session start, before a decision and when a durable
   fact appears or changes: recall, remember and supersede in the shared memory graph via `og-memory`.
@@ -76,7 +80,12 @@ One set of names for every agent (owner, 2026-12-11). Work moves
 - `skills/skill-writer/SKILL.md`: before you write a new skill or change an existing one.
 - `skills/evidence-acquisition/SKILL.md`: before and after a change that is meant to raise
   throughput, speed, cost efficiency or quality, to measure its effect.
+- `skills/profiling/SKILL.md`: before writing or changing heavy computation or I/O.
 - `skills/evidence-article/SKILL.md`: when you write up such a change in the evidence folder.
+- `skills/scientific-model-building/SKILL.md`: before you build, fit, compare or freeze a model
+  (predictive or simulator), and when you review a claim that rests on one.
+- `skills/experiment-pages/SKILL.md`: when an experiment or decision test gets its web page, and
+  when the overview of all experiments is rebuilt.
 - `skills/routing-registry/SKILL.md`: before you change a combo, provider, model or route.
 - `skills/router-core/SKILL.md`: at router start and before any router step on more than one item
   (keeper plan batch, GO of a batch PR, grants for several lanes, grouped asks).

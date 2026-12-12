@@ -8,8 +8,8 @@
 //! install dry run before the GO-REQ names it; a refused target is left out and gets a blocker item. A
 //! family the manifest keeps out of train installs (not deployed, a system unit, a rendered template) is
 //! listed as skipped with its reason.
-use super::deploy_derive::trailers;
 pub use super::deploy_derive::{derive_range, Family};
+pub use super::deploy_parts::derive;
 pub use super::deploy_probe::{CommandProbe, Finding, Probe};
 use super::deploy_run::RunTarget;
 use super::train::Manifest;
@@ -81,6 +81,9 @@ pub struct DeployPlan {
     /// The keeper schema version the train raises to; the GO needs `MIGRATION <it>`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub keeper_migration: Option<u32>,
+    /// Plan-Items in the train range with no deploy unit (`no-deploy`).
+    #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
+    pub no_deploy_items: BTreeSet<String>,
 }
 
 impl DeployPlan {
@@ -164,55 +167,16 @@ fn blocker_key(family: &str, host: Option<&str>) -> String {
     format!("plangraph:LE-DEPLOY-BLOCKED-{}", clean.trim_matches('-'))
 }
 
-/// What each part of a built train ships. The families come from the train-wide attribution of
-/// `base..train_sha`: a family belongs to every part whose own commits (or whose merge commit, for a
-/// resolution) touch it; a family no part's commit names goes to the last part. The items and hosts are
-/// those of the part's own commits.
-pub fn derive(repo: &Path, manifest: &Manifest) -> Result<Vec<PartDeploy>, String> {
-    use super::{build::part_base, git};
-    let derived = derive_range(repo, &manifest.base, &manifest.train_sha)?;
-    let mut claimed = BTreeSet::new();
-    let mut out = Vec::new();
-    for (i, part) in manifest.parts.iter().enumerate() {
-        let from = part_base(repo, &manifest.base, part.parent.as_ref());
-        let range = format!("{from}..{}", part.head);
-        let log = git::bytes(repo, &["log", "--no-merges", "--format=%B%x00", &range])?;
-        let mut pd = PartDeploy {
-            pr: part.pr,
-            ..PartDeploy::default()
-        };
-        for message in String::from_utf8_lossy(&log).split('\0') {
-            pd.items.extend(trailers(message, "Plan-Item"));
-            pd.trailer_hosts.extend(trailers(message, "Deploy"));
-        }
-        let mut own: BTreeSet<String> = git::commits(repo, &range)?.into_iter().collect();
-        own.extend(manifest.merges.get(i).cloned());
-        let last = i + 1 == manifest.parts.len();
-        for touch in &derived.touches {
-            if own.contains(&touch.sha) || (last && !claimed.contains(&touch.sha)) {
-                claimed.insert(touch.sha.clone());
-                for family in touch
-                    .families
-                    .iter()
-                    .filter_map(|f| derived.families.get(f))
-                {
-                    pd.add(family);
-                }
-            }
-        }
-        out.push(pd);
-    }
-    Ok(out)
-}
-
 /// What a landed range ships, one entry per commit that touches a family (part number 0): its items and
 /// `Deploy:` hosts, and the families its paths ship train-wide.
 pub fn derive_landed(repo: &Path, base: &str, head: &str) -> Result<Vec<PartDeploy>, String> {
     let derived = derive_range(repo, base, head)?;
-    Ok(derived
+    let mut covered = BTreeSet::new();
+    let mut parts: Vec<PartDeploy> = derived
         .touches
         .iter()
         .map(|touch| {
+            covered.extend(touch.items.iter().cloned());
             let mut pd = PartDeploy {
                 items: touch.items.clone(),
                 trailer_hosts: touch.hosts.clone(),
@@ -227,7 +191,15 @@ pub fn derive_landed(repo: &Path, base: &str, head: &str) -> Result<Vec<PartDepl
             }
             pd
         })
-        .collect())
+        .collect();
+    let uncovered: BTreeSet<String> = derived.items.difference(&covered).cloned().collect();
+    if !uncovered.is_empty() {
+        parts.push(PartDeploy {
+            items: uncovered,
+            ..PartDeploy::default()
+        });
+    }
+    Ok(parts)
 }
 
 /// The manifest roles each host holds.
@@ -297,14 +269,19 @@ pub fn plan_with_roles(
     let mut ok: BTreeMap<(String, String), (Vec<u64>, BTreeSet<String>)> = BTreeMap::new();
     let mut bad: BTreeMap<BlockerKey, (Vec<u64>, Vec<String>)> = BTreeMap::new();
     let mut skipped = BTreeMap::new();
-    let mut refuse = |family: &str, host: Option<&str>, pr: u64, why: String| {
-        let e = bad
-            .entry((family.to_owned(), host.map(str::to_owned)))
-            .or_default();
-        e.0.push(pr);
-        e.1.push(why);
-    };
+    let mut all_items = BTreeSet::new();
+    let mut blocked_items = BTreeSet::new();
+    let mut refuse =
+        |family: &str, host: Option<&str>, pr: u64, items: &BTreeSet<String>, why: String| {
+            blocked_items.extend(items.iter().cloned());
+            let e = bad
+                .entry((family.to_owned(), host.map(str::to_owned)))
+                .or_default();
+            e.0.push(pr);
+            e.1.push(why);
+        };
     for part in parts {
+        all_items.extend(part.items.iter().cloned());
         skipped.extend(part.skipped.clone());
         for family in &part.families {
             let (allowed, denied) = hosts_of(part, family, declared, authorized, role_hosts);
@@ -313,6 +290,7 @@ pub fn plan_with_roles(
                     family,
                     Some(host),
                     part.pr,
+                    &part.items,
                     format!("host {host} is not authorized"),
                 );
             }
@@ -321,6 +299,7 @@ pub fn plan_with_roles(
                     family,
                     None,
                     part.pr,
+                    &part.items,
                     "no Deploy-Hosts, Deploy trailer or host role names a host".into(),
                 );
             }
@@ -336,25 +315,34 @@ pub fn plan_with_roles(
                             .iter()
                             .map(|f| format!("missing {} {}", f.kind, f.name))
                             .collect();
-                        refuse(family, Some(host), part.pr, why.join(", "));
+                        refuse(family, Some(host), part.pr, &part.items, why.join(", "));
                     }
                 }
             }
         }
     }
+    let targets: Vec<Target> = ok
+        .into_iter()
+        .map(|((family, host), (mut parts, items))| {
+            parts.dedup();
+            Target {
+                family,
+                host,
+                parts,
+                items,
+            }
+        })
+        .collect();
+    let target_items: BTreeSet<String> = targets
+        .iter()
+        .flat_map(|t| t.items.iter().cloned())
+        .collect();
+    let no_deploy_items = all_items
+        .into_iter()
+        .filter(|k| !target_items.contains(k) && !blocked_items.contains(k))
+        .collect();
     DeployPlan {
-        targets: ok
-            .into_iter()
-            .map(|((family, host), (mut parts, items))| {
-                parts.dedup();
-                Target {
-                    family,
-                    host,
-                    parts,
-                    items,
-                }
-            })
-            .collect(),
+        targets,
         blockers: bad
             .into_iter()
             .map(|((family, host), (mut parts, mut reasons))| {
@@ -371,6 +359,7 @@ pub fn plan_with_roles(
             .collect(),
         skipped,
         keeper_migration: None,
+        no_deploy_items,
     }
 }
 

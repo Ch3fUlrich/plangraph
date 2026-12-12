@@ -439,7 +439,7 @@ def test_ready_and_claim_check_merged_work_in_all_repositories(w, repo, tmp_path
         _commit(data, "delivery", f"work\n\nPlan-Item: {trailer}")
     w.store.ctx["git"] = GitAdapter({"demo": str(repo), "data-repo": str(data)})
 
-    ready = w.store.ready_data(w.p("reader"), "demo")
+    ready = w.store.ready_data(w.p("reader"), "demo", include_merged=True)
     if source == "foreign-bare":
         assert [row["key"] for row in ready["items"]] == [key]
         assert w.store.claim(w.p("l1main"), key)["epoch"] == 1
@@ -467,7 +467,7 @@ def test_go_part_table_excludes_only_keys_in_landed_parts(w, repo, decisions, la
     _decide(decisions, 55, f"GO #{pr}; GO-HEAD {head}; Per-part table: Batch 8, part head {part[:9]}, keys {table_key}")
     key, = seed(w, [("GO-PART", [])])
 
-    ready = w.store.ready_data(w.p("reader"), "demo")
+    ready = w.store.ready_data(w.p("reader"), "demo", include_merged=True)
     if landed and named is True and pr == 55:
         from plangraph.keeper.api_routes import ROLE_CHECKED_VERBS
 
@@ -497,7 +497,7 @@ def test_hashed_close_decision_requires_an_exact_key_and_landed_merge(w, repo, d
     scope = f"demo:CLOSE-TOKEN@{merged}" if qualified else "demo:CLOSE-TOKEN"
     _decide(decisions, 56, f"Router checked merged delivery. Closes: {scope}")
     key, = seed(w, [("CLOSE-TOKEN", [])])
-    ready = w.store.ready_data(w.p("reader"), "demo")
+    ready = w.store.ready_data(w.p("reader"), "demo", include_merged=True)
     if qualified:
         assert ready["items"] == []
         assert [row["key"] for row in ready["needs_reconcile"]] == [key]

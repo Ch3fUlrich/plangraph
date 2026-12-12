@@ -59,6 +59,11 @@ restores the off path. The batch uses the default shadow-only policy
 throughout. S1's active timing scenarios continue to exercise the
 pre-existing model interface.
 
+The urgent timing model's `Recover` transition uses the same replacement
+authorization as `BeginRecycle`. The role must be active with a live GO,
+the predecessor must be stopped or idle with a ready card, and any earlier
+replacement must be resolved before recovery can reserve another slot.
+
 ## Version 1 fixtures
 
 Each JSON trace declares `version`, `role`, `jobs` and ordered `steps`.

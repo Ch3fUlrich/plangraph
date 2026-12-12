@@ -40,6 +40,12 @@ Any role. Query: `n` (default 10), `all` (any value: no limit), `project`,
 dependency `done`, ordered by priority desc, `unblocks` desc, `estimate_h`,
 key. Errors: `400` for a non-integer `n`.
 
+### `GET /v1/close_pending`
+Any role. Optional `project` filter. Returns JSON
+`{items: [{key, reason, command, merged_on_default: true}]}` [ClosePending].
+Each entry is active work with a delivery on the default branch, its most
+recent automatic close refusal or pending evaluation, and a suggested command.
+
 ### `GET /v1/show`
 Any role. Query `key=K`, or the path form `GET /v1/show/K`. Default text. `fmt=json`: the item with `depends_on:[{key,state}]`,
 `unblocks[]`, `evidence[{kind,verified,at,detail,ref}]`, `reviews[{reviewer,
@@ -125,6 +131,15 @@ Router, or l1 for its own projects. Body `{items:[ItemDef]}` or a bare array
 description is missing. State starts `open`. Errors: `400 validation|cycle`,
 `403` (project scope, cross-project dependency, tier), `409 conflict|locked`
 (key exists). Atomic: any failure creates nothing.
+
+Set `check: true` in the object body to validate a create batch with the same
+authorisation and graph checks. Success returns `{checked:[keys]}`. Independent
+row errors are reported together. A check does not create definitions, events,
+or write receipts. The check is a preview of the current graph, so a later
+create runs the validators again.
+
+Run `plangraph keeper define --check --file FILE` or `pg define --check --file FILE`
+before submitting a definition file. Both commands use the Keeper service.
 
 ### `POST /v1/import_items`
 Router. Same body; honours `state` = `open|claimed|in_review` (claimed items get

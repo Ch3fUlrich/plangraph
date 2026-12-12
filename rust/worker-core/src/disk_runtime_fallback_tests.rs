@@ -81,10 +81,11 @@ fn reader_fault_retains_readable_foreign_paths_and_names_the_fault() {
         assert_eq!(error.kind(), io::ErrorKind::PermissionDenied);
         fs::set_permissions(proc.join("200/fd"), fs::Permissions::from_mode(0o700)).unwrap();
 
-        // A denied same-UID process also makes the fallback unusable.
+        // The readable cwd still protects the tree despite the denied descriptor table.
         process(&proc, 300, uid, "gpg-agent", &idle, true);
-        let error = resolve_hygiene(denied(), old_helper, fallback).unwrap_err();
-        assert_eq!(error.kind(), io::ErrorKind::PermissionDenied);
+        let rows = resolve_hygiene(denied(), old_helper, fallback).unwrap();
+        assert_eq!(rows.unreadable_own_processes, 1);
+        assert!(rows.blocks(&idle));
         fs::set_permissions(proc.join("300/fd"), fs::Permissions::from_mode(0o700)).unwrap();
     }
 }
@@ -256,5 +257,35 @@ fn reader_that_rejects_the_hygiene_flag_is_named_incompatible() {
             .to_string()
             .starts_with("process reader incompatible:"),
         "{error}"
+    );
+}
+
+/// A denied process owned by the hygiene user leaves readable evidence in the fallback.
+#[test]
+fn degraded_scan_skips_and_counts_denied_own_process() {
+    // SAFETY: geteuid has no preconditions.
+    let uid = unsafe { libc::geteuid() };
+    if uid == 0 {
+        return; // Root can open the denied fixture directory.
+    }
+    let tmp = tempfile::tempdir().unwrap();
+    let busy = tmp.path().join("busy");
+    let private = tmp.path().join("private");
+    fs::create_dir(&busy).unwrap();
+    fs::create_dir(&private).unwrap();
+    fs::set_permissions(&private, fs::Permissions::from_mode(0o700)).unwrap();
+    let proc = tmp.path().join("proc");
+    process(&proc, 100, uid, "gpg-agent", &busy, true);
+    let result = scan_degraded_processes(&proc, Instant::now() + Duration::from_secs(120), uid);
+    fs::remove_dir(proc.join("100/fd")).unwrap();
+    let rows = result.unwrap();
+    assert_eq!(rows.unreadable_own_processes, 1);
+    assert!(rows.cwds.contains(busy.as_os_str().as_bytes()));
+    let mut rows = rows;
+    rows.degraded = Some("reader unavailable".into());
+    assert!(rows.blocks(&busy));
+    assert!(
+        !rows.blocks(&private),
+        "the count alone must not keep an idle private tree"
     );
 }

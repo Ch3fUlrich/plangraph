@@ -88,7 +88,8 @@ class SpawnService(SeatSpawnMixin):
             Path(os.environ.get('XDG_STATE_HOME', Path.home() / '.local/state')) / 'plangraph'))
         from plangraph.routing_support.leg_state_flag import initialize
         from .hung_capture import HungBoundary
-        leg_reader = initialize(self, leg_reader, HungBoundary)
+        from .overflow import local_unserved_models
+        leg_reader = initialize(self, leg_reader, HungBoundary, local_unserved_models)
         if leg_reader is not None and hasattr(self.runner, '__dict__') and not hasattr(self.runner, 'leg_reader'):  # probes share the planner cache
             self.runner.leg_reader = leg_reader
         self.tasks, self._running_records, self._stderr_captures = {}, {}, {}   # run tasks; job id -> record (Q13/M8)
@@ -251,6 +252,10 @@ class SpawnService(SeatSpawnMixin):
         next_refresh = 0
         while True:
             record = self.result(run_id)
+            if record.get('status') == 'completed' and record.get('child_run_id'):
+                run_id = record['child_run_id']
+                next_refresh = 0
+                continue
             if remote_native_running(record) and time.monotonic() >= next_refresh:
                 remaining = None if deadline is None else max(0, deadline - time.monotonic())
                 try:
@@ -276,7 +281,7 @@ class SpawnService(SeatSpawnMixin):
         return {'runs': sorted(runs, key=lambda r: r.get('started', 0), reverse=True)}
 
     def route(self, card, role='implement', writer_families=(), review_of=None, *,
-              benchmark=None, require_bench=False, repository_preview=False):
+              benchmark=None, require_bench=False, repository_preview=False, dry_run=False):
         try:
             plan = self._route(card, role, writer_families, review_of,
                                benchmark=benchmark, require_bench=require_bench)
@@ -289,7 +294,7 @@ class SpawnService(SeatSpawnMixin):
                 raise refused
             return replace(plan, skipped=type(plan.skipped)((*plan.skipped, *explicit_only_skips(role))), reasons=self._seat_reasons([s.family for s in plan.review_seats], plan.reasons))
         except Exception as exc:
-            self.save_refusal(exc, role, card=card)
+            self.save_refusal(exc, role, card=card, dry_run=dry_run)
             raise
     def _route(self, card, role='implement', writer_families=(), review_of=None, *, benchmark=None, require_bench=False):
         from plangraph.routing_support.leg_state_flag import service_plan, SpawnRefused
@@ -378,7 +383,7 @@ class SpawnService(SeatSpawnMixin):
             child['ended'] = time.time()
             self._save(child)
 
-    def save_refusal(self, exc, role='implement', *, card=None, placement=None, **extra):
+    def save_refusal(self, exc, role='implement', *, card=None, placement=None, dry_run=False, **extra):
         """Persist pre-service refusals using the same record contract (``extra``: seat fields)."""
         from plangraph.planner.routing import SpawnRefused, BenchmarkError, BenchRequired
         record = dict(run_id='run-' + uuid.uuid4().hex, role=role,
@@ -389,6 +394,10 @@ class SpawnService(SeatSpawnMixin):
                       **({'skipped': exc.skipped} if getattr(exc, 'skipped', None) else {}),
                       legs=list(exc.legs) if isinstance(exc, BenchRequired) else [],
                       evidence=list(exc.gaps) if isinstance(exc, BenchRequired) else [], **extra)
+        if dry_run:
+            record['dry_run'] = True
+        if isinstance(record['error'], str) and record['error'].startswith('base_stale:'):
+            record['next_step'] = 'git fetch && git merge origin/main'
         if placement is not None: record.update(placement=placement, host=placement['host'])
         from .item_key import annotate_card_identity
         annotate_card_identity(record, card)
@@ -413,11 +422,12 @@ class SpawnService(SeatSpawnMixin):
         """
         from . import overflow
         from .host_ready import cargo_child_env, harness_path
+        from plangraph._loaded_identity import find_host_tool
         from .item_key import annotate_item
         from .notify import annotate_native
         from plangraph.fleet_snapshot import _projection_binary
         from plangraph.planner.routing import SpawnRefused
-        import shutil, subprocess
+        import subprocess
         head = card.get('sha') if isinstance(card, dict) else None
         record = dict(run_id='run-' + uuid.uuid4().hex, role='check', run_kind='check',
                       head_sha=head, status='running', exit_code=None,
@@ -431,7 +441,7 @@ class SpawnService(SeatSpawnMixin):
         annotate_native(record, card)
         self._save(record)
         if dry_run:
-            record.update(status='dry_run', ended=time.time())
+            record.update(status='dry_run', dry_run=True, ended=time.time())
             self._save(record)
             return record
 
@@ -458,9 +468,9 @@ class SpawnService(SeatSpawnMixin):
                 env = dict(os.environ)
                 env['PATH'] = harness_path(env, native_writer=True)
                 env = cargo_child_env(env, pin_configured=True)
-                plangraph = shutil.which('plangraph', path=env['PATH'])
+                plangraph, missing = find_host_tool('plangraph', path=env['PATH'])
                 if not plangraph:
-                    refuse('cli', 'plangraph is missing from PATH')
+                    refuse('cli', f'plangraph is missing ({missing})')
                 argv = [binary, 'check', '--repo', str(repo), '--python', python, '--plangraph', plangraph]
                 timeout = float(os.environ.get('PLANGRAPH_CHECK_TIMEOUT', '0') or 0) or None
                 done = await asyncio.to_thread(
@@ -516,7 +526,7 @@ class SpawnService(SeatSpawnMixin):
         from plangraph.settings import admit_review_scope
         admit_review_scope(card, role, review_scope)
         from plangraph.planner.routing import hand_picked, SpawnRefused, SpawnPlan
-        from plangraph.planner.legs import mimo_pro_review, spawnable_legs
+        from plangraph.planner.legs import REVIEW_SUBQ, mimo_pro_review, spawnable_legs
         if not card: raise ParameterRefused('spawn by card; card required')
         if role == 'check':
             return await self._spawn_check(card=card, cwd=cwd, dry_run=dry_run,
@@ -670,6 +680,8 @@ class SpawnService(SeatSpawnMixin):
              started=time.time(), ended=None, attempts=[], stdout_tail='', exit_code=None, override_reason=override_reason,
             cwd=cwd or getattr(self.runner, 'default_cwd', os.getcwd()), **({'placement': _placement} if _placement else {}),
             **({'route_reason': CODEX_LIMITED} if CODEX_LIMITED in plan.reasons else {}))   # D-6652: a Sonnet writer served while Codex is limited
+        if dry_run:
+            record['dry_run'] = True
         if pin_down:
             record['attempts'].append(dict(leg=asdict(chosen), status='skipped', skip_reason=pin_down))
         if not (run_worktree and not dry_run) and not await admit_base(self, record, card): return self.result(record['run_id'])
@@ -749,6 +761,10 @@ class SpawnService(SeatSpawnMixin):
                             leg_prompt += ('\n\nThe worker verified the exact-head producer receipt and '
                                            'prebuilt nextest archive at ' + json.dumps(archive_path) +
                                            '. Use the archived tests for this review without rebuilding the candidate.\n')
+                        elif chosen.tool_mode == 'tools':
+                            leg_prompt += '\n\nBuild only as part of a targeted review test allowed by your tools.\n'
+                        else:
+                            leg_prompt += '\n\nThis review seat may not build the candidate.\n'
                     if bounded_seat:
                         watchdog = review_seat_limits(watchdog, time.time())
                     record['launching_leg'] = chosen.id  # the leg in flight, for the stall probe
@@ -766,6 +782,8 @@ class SpawnService(SeatSpawnMixin):
                     bounded_stop = bounded_seat and bounded_review_stop(
                         job.status, job.exit_code, reason, job.events, getattr(job, 'survivors', ()), job.stdout)
                     refused = refusal_record(record, job)
+                    from .exit_outcome import review_auth_required
+                    auth_failed = role == 'review' and not refused and review_auth_required(self, record, chosen, job)
                     dirt = None
                     if (lease is not None and not refused and job.status != 'cancelled'
                             and not getattr(job, 'survivors', ())):
@@ -778,11 +796,11 @@ class SpawnService(SeatSpawnMixin):
                             raise
                         if dirt:
                             record.update(status='failed', exit_code=1, chosen_leg=None,
-                                          reason=REVIEW_CHECKOUT_DIRTY,
+                                          reason='auth_required' if auth_failed else REVIEW_CHECKOUT_DIRTY,
                                           error='review checkout verification failed: ' + dirt,
                                           events=record.get('events', []) + job.events)
                     terminal = refused or dirt or terminal_record(record, job)
-                    if terminal or bounded_stop:
+                    if terminal or (bounded_stop and not auth_failed):
                         if not terminal:
                             record.update(status=job.status, exit_code=job.exit_code, reason=reason,
                                           events=record.get('events', []) + job.events)
@@ -806,7 +824,7 @@ class SpawnService(SeatSpawnMixin):
                                 self._save(record)
                                 continue
                         break
-                    unavailable = fallthrough_reason(self, chosen, job, record, card=card)
+                    unavailable = 'auth_required' if auth_failed else fallthrough_reason(self, chosen, job, record, card=card)
                     # A pin falls through only when its leg is dead; an ordinary failure ends the run on it.
                     pin_ends = chosen.id == pinned_id and not dead_leg(job, stop)
                     if unavailable: job.status, job.exit_code = 'failed', job.exit_code or 1
@@ -833,6 +851,9 @@ class SpawnService(SeatSpawnMixin):
                         writer_family=chosen.family if job.served_family in (None, '', 'unwitnessed') else job.served_family,
                         stdout_tail=record.get('stdout_tail', '') + job.stdout,
                         stderr_tail=record.get('stderr_tail', '') + job.stderr, events=record.get('events', []) + getattr(job, 'events', []))
+                    if (card.get('required_review_pair') is True and chosen.id == REVIEW_SUBQ
+                            and stop_status not in (402, 429) and down_token not in ('credit_limit', 'usage_limit')):
+                        pin_ends = True  # The alternate is reserved for a cap or the bounded stop above.
                     if role == 'review' and (unavailable or (stop and chosen != plan.legs[-1])) and not (no_fallthrough or dry_run or pin_ends): record.update(status='running', exit_code=None)
                     if lease is None or record['status'] == 'running':
                         self._save(record)

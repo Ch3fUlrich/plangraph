@@ -12,6 +12,8 @@ struct Cursor {
     offset: u64,
     streak: i64,
     last_event: Option<i64>,
+    #[serde(default)]
+    idle_places: BTreeMap<String, Value>,
 }
 
 pub(super) fn evaluate(ctx: &Context<'_>) -> Result<Observation, String> {
@@ -24,7 +26,10 @@ pub(super) fn evaluate(ctx: &Context<'_>) -> Result<Observation, String> {
     let rows = read_events(ctx, &path, &mut cursor)?;
     let mut signals = BTreeMap::new();
     for row in &rows {
-        if let Some(signal) = observe_error(ctx, &mut cursor, row) {
+        for signal in [observe_error(ctx, &mut cursor, row), observe_pool_pace(row)]
+            .into_iter()
+            .flatten()
+        {
             let current = signals
                 .entry(signal.subject.clone())
                 .or_insert_with(|| signal.clone());
@@ -32,8 +37,49 @@ pub(super) fn evaluate(ctx: &Context<'_>) -> Result<Observation, String> {
                 *current = signal;
             }
         }
+        observe_idle_places(&mut cursor, row);
     }
+    signals.extend(cursor.idle_places.values().filter_map(|row| {
+        super::alpha::idle_alarm(row, ctx.now).map(|signal| (signal.subject.clone(), signal))
+    }));
     result(signals.into_values().collect(), cursor, !rows.is_empty())
+}
+
+/// Accumulate consecutive feeder samples with free slots and remaining eligible work.
+fn observe_idle_places(cursor: &mut Cursor, row: &Value) {
+    let (Some(host), Some(at), Some(slots)) = (
+        row["host"].as_str(),
+        row["at"]
+            .as_str()
+            .and_then(|at| chrono::DateTime::parse_from_rfc3339(at).ok()),
+        row["capacity"]["new_writers_allowed"].as_u64(),
+    ) else {
+        return;
+    };
+    let at = at.timestamp();
+    let free = slots.saturating_sub(row["slots"].as_u64().unwrap_or(0));
+    let ready = row["decision"] == "refused"
+        || row["stopped"]
+            .as_str()
+            .is_some_and(|reason| reason != "no_eligible_item");
+    if free == 0 || !ready {
+        cursor.idle_places.remove(host);
+        return;
+    }
+    let since = cursor
+        .idle_places
+        .get(host)
+        .filter(|prior| {
+            prior["at"]
+                .as_i64()
+                .is_some_and(|seen| (0..=300).contains(&at.saturating_sub(seen)))
+        })
+        .and_then(|prior| prior["since"].as_i64())
+        .unwrap_or(at);
+    cursor.idle_places.insert(
+        host.to_owned(),
+        json!({"at":at,"since":since,"ready":ready,"free":free,"host":host}),
+    );
 }
 
 fn result(signals: Vec<Signal>, cursor: Cursor, complete: bool) -> Result<Observation, String> {
@@ -145,6 +191,19 @@ fn observe_error(ctx: &Context<'_>, cursor: &mut Cursor, row: &Value) -> Option<
 
 fn safe_reason(reason: &str) -> String {
     one_line(&pg_worker_core::redact::redact(reason), 130)
+}
+
+/// Route the feeder's capacity-backed pool alert through normal oversight delivery.
+fn observe_pool_pace(row: &Value) -> Option<Signal> {
+    let pace = &row["codex_pool"]["alert"];
+    let startable = pace["startable_runs"].as_u64()?;
+    let mut signal = Signal::new(
+        "codex-pool-underuse",
+        Severity::Warn,
+        &format!("Codex pool below 70% of window pace with {startable} startable runs"),
+    );
+    signal.evidence = json!({"path":"feeder/events.jsonl", "startable_runs":startable, "windows":pace["windows"]});
+    Some(signal)
 }
 
 fn event_signal(subject: &str, reason: &str, severity: Severity, streak: i64) -> Signal {

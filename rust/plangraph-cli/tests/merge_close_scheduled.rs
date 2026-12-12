@@ -151,19 +151,25 @@ esac
             .count()
     };
     fs::write(&mode, "running").unwrap();
-    for (expected, line) in [
-        (0, "refresh_pending\t0\t1/3"),
-        (0, "refresh_pending\t0\t2/3"),
-        (1, "refresh_pending\t0\t3/3"),
-    ] {
+    for pending in 1..=4 {
         let output = run(&[]);
-        assert_eq!(output.status.code(), Some(expected), "{output:?}");
-        assert!(String::from_utf8(output.stdout).unwrap().contains(line));
+        assert_eq!(output.status.code(), Some(0), "{output:?}");
+        assert!(String::from_utf8(output.stdout)
+            .unwrap()
+            .contains(&format!("refresh_pending\t0\t{pending}/3")));
+        let stderr = String::from_utf8(output.stderr).unwrap();
+        if pending >= 3 {
+            assert!(stderr.contains(&format!(
+                "merge index refresh pending in {pending} runs in a row"
+            )));
+        } else {
+            assert!(stderr.is_empty(), "{stderr}");
+        }
     }
     assert_eq!(closes(), 0);
     assert!(fs::read_to_string(&state)
         .unwrap()
-        .contains("\"pending\":3"));
+        .contains("\"pending\":4"));
     // A ready pass continues the pending scan (resume), closes work and resets the streak.
     fs::write(&mode, "ready").unwrap();
     let output = run(&[]);

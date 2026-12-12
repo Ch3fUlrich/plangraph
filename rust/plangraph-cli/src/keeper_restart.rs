@@ -8,8 +8,19 @@ const SERVICE: &str = "plangraph-keeper.service";
 const BUS: &str = "org.freedesktop.systemd1";
 
 pub fn run(args: &[String]) -> i32 {
+    if let [option, config] = args {
+        if option == "--deploy" {
+            return match plangraph_cli::keeper_deploy::run(Path::new(config)) {
+                Ok(()) => 0,
+                Err(reason) => {
+                    eprintln!("keeper-restart: {reason}");
+                    1
+                }
+            };
+        }
+    }
     let [checkout, config, migration_dsn] = args else {
-        eprintln!("usage: plangraph keeper-restart CHECKOUT KEEPER_CONFIG MIGRATION_DSN_FILE");
+        eprintln!("usage: plangraph keeper-restart CHECKOUT KEEPER_CONFIG MIGRATION_DSN_FILE | --deploy CONFIG");
         return 2;
     };
     match restart(

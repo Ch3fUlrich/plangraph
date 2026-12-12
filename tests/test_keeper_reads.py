@@ -479,10 +479,11 @@ def test_ready_partitions_claim_staleness_and_open_pr_without_item_io(tmp_path, 
     world = World(tmp_path)
     try:
         world.store.ctx = {"git": git, "decisions": DecisionsAdapter(decisions)}
-        names = ["MERGED", "STALE", "PENDING"] + [f"CLEAN-{i}" for i in range(30)]
+        names = ["MERGED", "STALE", "PENDING"] + [f"CLEAN-{i}" for i in range(300)]
         world.store.create_items(world.p("router"), [
             *[defn(name, description="per D-10") for name in names],
-            defn("GOAL", names, kind="goal")])
+            defn("GOAL-A", names[:150], kind="goal"),
+            defn("GOAL-B", names[150:], kind="goal")])
         # The ready path must never fall back to item-by-item git probes.
         def item_io(*args, **kwargs):
             pytest.fail("per-item git call in ready")
@@ -498,7 +499,7 @@ def test_ready_partitions_claim_staleness_and_open_pr_without_item_io(tmp_path, 
         text = fmt.ready_text(groups["items"], server_items=True,
                               unblocks=views.unblocks(world.store._all_items()),
                               needs_reconcile=groups["needs_reconcile"],
-                              in_progress=groups["in_progress"])
+                              in_progress=groups["in_progress"], merged_count=groups["merged_count"])
         assert "NEEDS_RECONCILE:" in text and "IN_PROGRESS: PR #71" in text
         assert sum(a[0] == "log" for a in calls) == 1
         assert sum(a[0] == "gh" for a in calls) == 1
@@ -506,7 +507,7 @@ def test_ready_partitions_claim_staleness_and_open_pr_without_item_io(tmp_path, 
             pytest.fail("cached ready performed subprocess I/O")
         monkeypatch.setattr(git, "_run", no_io)
         monkeypatch.setattr(subprocess, "run", no_io)
-        assert len(world.store._ready_groups(n=None)["items"]) == 30
+        assert len(world.store._ready_groups(n=None)["items"]) == 300
         assert world.store.ready(world.p("reader"), n=1) == text
     finally:
         world.close()

@@ -76,18 +76,38 @@ def test_leg_down_s_env_is_validated(tmp_path, monkeypatch):
         assert state['evidence']['reset_at'] == 1900
 
 
-def test_probe_writes_through_the_reader_store(tmp_path):
+def test_probe_writes_through_the_reader_store(tmp_path, monkeypatch):
+    """Exercise probe booking with a simulated timeout after dispatch."""
     from plangraph.spawner import leg_probe
-    from plangraph.spawner.runner import SpawnerRunner
+    from plangraph.spawner.host_ready_source import CARGO_BUILD
+    from plangraph.spawner.probe_cleanup import gate_dispatch
 
-    async def factory(*args, **kwargs):
-        return await asyncio.create_subprocess_exec(
-            sys.executable, '-c', 'import time; time.sleep(60)', **kwargs)
+    class Runner:
+        async def spawn(self, **kwargs):
+            gate_dispatch(enter=True)
+            return SimpleNamespace(job_id='fixture', status='running', exit_code=None)
+
+        async def cancel(self, job_id):
+            assert job_id == 'fixture'
+
+    async def timeout_after_dispatch(runner, job, deadline):
+        assert job.job_id == 'fixture'
+        raise asyncio.TimeoutError
+
+    monkeypatch.setattr(leg_probe, '_await_completion', timeout_after_dispatch)
+    monkeypatch.setattr(leg_probe, 'resolve_harness_client', lambda harness: ('/fixture/agy', 'fixture'))
+
+    async def probe():
+        token = CARGO_BUILD.set({'primary': str(tmp_path / 'target')})
+        try:
+            return await leg_probe.probe(Runner(), SimpleNamespace(model=model, harness='agy'),
+                                         timeout_s=60, store=store)
+        finally:
+            CARGO_BUILD.reset(token)
 
     store = LegStateStore(tmp_path / 'legs.sqlite')
-    runner = SpawnerRunner(process_factory=factory)
     model = 'gemini-4-hydrogen-medium'
-    result = asyncio.run(leg_probe.probe(runner, SimpleNamespace(model=model, harness='agy'), timeout_s=.3, store=store))
+    result = asyncio.run(probe())
     assert result['ok'] is False
     assert result['reason'] == 'timeout' and not result['infra']
     assert store.leg_status('agy/' + model)['state'] == 'reprobe'
@@ -351,8 +371,7 @@ def test_probe_many_selection_errors():
 @pytest.mark.parametrize('routed', [True, False])
 @pytest.mark.parametrize('retry_age', [3600, 3601])
 def test_scheduled_agy_probe_clears_a_model_limit_within_an_hour(tmp_path, monkeypatch, scope, routed, retry_age):
-    """The hourly OK probe runs within the hour; its pass does not exercise real quota, so the
-    real 429 holds until its reset (ROUTE-HOST-DEAD-LEG-SKIP-BEFORE-SPAWN)."""
+    """Only the verified unscoped booking clears on the hourly probe pass."""
     from plangraph.planner import legs
     from plangraph.planner.routing import plan_spawn
     from plangraph.spawner import leg_probe
@@ -399,12 +418,58 @@ def test_scheduled_agy_probe_clears_a_model_limit_within_an_hour(tmp_path, monke
         return
     assert second['probes'][0]['ok']
     assert calls == [('agy', leg.model, leg_probe.REVIEW_PROMPT)]
-    assert store.leg_status(model, now=clock[0], **scope)['state'] == 'limited'
+    assert store.leg_status(model, now=clock[0], **scope)['state'] == ('limited' if scope else 'ok')
     assert store.leg_status(model, now=10_000 + 7200, **scope)['state'] == 'ok'
     plan = plan_spawn({'estimate_tokens': 1000, **scope}, role='review', writer_families=('gpt',),
                       legs=(leg,), leg_reader=store, now=clock[0], catalog_rows=())
     assert plan.agy_quota_states['agy:gemini-4-argon']['last_probe_at'] == clock[0]
     assert plan.candidates[0]['last_probe_at'] == clock[0]
+    if not scope:
+        assert leg.id in [candidate.id for candidate in plan.legs]
+
+
+@pytest.mark.parametrize('reply', ['OK', '429', 'concurrent'])
+def test_scheduled_agy_reprobe_claims_the_pool_and_preserves_new_limits(tmp_path, monkeypatch, reply):
+    """One scheduled call covers the shared pool, including across overlapping sweeps."""
+    from plangraph.planner import legs
+    from plangraph.spawner import leg_probe
+
+    both = tuple(leg for leg in legs.routed_review_legs() if leg.id in
+                 ('agy-gemini-4-argon-low', 'agy-gemini-4-hydrogen-high'))
+    assert len(both) == 2
+    monkeypatch.setattr(legs, 'routed_review_legs', lambda: both)
+    monkeypatch.setattr(leg_probe.shutil, 'which', lambda *a, **kw: '/bin/agy')
+    monkeypatch.setattr(leg_probe, '_check_manage_key', lambda runner: None)
+    monkeypatch.setattr(leg_probe.time, 'time', lambda: 10_000)
+    store = LegStateStore(tmp_path / 'legs.sqlite')
+    model = leg_probe.key(both[0])
+    store.record_provider_response(model, 429, 'quota', {'retry-after': '7200'}, 'fixture', now=6000)
+    calls = []
+
+    async def spawn(**kwargs):
+        calls.append(kwargs['model_or_combo'])
+        if len(calls) == 1:
+            overlap = await leg_probe.probe_many(runner, all_reviewers=True, timeout=5)
+            assert overlap['limited_legs'] == [leg.id for leg in both]
+        if reply == 'concurrent':
+            store.record_provider_response(model, 429, 'quota', {'retry-after': '10800'}, 'fixture')
+        if reply == '429':
+            return SimpleNamespace(job_id='j', status='failed', exit_code=7, stdout='',
+                                   stderr='AGY_ERROR RESOURCE_EXHAUSTED: quota resets in 3h')
+        return SimpleNamespace(job_id='j', status='completed', exit_code=0, stdout='OK')
+
+    async def cancel(job_id):
+        pass
+
+    runner = SimpleNamespace(leg_reader=store, spawn=spawn, cancel=cancel)
+    result = asyncio.run(leg_probe.probe_many(runner, all_reviewers=True, timeout=5))
+    assert result['ok']
+    assert calls == [both[0].model]
+    for leg in both:
+        status = store.leg_status(leg_probe.key(leg))
+        assert status['state'] == ('ok' if reply == 'OK' else 'limited')
+        if reply != 'OK':
+            assert status['evidence']['reset_at'] == 20_800
 
 
 @pytest.mark.parametrize('diagnostic', [
@@ -603,6 +668,8 @@ def test_review_probe_selects_routed_legs_and_excludes_failed_from_route(tmp_pat
                                                    'opencode-go-deepseek-v4-flash', 'agy-gemini-4-hydrogen-high']
 
     failing.clear()
+    retry_at = store.leg_status('agy/gemini-4-argon-low')['evidence']['reset_at']
+    monkeypatch.setattr(leg_probe.time, 'time', lambda: retry_at)
     recovered = asyncio.run(leg_probe.probe_many(runner, all_reviewers=True, timeout=5))
     assert recovered['ok'] is True
     assert store.leg_status('agy/gemini-4-argon-low')['state'] == 'ok'
@@ -802,3 +869,33 @@ def test_committed_codex_probe_books_usage_limit(tmp_path, monkeypatch):
     for model in quota_models(leg_state.leg_key(leg), leg.harness):
         assert store.leg_status(model, harness='codex')['state'] == 'limited', model
     assert _events(store, 'provider-probe') == []
+
+
+def test_successful_codex_probe_clears_current_unscoped_limit(tmp_path, monkeypatch):
+    """A real probe after an upgrade can clear a Codex window before its old reset."""
+    from plangraph.spawner import leg_probe
+    from plangraph.planner.legs import spawnable_legs
+
+    leg = next(leg for leg in spawnable_legs() if leg.id == 'cx-gpt-6.2-sol')
+    monkeypatch.setattr(leg_probe, 'resolve_harness_client', lambda _harness: ('/fixture/codex', None))
+    monkeypatch.setattr(leg_probe.time, 'time', lambda: 10_000)
+    store = LegStateStore(tmp_path / 'legs.sqlite')
+    model = leg_probe.key(leg)
+    for account in (None, 'fixture-account'):
+        store.record_provider_response(model, 429, 'quota', {'retry-after': '7200'}, 'fixture',
+                                       now=6000, account=account)
+    calls = []
+
+    async def spawn(**options):
+        calls.append(options['model_or_combo'])
+        return SimpleNamespace(job_id='j', status='completed', exit_code=0, stdout='OK')
+
+    async def cancel(_job_id):
+        pass
+
+    runner = SimpleNamespace(leg_reader=store, spawn=spawn, cancel=cancel)
+    result = asyncio.run(leg_probe.probe_many(runner, legs=[leg.id], timeout=45))
+    assert calls == [leg.model]
+    assert result['ok'] and not result['limited_legs']
+    assert store.leg_status(model)['state'] == 'ok'
+    assert store.leg_status(model, account='fixture-account')['state'] == 'limited'

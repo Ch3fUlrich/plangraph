@@ -71,16 +71,18 @@ def test_a_bad_need_is_refused():
 
 
 def test_fallback_legs_pass_the_same_filter(monkeypatch):
-    codex_down = lambda model, **_scope: {"state": "limited" if "cx-gpt" in model else "available", "evidence": None}  # noqa: E731
+    def codex_down(model, **_scope):
+        limited = "cx-gpt" in model or model == "gemini-4-hydrogen-high"
+        return {"state": "limited" if limited else "available", "evidence": None}
     run = lambda card: plan_spawn(dict(CARD, **card), role="implement", leg_reader=codex_down, now=NOW,
                                   catalog_rows=())
     vision = run({"needs": ["vision"]})
-    assert vision.first_leg.id == "claude-sonnet-5-5-high"       # a vision card: the Claude fallback passes
+    assert vision.first_leg.id == "agy-claude-sonnet-5-5-high"
     monkeypatch.setattr(legs_module, "VISION_FAMILIES", frozenset({"gpt"}))   # a text-only fallback family
     text_only = run({"needs": ["vision"]})
     assert skips(text_only)["claude-sonnet-5-5-high"] == "needs_vision"
     assert "claude-sonnet-5-5-high" not in [leg.id for leg in text_only.legs]
-    assert run({}).first_leg.id == "claude-sonnet-5-5-high"       # no need: the same leg is fine
+    assert run({}).first_leg.id == "agy-claude-sonnet-5-5-high"
 
 
 # --- effort channel ---------------------------------------------------------------------------

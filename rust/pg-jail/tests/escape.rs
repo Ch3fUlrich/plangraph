@@ -1,3 +1,5 @@
+#![cfg(target_os = "linux")]
+
 use std::ffi::OsStr;
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -115,6 +117,7 @@ test "$value" = 67108864 || {
                 "--user",
                 "--scope",
                 "--quiet",
+                "--collect",
                 "-p",
                 "MemoryMax=64M",
                 "-p",

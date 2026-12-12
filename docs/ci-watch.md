@@ -16,10 +16,10 @@ open PR head plus one for main and does not grow with run history.
 
 `--dry-run` prints proposed actions without writing state, rerunning jobs or
 calling keeper. `--keeper` creates priority 10 lanes for main failures under
-`plangraph:PH-ORCH-SETUP` using the keeper CLI's `PG_URL` and `PG_TOKEN_FILE`.
+`plangraph:MAIN-CI-HEALTH` using the keeper CLI's `PG_URL` and `PG_TOKEN_FILE`.
 The CLI loads `~/.config/plangraph/plangraph.env` (or `PLANGRAPH_ENV_FILE`);
 process environment overrides file values. The token must be allowed to create
-lanes in plangraph and attach them to the active PH-ORCH-SETUP parent. A missing
+lanes in plangraph and attach them to the active MAIN-CI-HEALTH parent. A missing
 or terminal parent is reported; ci-watch never changes that parent. Keeper
 uses its project default review tier. Keeper outages leave tasks locally
 for the next invocation to retry; delivery errors never stop other local tasks.
@@ -32,12 +32,13 @@ Definitions have Why:/How: descriptions bounded to keeper's 200/2000-character
 title and description limits and credential guard. Keeper receives bounded,
 scrubbed copies; the full versions of test IDs and excerpts stay local.
 
-State is in `~/.local/state/plangraph/ci-watch/`: `tasks.jsonl` holds one record
-per repository/head/test, updated by later failures (each record keeps up to
-20 deduplicated `sightings` of matching failing runs, and a repeat failure on a
-new run logs `sighting: <key> run <id>` instead of repeating the task JSON); `reruns.json` records rerun
-reservations and newest completed selections (so an in-flight rerun cannot
-revive older completed failures); `recurrences.jsonl` records known flake sightings and keeper keys.
+State is in `~/.local/state/plangraph/ci-watch/`. The `tasks.jsonl` ledger holds one record
+per repository, tracked ref and failure signature. Named failures use the test ID.
+Job failures without a test ID use the job name. Later failures update the same record,
+which keeps up to 20 deduplicated `sightings`. A repeat failure on a new run logs
+`sighting: <key> run <id>`. The `reruns.json` ledger records rerun reservations and the
+newest completed selections so an in-flight rerun cannot revive older completed failures.
+The `recurrences.jsonl` ledger records known flake sightings and keeper keys.
 Concurrent writers are refused by a file lock (a busy lock is retried for up to 2 s first, so a fork that briefly holds the fd does not flake it). State replacement is atomic.
 An active keeper lane is reused on later runs. A regression after that lane
 closes gets a deterministic run-suffixed successor; `keeper_key` tracks that
@@ -58,6 +59,15 @@ recurrence records. Other failures on a mixed run get tasks immediately.
 Unparsed build/job failures get a `<job-failure>` task rather than disappearing.
 Nextest `TIMEOUT` lines keep both the binary and test names in the fix task.
 The excerpt preserves any stack output near the timeout.
+
+Full nextest jobs append a timing advisory to the job summary. A passing test
+appears when its recorded time exceeds 60% of the CI profile's
+`slow-timeout.period × terminate-after`. A missing JUnit file or a profile with
+test-specific limits produces an availability message. A successful run's
+same-attempt advisory also reaches the local overseer findings inbox, with the
+run, attempt and test identities. The advisory carries no gate requirement.
+Pytest's duration artifact sums setup, call and teardown. Those totals cannot
+identify a phase approaching its individual timeout.
 Job logs are streamed with a 1 MiB read cap (plus one sentinel byte); excerpts
 contain at most 40 lines. Provider tokens, JWTs, private key blocks, secret
 assignments, bearer tokens,
@@ -95,6 +105,7 @@ Rust CLI, and keeper credentials must be available to the user service.
 ## Main-freeze handler and batch failures
 
 `plangraph ci-watch --keeper --main-freeze` (the supplied `pg-ci-watch` service runs exactly this; without `--keeper` fix tasks stay local and are not defined or cancelled in the keeper) acts on the runs `plangraph main-state` names as blocking (docs/ci-parallel.md).
+When main reads green, it closes outstanding main fixes from both the scan and main-freeze.
 The recovery table, one action per ref at a time, with a budget persisted per run in `main-freeze.json`:
 
 | Blocking run | Action |
@@ -119,3 +130,12 @@ until `plangraph ci-watch --ack=<id>`, and escalated to plan-order after 15 minu
 The handler tracks the full runs of main's current tip by run id, whatever ref they ran on and whether or not the train
 pull request is still open. It creates the fix task of rule 3.46 when main reads red and cancels it in the keeper when main
 reads green again (a failed cancel stays open and is retried on the next pass).
+
+Main failures attach their fix lanes to the `MAIN-CI-HEALTH` Keeper goal. CI-watch
+creates the goal on the first main failure. When main turns green, it records
+D-7203 with the cancellation so Keeper can repair the open goal dependency.
+
+For an existing open fix lane still attached to an orchestration phase, use one
+Keeper operation batch to attach it to `MAIN-CI-HEALTH` and remove the phase
+dependency. Record the migration decision for the affected lanes. Read back each
+lane and its two parent edges before applying the batch.

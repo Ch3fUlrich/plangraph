@@ -14,6 +14,10 @@ use std::{
 };
 
 #[cfg(target_os = "linux")]
+#[path = "pg_disk_hygiene/transient_units.rs"]
+mod transient_units;
+
+#[cfg(target_os = "linux")]
 fn execute(
     args: &[String],
     state: &Path,
@@ -133,7 +137,12 @@ fn execute_with(
             report.keep_boundary(root, "root_unavailable");
         }
     }
-    Guards::load(&pins, state)?;
+    Guards::load_reporting(&pins, state, |run, reason| {
+        report
+            .summary
+            .skipped
+            .push(format!("{}: {reason}", run.to_string_lossy()));
+    })?;
     let fast_checks =
         pg_worker_core::worktree::fast_check_state_dir(&repo).map_err(io::Error::other)?;
     roots.extend(
@@ -177,9 +186,15 @@ fn execute_with(
     };
     // Report incomplete process evidence once per run.
     let reader_fault = std::cell::RefCell::new(None);
+    let unreadable_own_processes = std::cell::Cell::new(0);
     let inventory = |end| {
         inventory(end)
             .inspect(|rows| {
+                unreadable_own_processes.set(
+                    unreadable_own_processes
+                        .get()
+                        .max(rows.unreadable_own_processes),
+                );
                 if let Some(fault) = &rows.degraded {
                     reader_fault
                         .borrow_mut()
@@ -268,6 +283,7 @@ fn execute_with(
         budget,
         &checks,
         &final_protection,
+        Some(state),
     );
     let usable = std::cell::Cell::new(usable);
     report
@@ -287,7 +303,7 @@ fn execute_with(
             if at_floor || device.end_free_bytes.is_none() || (budget.clock)() >= end {
                 continue;
             }
-            let maintenance = disk_hygiene::sweep_checked(
+            let maintenance = disk_hygiene::sweep_checked_in(
                 &repo,
                 root,
                 &Guards::default(),
@@ -295,6 +311,7 @@ fn execute_with(
                 u64::MAX,
                 thresholds,
                 apply,
+                Some(state),
                 |tree| {
                     let item = Candidate::new(tree.to_path_buf(), root.clone(), SystemTime::now())?;
                     if !usable.get() || (budget.clock)() >= end {
@@ -314,7 +331,35 @@ fn execute_with(
             }
         }
     }
+    if usable.get() && (budget.clock)() < end {
+        let maintenance = disk_hygiene::sweep_finished_runs(
+            state,
+            &pins,
+            SystemTime::now(),
+            end,
+            apply,
+            inventory,
+        )?;
+        if maintenance.freed_bytes != 0 {
+            use std::os::unix::fs::MetadataExt;
+            if let Some(device) = report
+                .devices
+                .get_mut(&state.join("runs").metadata()?.dev())
+            {
+                device.freed_bytes = device.freed_bytes.saturating_add(maintenance.freed_bytes);
+            }
+            report.sample_devices(free);
+        }
+        report.summary.actions.extend(maintenance.actions);
+        report.summary.skipped.extend(maintenance.skipped);
+    }
     report.sync_timing(budget);
+    let unreadable_own_processes = unreadable_own_processes.get();
+    if unreadable_own_processes != 0 {
+        report.summary.skipped.push(format!(
+            "{unreadable_own_processes} unreadable processes owned by the hygiene user"
+        ));
+    }
     if let Some(fault) = reader_fault.take() {
         report.summary.alarm = true;
         if apply {
@@ -366,6 +411,7 @@ fn run() -> io::Result<()> {
         report.summary.error = Some(error.to_string());
         report
     });
+    transient_units::cleanup(&mut report.summary, budget.start + budget.pass_for);
     let (bytes, queued) =
         report.persist(&state, pg_worker_core::host_link::disk_hygiene_alert_host);
     if let Err(error) = &queued {

@@ -1,0 +1,1 @@
+- **README 15-minute clean-machine path**: declared runtime dependencies in `pyproject.toml`, skipped optional `pg-spawnd` fleet projection warnings on standalone keepers without configured hosts, added the `local` evidence verifier (`commit`, `command`, `exit_code`), updated README counts to match `examples/snapshot.json`, and added the `readme-clean` CI job.

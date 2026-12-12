@@ -107,6 +107,24 @@ impl World {
         host.claude_bin = Some(root.join("claude-stub"));
         host
     }
+
+    /// Build a task window from the fixture process's observed start time.
+    pub(super) fn task_for(&self, name: &str, child: &FixtureChild) -> super::round_wait::TaskRef {
+        let root = self._dir.path();
+        let start = super::round_host::started_ms(&root.join("proc"), child.id())
+            .expect("fixture process start time");
+        super::round_wait::TaskRef {
+            id: name.into(),
+            output_path: Some(
+                root.join(format!("tasks/{name}.output"))
+                    .display()
+                    .to_string(),
+            ),
+            launched_from_ms: start,
+            launched_to_ms: start,
+        }
+    }
+
     pub(super) fn rows(&self) -> Vec<Value> {
         round_store::read(&self.state.join("round-telemetry/rows.jsonl"))
     }
@@ -253,9 +271,18 @@ pub(super) fn fixture_shell(
     let child = FixtureChild(shell.spawn().unwrap());
     let process = std::path::PathBuf::from(format!("/proc/{}", child.id()));
     if exec_sleep {
-        wait_for("fixture did not exec sleep", || {
-            fs::read_link(process.join("exe")).is_ok_and(|path| path.ends_with("sleep"))
-        });
+        let expected = format!("CLAUDE_CODE_SESSION_ID={session_id}");
+        wait_for(
+            "fixture sleep and its session environment were not ready",
+            || {
+                fs::read_link(process.join("exe")).is_ok_and(|path| path.ends_with("sleep"))
+                    && fs::read(process.join("environ")).is_ok_and(|bytes| {
+                        bytes
+                            .split(|byte| *byte == 0)
+                            .any(|entry| entry == expected.as_bytes())
+                    })
+            },
+        );
     } else {
         let ready = root.join("trap-ready");
         wait_for("fixture trap was not installed", || ready.is_file());
@@ -315,13 +342,14 @@ fn stub_claude(root: &Path) -> std::path::PathBuf {
 
 #[test]
 fn the_scheduled_pass_ends_one_task_blocks_the_second_wait_and_ends_the_session_after_delivery() {
-    let world = World::live();
+    let mut world = World::new();
     let id = "sess-e2e-0001";
     let root = world.state.parent().unwrap().to_path_buf();
     let stop_log = root.join("stop.log");
 
     let secret_command = "sleep 301 # DEPLOY_TOKEN=hunter2hunter2hunter2";
     let mut first = command_shell(&root, id, "bgA", secret_command);
+    world.origin = world.task_for("bgA", &first).launched_from_ms;
     // A second shell of the same session runs the very same command text for another task.
     let mut twin = command_shell(&root, id, "bgZ", "sleep 301");
     let mut t = Transcript::at(world.origin);

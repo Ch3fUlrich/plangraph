@@ -439,7 +439,10 @@ pub(super) fn age_tree(path: &Path, at: SystemTime) {
 
 #[test]
 fn idle_sweep_removes_idle_targets_and_dead_shm_runs_keeping_busy_ones_and_caps_the_rest() {
-    use pg_worker_core::{disk_hygiene::Layout, disk_runtime::DiskSpace};
+    use pg_worker_core::{
+        disk_hygiene::{reclaim_with_final_protection, Layout},
+        disk_runtime::DiskSpace,
+    };
     let (tmp, repo, trees) = support::fixture();
     let home = tmp.path();
     let primary = home.join("cache/cargo-target");
@@ -485,6 +488,32 @@ fn idle_sweep_removes_idle_targets_and_dead_shm_runs_keeping_busy_ones_and_caps_
     let read_only = fs::Permissions::from_mode(0o555);
     fs::set_permissions(dead.join("fixture/.git"), read_only).unwrap();
     let shared = [primary.clone()];
+    let pool = primary.with_file_name("cargo-target-pool");
+    for name in [
+        "run-dead",
+        "run-absent",
+        "run-12345678",
+        "run-leased",
+        "slot-1",
+    ] {
+        super::tests::slot(&pool.join(name));
+        age_tree(&pool.join(name), hours(7));
+    }
+    let runs = home.join("runs");
+    for (id, status) in [
+        ("run-dead", "completed"),
+        ("run-12345678abcdef01abcdef01abcdef01", "running"),
+    ] {
+        fs::create_dir_all(runs.join(id)).unwrap();
+        fs::write(
+            runs.join(id).join("record.json"),
+            serde_json::json!({"status": status}).to_string(),
+        )
+        .unwrap();
+    }
+    let _run_lease = try_exclusive_lease(&pool.join("run-leased"))
+        .unwrap()
+        .unwrap();
     let layout = Layout {
         repo: &repo,
         roots: &[trees],
@@ -515,19 +544,46 @@ fn idle_sweep_removes_idle_targets_and_dead_shm_runs_keeping_busy_ones_and_caps_
     // A live Cargo build names the busy target in its environment.
     let held = nested("busy").into_os_string().into_encoded_bytes();
     let rows = serde_json::json!({"version":1,"cwds":[],"open_paths":[],"cargo_targets":[held]});
-    let inventory = |_| serde_json::from_value(rows.clone()).map_err(io::Error::other);
+    let inventory = |_| {
+        let mut inventory: HygieneInventory =
+            serde_json::from_value(rows.clone()).map_err(io::Error::other)?;
+        inventory.unreadable_own_processes = 1;
+        Ok(inventory)
+    };
     let protection = |item: &Candidate, end| layout.protection(item, home, end);
     let checks = ReclaimChecks {
         inventory: &inventory,
         protection: &protection,
         space: &|_| Ok(100),
     };
-    assert!(reclaim(&mut report, found, &budget, &checks));
+    assert!(reclaim_with_final_protection(
+        &mut report,
+        found,
+        &budget,
+        &checks,
+        &protection,
+        Some(home),
+    ));
     let reason = |path: &Path| {
         let row = report.kept.iter().find(|row| row.path == path);
         row.map(|row| row.reason)
     };
     assert!(!nested("idle").exists(), "{report:?}");
+    assert!(!pool.join("run-dead").exists(), "{report:?}");
+    assert!(!pool.join("run-absent").exists(), "{report:?}");
+    let journal = fs::read_to_string(home.join("cleanup.ndjson")).unwrap();
+    for target in ["run-dead", "run-absent"] {
+        assert!(journal.lines().any(|line| {
+            let row: Value = serde_json::from_str(line).unwrap();
+            row["event"] == "removed"
+                && row["path"]
+                    .as_str()
+                    .is_some_and(|p| Path::new(p) == pool.join(target))
+        }));
+    }
+    assert!(pool.join("run-12345678").exists());
+    assert!(pool.join("run-leased").exists());
+    assert!(pool.join("slot-1").exists());
     assert!(!dead.exists(), "{report:?}");
     assert_eq!(reason(&nested("busy")), Some("busy"));
     assert_eq!(reason(&nested("young")), Some("young"));

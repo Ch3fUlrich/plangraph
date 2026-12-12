@@ -33,3 +33,19 @@ a timeout or other exit reports `host query failed`. If the Rust binary is
 missing, Python adds `ps_hosts: fail` with `unavailable`; a nonzero subcommand
 exit, invalid JSON/non-list response, timeout or other invocation error instead
 reports `host query failed`. Any failed check makes doctor exit 1.
+
+On Linux, doctor and the MCP servers exclude directories under drvfs and 9p
+mount points from PATH lookup. Mount points come from a single read of
+`/proc/mounts` per process. Missing-tool diagnostics name the exclusion when
+it shortened the search. The spawner stdio server stops on EOF or when Linux
+reparents it after its client exits.
+
+## Linux tool search
+
+On Linux, doctor and MCP skip Windows-mounted PATH entries. The spawner MCP
+server stops on EOF or Linux reparenting. Readiness allows one transient
+doctor timeout after a clean sample. From an orchestration-only host, native
+Codex placement prefers an eligible worker. The host can take writers as a
+fallback when its profile declares writer places.
+See [doctor checks](operations/spawner-doctor.md) and
+[admission timing](operations/spawner-admission-queue.md).

@@ -193,11 +193,16 @@ class WorkerGuardsMixin:
 
     def _check_train_dependencies(self, repo, train, included=None):
         """Verify keeper edges before the lander calls the host merge operation."""
+        if problems := self._train_dependency_problems(repo, train, included):
+            raise Refused("conflict", "; ".join(message for message, _ in problems))
+
+    def _train_dependency_problems(self, repo, train, included=None):
+        """Return every unmet dependency and its key for the candidate parts."""
         parts = train["parts"]
         members = {key for part in parts if included is None or part["pr"] in included
                    for key in part["items"]}
         if not members:
-            return
+            return []
         landed = set()
         for row in self.conn.execute(
                 "SELECT * FROM landing_trains WHERE repo=? AND merged IS NOT NULL AND pr<>?",
@@ -207,12 +212,14 @@ class WorkerGuardsMixin:
                           for key in part["items"])
         states = {row["key"]: row["state"] for row in self.conn.execute("SELECT key,state FROM items")}
         dependencies = self._dep_map()
+        problems = []
         for key in sorted(members):
             if key not in states:
                 continue
             for dep in dependencies.get(key, ()):
                 if states.get(dep) != "done" and dep not in members and dep not in landed:
-                    raise Refused("conflict", f"{key} cannot land before {dep}")
+                    problems.append((f"{key} cannot land before {dep}", dep))
+        return problems
 
     def _system_phase_holder(self, principal, item):
         """Recognize only the system phase-worker claim door, not plain claims."""

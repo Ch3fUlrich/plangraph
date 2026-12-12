@@ -1,6 +1,6 @@
 //! First-parent train validation shared by the push gate and replay.
 use super::git;
-use std::path::Path;
+use std::{collections::BTreeSet, path::Path};
 
 pub(super) enum Step {
     Merge {
@@ -13,9 +13,20 @@ pub(super) enum Step {
         writer: String,
         harness: String,
     },
+    /// The new `origin/main` merged into an open train (rule 3.63 (3)): a two-parent commit whose second
+    /// parent is a first-parent commit of main. Replay recomputes it and records it for the remerge-diff review.
+    Remerge {
+        commit: String,
+        parent: String,
+        main: String,
+    },
 }
 
-fn full_sha(sha: &str) -> bool {
+/// The ref the push gate and replay read as main.
+pub(super) const MAIN_REF: &str = "refs/remotes/origin/main";
+
+/// The object ID format required by the train chain and combination checks.
+pub(super) fn full_sha(sha: &str) -> bool {
     sha.len() == 40
         && sha
             .bytes()
@@ -98,6 +109,7 @@ pub(super) fn validate(
     base: &str,
     tip: &str,
     heads: &[&str],
+    main: Option<&str>,
 ) -> Result<Vec<Step>, String> {
     if heads.is_empty()
         || ![base, tip]
@@ -120,9 +132,39 @@ pub(super) fn validate(
     let mut previous = base;
     let mut index = 0;
     let mut steps = Vec::new();
+    let mut main_line: Option<BTreeSet<String>> = None;
     for line in history.lines() {
         let row: Vec<&str> = line.split_whitespace().collect();
         let step = match row.as_slice() {
+            [commit, parent, landed]
+                if *parent == previous && index == heads.len() && !heads.contains(landed) =>
+            {
+                // Only the remerge of main's own history is allowed; any other second parent could
+                // bring in a commit that is neither a part nor landed.
+                let Some(main) = main else {
+                    return Err(format!(
+                        "chain: train parent {} is outside its manifest",
+                        &landed[..12]
+                    ));
+                };
+                if main_line.is_none() {
+                    let line = git::out(repo, &["rev-list", "--first-parent", main])?;
+                    main_line = Some(line.lines().map(str::to_owned).collect());
+                }
+                if !main_line.as_ref().is_some_and(|l| l.contains(*landed))
+                    || git::is_ancestor(repo, landed, previous)?
+                {
+                    return Err(format!(
+                        "chain: train parent {} is outside its manifest and is not new first-parent history of main",
+                        &landed[..12]
+                    ));
+                }
+                Step::Remerge {
+                    commit: (*commit).into(),
+                    parent: (*parent).into(),
+                    main: (*landed).into(),
+                }
+            }
             [commit, parent, part] if *parent == previous => {
                 if !heads.contains(part) {
                     return Err(format!(
@@ -169,6 +211,21 @@ pub(super) fn validate(
     Ok(steps)
 }
 
+/// The commit the train's first-parent chain leaves main at. The merge-base cannot serve: after a remerge
+/// of the new main the train contains main, so its merge-base with main is main itself.
+fn train_base(repo: &Path, tip: &str) -> Result<String, String> {
+    let unavailable = |_| "train base unavailable (no origin/main first-parent base)".to_owned();
+    let own = git::out(
+        repo,
+        &["rev-list", "--first-parent", tip, "--not", MAIN_REF],
+    )
+    .map_err(unavailable)?;
+    let Some(last) = own.lines().last() else {
+        return Ok(tip.to_owned());
+    };
+    git::out(repo, &["rev-parse", &format!("{last}^")]).map_err(unavailable)
+}
+
 pub(super) fn check_push(repo: &Path, tip: &str, manifest: &Path) -> Result<(), String> {
     let manifest = std::fs::read_to_string(manifest)
         .map_err(|err| format!("train manifest unavailable: {err}"))?;
@@ -180,7 +237,54 @@ pub(super) fn check_push(repo: &Path, tip: &str, manifest: &Path) -> Result<(), 
     if !full_sha(tip) {
         return Err("train head must be a full lowercase SHA".into());
     }
-    let base = git::out(repo, &["merge-base", "refs/remotes/origin/main", tip])
-        .map_err(|_| "train base unavailable (no origin/main merge-base)".to_owned())?;
-    validate(repo, &base, tip, &heads).map(|_| ())
+    let base = train_base(repo, tip)?;
+    validate(repo, &base, tip, &heads, Some(MAIN_REF)).map(|_| ())
+}
+
+#[cfg(test)]
+#[test]
+fn train_push_accepts_a_clean_remerge_of_main_after_another_train_lands() {
+    use super::build_tests::{g, part, Fx};
+
+    let fixture = Fx::new();
+    let repo = fixture.path();
+    let base = fixture.base();
+    let head = fixture.commit(&base, "part.txt", "part");
+    let manifest = super::build::build(&fixture.input(vec![part(1, &head, None)], "", None))
+        .unwrap()
+        .manifest
+        .unwrap();
+    let main = fixture.commit(&base, "landed.txt", "landed");
+    g(repo, &["update-ref", "refs/remotes/origin/main", &main]);
+    g(repo, &["checkout", "--detach", &manifest.train_sha]);
+    g(
+        repo,
+        &["merge", "--no-ff", "-m", "Merge the new main", &main],
+    );
+    let tip = g(repo, &["rev-parse", "HEAD"]);
+    let order = repo.join(".git/test-train-order");
+    std::fs::write(&order, &head).unwrap();
+    check_push(repo, &tip, &order).unwrap();
+
+    let selection = [part(1, &head, None)];
+    let next = super::train::Manifest {
+        train_sha: tip.clone(),
+        ..manifest.clone()
+    };
+    let delta = super::build::verify_manifest_with(repo, &next, &selection, &[], &[]).unwrap();
+    assert_eq!(
+        serde_json::to_value(&delta).unwrap()["remerges"][0]["parents"][1],
+        main
+    );
+    std::fs::write(repo.join("extra.txt"), "unexpected").unwrap();
+    g(repo, &["add", "extra.txt"]);
+    g(repo, &["commit", "--amend", "--no-edit"]);
+    let dirty = super::train::Manifest {
+        train_sha: g(repo, &["rev-parse", "HEAD"]),
+        ..manifest
+    };
+    let error = super::build::verify_manifest_with(repo, &dirty, &selection, &[], &[]).unwrap_err();
+    assert!(error.contains("extra or missing edit"), "{error}");
+    g(repo, &["update-ref", "refs/remotes/origin/main", &base]);
+    assert!(check_push(repo, &tip, &order).is_err());
 }

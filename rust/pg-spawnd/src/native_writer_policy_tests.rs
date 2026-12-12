@@ -83,6 +83,9 @@ fn native_class_search_uses_the_pinned_range_under_the_policy_lease() {
     git(&["commit", "-qm", "base"]);
     let base = git(&["rev-parse", "HEAD"]);
     let host = Host {
+        cargo_slot: Default::default(),
+        fixture_build: Default::default(),
+        lab: Default::default(),
         repo: cwd.clone(),
         run_id: "run-policy-fixture".into(),
         cwd: cwd.clone(),
@@ -108,6 +111,12 @@ fn native_class_search_uses_the_pinned_range_under_the_policy_lease() {
         json!({"base_sha": base, "run_id": &host.run_id}).to_string(),
     )
     .unwrap();
+    let target = root.join("cargo-target");
+    fs::write(
+        &host.record_path,
+        json!({"cargo_build": Placement::legacy(target.clone())}).to_string(),
+    )
+    .unwrap();
 
     let log = host.checks().unwrap();
     assert!(
@@ -120,7 +129,6 @@ fn native_class_search_uses_the_pinned_range_under_the_policy_lease() {
         refusal.contains("malformed Class-Search from fixture"),
         "{refusal}"
     );
-    let target = root.join("cargo-target");
     assert!(pg_worker_core::cargo_cache::try_exclusive_lease(&target)
         .unwrap()
         .is_some());

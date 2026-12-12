@@ -1,0 +1,12 @@
+[Unit]
+Description=Publish the previous UTC week's plangraph metrics
+After=pg-throughput.service
+
+[Service]
+Type=oneshot
+EnvironmentFile=%h/.config/plangraph/plangraph.env
+EnvironmentFile=%h/.config/plangraph/throughput.env
+EnvironmentFile=%h/.config/plangraph/five-numbers.env
+ExecStart=%h/.local/bin/plangraph five-numbers ${PLANGRAPH_THROUGHPUT_REPO} ${PLANGRAPH_WEEKLY_EVIDENCE_DIR}
+TimeoutStartSec=30min
+UMask=0077

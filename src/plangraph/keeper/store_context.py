@@ -452,6 +452,16 @@ class ContextMixin:
             work["commits"] = [proof]
         return work
 
+    def _indexed_deliveries(self, items):
+        """Resolve default-branch delivery in one shared index read for a set of items."""
+        if not items:
+            return {}
+        with timing.outside_request_lock():
+            indexes = self._work_indexes({item["project"] for item in items})
+            book = src.decision_book(self._adapter("decisions"))
+        return {item["key"]: self._indexed_delivery(indexes, item["key"], item["project"], book)["commits"]
+                for item in items}
+
     def _add_decision_reconcile_rows(self, report):
         """Include decision-only merge candidates in the routing preview without applying a close."""
         warmed = self.__dict__.get("_warmed")
@@ -520,6 +530,7 @@ class ContextMixin:
                     "reason": "work index built "
                               f"{work_index['built_age_s']}s ago, refresh running"}
             ctx["work_exists"] = self._indexed_delivery(indexes, row["key"], row["project"], inputs["book"])
+            row["merged_on_default"] = bool(ctx["work_exists"]["commits"])
             prs = src.indexed_open_pulls(indexes, row["key"], row["project"])
             if prs:
                 ctx["work_exists"]["prs"] = prs
@@ -527,12 +538,12 @@ class ContextMixin:
             row["context"] = ctx
             facts = (["malformed_key"] if src._split(row["key"])[0] is None
                      else self._claim_staleness(ctx))
-            if prs:
+            if prs and not row["merged_on_default"]:
                 row["prs"] = prs
                 row["state"] = "in_review"
                 row["ready_status"] = "in_progress"
-            elif facts:
-                row["reason"] = " | ".join(facts)
+            elif facts or row["merged_on_default"]:
+                row["reason"] = " | ".join(facts) if facts else "already merged on the default branch"
                 row["ready_status"] = "needs_reconcile"
             elif row.get("work_index") or row["project"] in unknown_pr_sources:
                 if not row.get("work_index"):
@@ -550,8 +561,9 @@ class ContextMixin:
     def _ready_groups(self, project=None, n=10, owner=None, agent=False):
         rows = self._ready_items(project=project, n=None, owner=owner, agent=agent)
         groups = {"items": [], "needs_reconcile": [], "in_progress": [],
-                  "unknown": [], "warnings": []}
+                  "unknown": [], "warnings": [], "merged_count": 0}
         for row in rows:
+            groups["merged_count"] += int(row["merged_on_default"])
             warning = row.get("work_index") or row.get("work_index_note")
             if warning and not any(w["project"] == warning["project"]
                                    for w in groups["warnings"]):
@@ -568,7 +580,7 @@ class ContextMixin:
         return ready_text(groups["items"], unblocks=views.unblocks(self._all_items()),
                           server_items=True, needs_reconcile=groups["needs_reconcile"],
                           in_progress=groups["in_progress"], unknown=groups["unknown"],
-                          warnings=groups["warnings"])
+                          warnings=groups["warnings"], merged_count=groups["merged_count"])
 
     # -------------------------------------------------------------- claim
     def reconfirm(self, principal, key, decision):

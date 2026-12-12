@@ -14,11 +14,29 @@ from .env_redact import early_refusal, first_reason, harness_limit_line, unavail
 from .probe_cleanup import LocalLaunchFault
 
 REVIEW_CHECKOUT_DIRTY = 'review_checkout_dirty'
+CODEX_PREFLIGHT_REASONS = ('preflight_shell', 'preflight_head', 'preflight_version', 'preflight_approval')
+
+def review_auth_required(service, record, chosen, job):
+    """Book a failed seat's login diagnostic and surface the login step once."""
+    from plangraph.routing_errors import HARNESS_AUTH_REFUSAL, normalize_output
+    from .leg_probe import key
+    stderr = without_progress(job.stderr) if chosen.harness == 'opencode' else job.stderr
+    if (job.status != 'failed' or getattr(job, 'survivors', ())
+            or not any(HARNESS_AUTH_REFUSAL.match(line) for line in normalize_output(stderr).splitlines())):
+        return False
+    target = _limit_target(service)
+    if not hasattr(target, 'record_auth_required'):
+        from . import leg_state as target
+    if target.record_auth_required(key(chosen)):
+        host = record.get('host', 'the seat host')
+        notify_leg_refused(service, record, chosen, f'auth_required: log in to {chosen.harness} on {host}')
+    job._dead_leg = 'auth_required'
+    return True
 
 #: Verdicts a guard or a cancel owns.  No later fallthrough outcome may stomp
 #: them and terminal_reason never pops them (M9/M15, Q14).
 TERMINAL_REASONS = ('git_config_mutated', 'writer_no_changes', 'cancelled', 'reasoning_output_limit',
-                    'tool_loop', 'stuck', 'disk_run_stopped', REVIEW_CHECKOUT_DIRTY)
+                    'tool_loop', 'stuck', 'disk_run_stopped', REVIEW_CHECKOUT_DIRTY, *CODEX_PREFLIGHT_REASONS)
 LOCAL_FAULTS = ('cargo_lease_timeout', 'probe_pre_dispatch_timeout')
 
 
@@ -36,7 +54,10 @@ def is_opencode(job):
 
 
 def failure_reason(job, stop=None, *, harness=None):
+    """Report the leg's structured failure before falling back to its output."""
     for event in getattr(job, 'events', ()):
+        if event.get('event') == 'seat_env_failed':
+            return 'seat_env_failed'
         if event.get('event') == 'inline_review_no_verdict':
             return 'no_verdict: ' + event['reason']
     opencode = harness == 'opencode' or is_opencode(job)
@@ -318,6 +339,9 @@ def fallthrough_reason(service, chosen, job, record, *, card=None):
             e.get('event') in TERMINAL_REASONS
             for e in (*record.get('events', ()), *getattr(job, 'events', ()))):
         return None   # terminal verdicts must stop dispatch, not merely keep their name
+    if any(event.get('event') == 'seat_env_failed' for event in getattr(job, 'events', ())):
+        job._dead_leg = 'seat_env_failed'
+        return job._dead_leg
     streams = (job.stdout, job.stderr)
     if record.get('role') == 'review':
         # A diagnostic label alone is not quota evidence; validate its payload.
@@ -431,7 +455,10 @@ def terminal_reason(record, job=None):
             if record.get(field):
                 record[field] = without_progress(record[field])
     reason = record.get('reason')
-    if reason in TERMINAL_REASONS:
+    if reason in TERMINAL_REASONS or reason == 'auth_required':
+        return
+    if last_reason == 'auth_required' and record.get('status') == 'failed':
+        record['reason'] = last_reason
         return
     if record.get('status') in ('failed', 'refused'):
         diagnostic = '\n'.join(record.get(key) or '' for key in ('error', 'stderr', 'stderr_tail'))
@@ -603,12 +630,17 @@ _VERSION_TIMEOUT_S = 10
 @lru_cache(maxsize=None)
 def client_version(name: str) -> str:
     """First line of ``<name> --version`` or ``unknown``."""
-    path = shutil.which(name)
+    return probe_client_version(name)
+
+
+def probe_client_version(name, *, timeout=_VERSION_TIMEOUT_S, env=None):
+    """Read the selected client's version without caching transient probe failures."""
+    path = shutil.which(name) if env is None else shutil.which(name, path=env.get('PATH'))
     if not path:
         return UNKNOWN_HARNESS
     try:
         out = subprocess.run([path, "--version"], capture_output=True, text=True, encoding="utf-8", errors="replace",
-                             timeout=_VERSION_TIMEOUT_S, stdin=subprocess.DEVNULL)
+                             timeout=timeout, stdin=subprocess.DEVNULL, env=env)
     except (OSError, subprocess.SubprocessError):
         return UNKNOWN_HARNESS
     lines = (out.stdout or out.stderr).strip().splitlines() if out.returncode == 0 else []

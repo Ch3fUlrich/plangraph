@@ -63,6 +63,8 @@ pub fn check(launcher: &Launcher) {
             .as_str()
             .is_some_and(|id| id.starts_with("run-")));
         expected["run_id"] = role["run_id"].clone();
+        expected["permission_mode"] = json!("bypassPermissions");
+        expected["settings_path"] = json!(s.path("state/launch-settings/caps-110000-170000.json"));
     }
     assert_eq!(without_timestamp(role.clone()), expected);
     let expected_ledger: Value =
@@ -297,6 +299,18 @@ pub fn check_id_resolution(launcher: &Launcher) {
         .args(["--oom-protect", "--ctx-guard", "1,2"])
         .output()
         .unwrap();
+    if matches!(launcher, Launcher::Rust(_)) {
+        s.expect(
+            &out,
+            2,
+            "backgrounded no-id\n",
+            "fleet-launch: FAILED no session for review-0001: backgrounded no-id\n",
+        );
+        assert!(!s.path("state/launch/review.json").exists());
+        assert!(!s.path("state/launch/sessions/review-0001.json").exists());
+        assert!(!s.path("oom").exists() && !s.path("guard").exists());
+        return;
+    }
     s.expect(&out, 0, "backgrounded no-id\nfleet-launch: session review-0001\nfleet-launch: started-unknown review-0001\n",
         concat!("fleet-launch: warning: no session id for review-0001; fleet hooks will not find this session\n",
             "fleet-launch: warning: no session id for review-0001; oom_protect/ctx_guard not applied\n"));
@@ -330,9 +344,21 @@ pub fn check_router_prompt(launcher: &Launcher) {
 
 pub fn check_batch_prompt(launcher: &Launcher) {
     let s = Sandbox::new(launcher);
+    let git = |args: &[&str]| {
+        let out = pg_worker_core::git_test_support::command(&s.path("work"))
+            .args(args)
+            .output()
+            .unwrap();
+        assert!(out.status.success(), "{out:?}");
+        String::from_utf8(out.stdout).unwrap().trim().to_owned()
+    };
+    git(&["init", "-q"]);
+    git(&["commit", "--allow-empty", "-qm", "fixture"]);
+    let base = git(&["rev-parse", "HEAD"]);
+    let fixture_base = "1111111111111111111111111111111111111111";
     fs::write(
         s.path("prompt"),
-        include_str!("../fixtures/batch-writer-input.txt"),
+        include_str!("../fixtures/batch-writer-input.txt").replace(fixture_base, &base),
     )
     .unwrap();
     let out = s.launch("writer").output().unwrap();
@@ -358,6 +384,13 @@ pub fn check_batch_prompt(launcher: &Launcher) {
     assert!(prompt.contains("\n# Items\n"), "{prompt}");
     assert_eq!(
         prompt.split_once("# Run values").map(|(_, run)| run),
-        include_str!("../fixtures/batch-writer-run-values.txt").strip_prefix("# Run values"),
+        include_str!("../fixtures/batch-writer-run-values.txt")
+            .replace(fixture_base, &base)
+            .strip_prefix("# Run values"),
     );
+    let spec = s.json("state/launch/sessions/writer-0001.json");
+    let id = spec["run_id"].as_str().unwrap();
+    let record = s.json(&format!("xdg/plangraph/runs/{id}/record.json"));
+    assert_eq!(record["admitted_base"], base);
+    assert_eq!(record["item_keys"], json!(["demo:FIXTURE"]));
 }

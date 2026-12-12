@@ -16,7 +16,7 @@ import dataclasses
 import json
 import math
 import os
-import shutil
+import re
 import time
 from collections.abc import Callable, Iterable, Mapping
 from dataclasses import dataclass
@@ -112,6 +112,7 @@ class Leg:
     web_access: bool = False
     #: Reads images; None takes the family default (:data:`VISION_FAMILIES`).
     vision: bool | None = None
+    minimum_client_version: str | None = None
 
     @property
     def has_web_tools(self) -> bool:
@@ -252,7 +253,9 @@ REVIEW_ARGON_LOW, REVIEW_ARGON = "agy-gemini-4-argon-low", "agy-gemini-4-argon-m
 REVIEW_DEEPSEEK, REVIEW_BEAM = "opencode-deepseek-v4.1-flash-free", "opencode-go-beam-free"
 REVIEW_MUSE, REVIEW_MUSE_META = "opencode-go-muse-ember", "opencode-meta-muse-ember"
 REVIEW_AGY_SONNET = "agy-claude-sonnet-5-5-high"
+REVIEW_AGY_OPUS = "agy-claude-opus-5-5-high"
 REVIEW_SONNET = "claude-sonnet-5-5-high"
+CLAUDE_FALLBACKS = (REVIEW_AGY_SONNET, REVIEW_AGY_OPUS, REVIEW_SONNET)
 REVIEW_GPT = "gpt-6.2-sol-medium"
 # D-6652 / D-7190 (rule 3.66 (f)): every head needs these two OpenCode seats with file access, each
 # outside every writer family of the diff; both must ACCEPT with FILES READ.  They lead the route.
@@ -264,7 +267,7 @@ REVIEW_SEAT_SUBSTITUTES = {REVIEW_MUSE: (REVIEW_MUSE_META,), REVIEW_SUBQ: (REVIE
 REVIEW_SEAT_LEGS = tuple(dict.fromkeys(
     leg for slot in REVIEW_REQUIRED for leg in (slot, *REVIEW_SEAT_SUBSTITUTES[slot])))
 REVIEW_ORDER = (REVIEW_MUSE, REVIEW_MUSE_META, REVIEW_SUBQ, REVIEW_DEEPSEEK_GO, REVIEW_HYDROGEN, REVIEW_GPT, REVIEW_MIMO_PRO,
-                REVIEW_DEEPSEEK, REVIEW_NEON, REVIEW_AGY_SONNET, REVIEW_SONNET, REVIEW_MIMO_FLASH,
+                REVIEW_DEEPSEEK, REVIEW_NEON, *CLAUDE_FALLBACKS, REVIEW_MIMO_FLASH,
                 REVIEW_ARGON_LOW, REVIEW_ARGON)
 LOW_RISK_ONLY_LEGS = frozenset({"opencode-flint-40b-free", "opencode-big-pickle", "opencode-go-beam-free"})
 REVIEW_FALLBACK_LEGS = (
@@ -281,11 +284,10 @@ REVIEW_FALLBACK_LEGS = (
         ("128k",), 100000, False, roles=("review",)),
     Leg(REVIEW_SONNET, "subscription", "claude", "claude-sonnet-5-5-high", "claude",
         ("128k", "256k", "1m"), 900000, False, claude_family=True,
-        roles=("review", "implement", "research"), effort="high",
-        note="D-6652: implement only while the Codex lead is limited; D-6952: review fallback while Antigravity Sonnet is limited or its client is missing"),
+        roles=LEG_ROLES, effort="high",
+        note="D-7209: direct subscription after Antigravity Claude fallbacks"),
 )
-#: D-6652 (operator correction 2026-11-23): the Sonnet writer legs, eligible only while the Codex lead is
-#: limited. ``claude-sonnet-5-5-xhigh`` serves cards marked ``hard``.
+#: Direct subscription writer fallbacks. The xhigh effort serves cards marked hard.
 SONNET_WRITER, SONNET_WRITER_HARD = REVIEW_SONNET, "claude-sonnet-5-5-xhigh"
 SONNET_WRITERS: tuple[str, ...] = (SONNET_WRITER, SONNET_WRITER_HARD)
 CLAUDE_WRITER_LEGS = (
@@ -301,10 +303,13 @@ READINESS_LEGS = tuple(_replace(leg, roles=tuple(r for r in leg.roles if r not i
                                    if leg.roles == ('implement',) else None))
                        if leg.id != 'cx-gpt-6.2-sol' else leg for leg in DEFAULT_LEGS)
 
-# Rule 3.53 (OPERATOR D-6310): implement legs priority and opencode implementation fallback.
-# The Sonnet writers (SONNET_WRITERS) sit outside this order: they serve only while the Codex lead is limited.
+# Rule 3.53: implementation order. D-7209 gates the Claude fallbacks on Sol and Hydrogen.
 WRITER_ORDER: tuple[str, ...] = (
     "cx-gpt-6.2-sol-medium",
+    REVIEW_AGY_SONNET,
+    REVIEW_AGY_OPUS,
+    SONNET_WRITER_HARD,
+    SONNET_WRITER,
     "cx-gpt-6.2-astra",
     "agy-gemini-4-hydrogen-high",
     "opencode-deepseek-v4.1-flash-free",
@@ -321,7 +326,8 @@ EXPLICIT_LEGS: tuple[Leg, ...] = (
         note="Explicit native Codex review pin with repository tools"),
     *(Leg(f"agy-claude-{m}-5-5-{e}", "subscription", "agy", f"claude-{m}-5-5-{e}",
           "claude", ("128k", "256k", "1m"), 900000, False, claude_family=True,
-          roles=("review", "implement"), effort=e, note="operator 2026-11-09: Antigravity quota")
+          roles=LEG_ROLES if e == "high" else ("review", "implement"),
+          effort=e, note="Antigravity Claude subscription quota")
       for m in ("sonnet", "opus") for e in ("low", "medium", "high")),
     *(Leg(f"cx-gpt-6.2-sol-{e}", "subscription", "codex", f"omniroute/cx-gpt-6.2-sol-{e}",
           "gpt", WINDOW_CLASSES, _SOL_CONTEXT, False, roles=("implement",), effort=e)
@@ -342,8 +348,8 @@ EXPLICIT_LEGS = (_plain_sol, *(leg for leg in EXPLICIT_LEGS if leg.id != LEAD_WR
 # Keeper readiness keeps its existing admission, but uses the current routed id.
 READINESS_LEGS = tuple(_replace(_sol_default, roles=_plain_sol.roles)
                        if leg.id == _plain_sol.id else leg for leg in READINESS_LEGS)
-#: D-6550 permits these Claude writers when GPT Sol and Hydrogen are rate-limited.
-CODEX_FALLBACK_WRITERS: tuple[str, ...] = (REVIEW_AGY_SONNET,)
+#: D-7209 permits these Claude writers when GPT Sol and Hydrogen cannot serve.
+CODEX_FALLBACK_WRITERS: tuple[str, ...] = CLAUDE_FALLBACKS[:-1]
 #: Explicit legs the spawn service admits for ``implement`` besides LEAD_WRITER.
 EXPLICIT_WRITERS: frozenset[str] = frozenset(
     leg.id for leg in EXPLICIT_LEGS if "implement" in leg.roles)
@@ -371,6 +377,7 @@ def explicit_only_skips(role: str) -> tuple[dict, ...]:
     return tuple({"leg": leg.id, "reason": "explicit_only", "evidence": {
         "kind": "explicit_only", "reason": "spawn with --leg " + leg.id}}
         for leg in EXPLICIT_LEGS if role in leg.roles
+        and leg.id not in CLAUDE_FALLBACKS
         and not (role == "review" and leg.id in REVIEW_ORDER)
         and not (role == "research" and leg in REVIEW_FALLBACK_LEGS)
         and not (role == "implement" and leg.id in (*CODEX_FALLBACK_WRITERS, *SONNET_WRITERS)))
@@ -387,10 +394,17 @@ def leg_active(leg: Leg, now=None) -> bool:
                                    (time.time() if now is None else now) >= leg.expires)
 
 
+def claude_fallback_legs() -> tuple[Leg, ...]:
+    """The default Claude fallbacks in provider preference order."""
+    by_id = {leg.id: leg for leg in EXPLICIT_LEGS}
+    return tuple(by_id[leg_id] for leg_id in CLAUDE_FALLBACKS)
+
+
 def review_route_pool(base=None) -> tuple[Leg, ...]:
-    """Candidate pool of the native review route: the routed legs plus the review fallbacks."""
-    agy_sonnet = (leg for leg in EXPLICIT_LEGS if leg.id == REVIEW_AGY_SONNET)
-    return (*(DEFAULT_LEGS if base is None else base), *REVIEW_FALLBACK_LEGS, *agy_sonnet)
+    """Candidate pool with one canonical leg for each automatic Claude fallback."""
+    base = DEFAULT_LEGS if base is None else base
+    return (*(leg for leg in base if not leg.claude_family),
+            *(leg for leg in REVIEW_FALLBACK_LEGS if not leg.claude_family), *claude_fallback_legs())
 
 
 def research_route_pool(legs) -> tuple[Leg, ...]:
@@ -481,6 +495,9 @@ def _build_leg(index: int, raw, problems: list[str]) -> Leg | None:
             problems.append(f"{where}.{key}: must be a bool")
     if raw.get("vision") is not None and not isinstance(raw["vision"], bool):
         problems.append(f"{where}.vision: must be a bool or null")
+    minimum = raw.get("minimum_client_version")
+    if minimum is not None and (not isinstance(minimum, str) or not re.fullmatch(r'\d+\.\d+\.\d+', minimum)):
+        problems.append(f"{where}.minimum_client_version: must be a major.minor.patch version or null")
     if len(problems) > start:
         return None
     data = dict(raw)
@@ -561,10 +578,9 @@ def own_harness_enabled() -> bool:
 
 
 def client_installed(name: str) -> bool:
-    if name == "codex":
-        from plangraph.routing_support.clients import resolve_codex_client
-        return resolve_codex_client()[0] is not None
-    return shutil.which(name) is not None
+    """Check the same host executable that dispatch will use."""
+    from plangraph.routing_support.clients import resolve_harness_client
+    return resolve_harness_client(name)[0] is not None
 
 
 def service_probe(service) -> Callable[[str], bool] | None:

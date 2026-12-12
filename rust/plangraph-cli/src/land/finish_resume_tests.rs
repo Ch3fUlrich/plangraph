@@ -56,9 +56,8 @@ fn a_rerun_after_a_red_data_pr_merges_that_pr_and_keeps_its_decision() {
     assert!(second.called(&["wait", "o/router-data", "894"]));
     let sha = format!("sha={pushed}");
     assert!(second.called(&["PUT", "repos/o/router-data/pulls/894/merge", &sha]));
-    for key in [KEY_A, KEY_B] {
-        assert!(second.called(&["close-merged", key, "D-7171"]), "{key}");
-    }
+    assert!(second.called(&["merge-close", "--project", "plangraph"]));
+    assert!(!second.called(&["close-merged"]));
     assert_eq!(
         sh_git(&fx.origin, &["rev-parse", BRANCH]),
         pushed,
@@ -70,10 +69,10 @@ fn a_rerun_after_a_red_data_pr_merges_that_pr_and_keeps_its_decision() {
 fn a_rerun_after_the_row_merged_closes_only_the_open_keys_without_a_second_row() {
     let fx = fixture();
     let mut first = Fake::new();
-    first.close_fails = Some(KEY_B);
+    first.close_fails = true;
     let error = finish(&args(&fx, true), &mut first).unwrap_err();
     assert!(
-        error.contains(&format!("FAIL {KEY_B}: close-merged: refused")),
+        error.contains("FAIL merge-close plangraph: keeper unavailable"),
         "{error}"
     );
     // The data PR merged: its row is on main now.
@@ -92,16 +91,15 @@ fn a_rerun_after_the_row_merged_closes_only_the_open_keys_without_a_second_row()
         "{text}"
     );
     assert!(text.contains(&format!("already done {KEY_A}")), "{text}");
-    assert!(
-        text.contains(&format!("closed {KEY_B}: closed: merged on main")),
-        "{text}"
-    );
+    assert!(text.contains("merged-not-done=0"), "{text}");
     assert!(
         second.called(&["go-row", "check", "--row"]),
         "the merged cell is checked again"
     );
-    assert!(!second.called(&["close-merged", KEY_A]));
-    assert!(second.called(&["close-merged", KEY_B, "D-7171", "--apply"]));
+    assert!(!second.called(&["close-merged"]));
+    assert!(second.called(&["merge-close", "--project", "plangraph"]));
+    assert!(!second.called(&["evidence", KEY_A]));
+    assert!(second.called(&["evidence", KEY_B]));
     for write in [&["worktree"][..], &["POST"], &["PUT"], &["push"]] {
         assert!(!second.called(write), "rerun made a {write:?} call");
     }
@@ -170,10 +168,8 @@ fn a_pushed_row_whose_decision_another_row_took_is_written_again_with_a_fresh_on
         text.contains("closed stale data PR #893 (land/d7171-go-1347)"),
         "{text}"
     );
-    for key in [KEY_A, KEY_B] {
-        assert!(second.called(&["close-merged", key, "D-7172"]), "{key}");
-        assert!(!second.called(&["close-merged", key, "D-7171"]), "{key}");
-    }
+    assert!(second.called(&["merge-close", "--project", "plangraph"]));
+    assert!(!second.called(&["close-merged"]));
 }
 
 #[test]
@@ -185,5 +181,86 @@ fn a_schema_raising_train_includes_migration_in_the_go_row() {
     assert!(
         text.contains("; MIGRATION 29; GO-KEYS "),
         "expected MIGRATION 29 in dry-run row: {text}"
+    );
+}
+use super::trailer_tests::test_python;
+
+/// Run the finish command's local evidence readers against a synthetic train.
+struct TrailerHost {
+    fake: Fake,
+    head: String,
+}
+
+impl Host for TrailerHost {
+    fn run(&mut self, command: Command) -> Result<String, String> {
+        let args: Vec<_> = command.get_args().collect();
+        if args.starts_with(&[std::ffi::OsStr::new("pr"), std::ffi::OsStr::new("view")]) {
+            return self
+                .fake
+                .run(command)
+                .map(|view| view.replace(HEAD, &self.head));
+        }
+        if args.first().is_some_and(|arg| *arg == "go-row") {
+            let mut python = test_python::command();
+            python.args(["-m", "plangraph.keeper.cli"]).args(args);
+            return RealHost.run(python);
+        }
+        if args.iter().any(|arg| *arg == "-c") {
+            let mut python = test_python::command();
+            python.args(args);
+            return RealHost.run(python);
+        }
+        self.fake.run(command)
+    }
+
+    fn tests_run(&mut self, _: &str, _: &str, head: &str) -> Result<Option<Run>, String> {
+        assert_eq!(head, self.head);
+        let mut run = self.fake.run.clone();
+        run.head_sha = self.head.clone();
+        Ok(Some(run))
+    }
+
+    fn wait_pr(&mut self, slug: &str, pr: u64, workflow: &str, deadline: Duration) -> Outcome {
+        self.fake.wait_pr(slug, pr, workflow, deadline)
+    }
+
+    fn time(&self) -> String {
+        self.fake.time()
+    }
+}
+
+#[test]
+fn finish_checks_legacy_trailer_twins_and_reports_the_commit_of_a_lone_bare_key() {
+    let fx = fixture();
+    let mut f = args(&fx, false);
+    let commit = |message| {
+        sh_git(
+            &fx.train,
+            &[
+                "-c",
+                "user.name=t",
+                "-c",
+                "user.email=t@example.test",
+                "commit",
+                "-q",
+                "--allow-empty",
+                "-m",
+                message,
+            ],
+        );
+        sh_git(&fx.train, &["rev-parse", "HEAD"])
+    };
+    f.previous_main = commit("base");
+    let mut host = TrailerHost {
+        fake: Fake::new(),
+        head: commit("legacy\n\nPlan-Item: LEGACY\nPlan-Item: plangraph:LEGACY"),
+    };
+    let text = finish(&f, &mut host).unwrap().join("\n");
+    assert!(text.contains("GO-KEYS [plangraph:LEGACY]"), "{text}");
+    host.head = commit("unpaired\n\nPlan-Item: UNPAIRED");
+    let error = finish(&f, &mut host).unwrap_err();
+    assert!(
+        error.contains("UNPAIRED") && error.contains(&host.head),
+        "{error}"
     );
 }

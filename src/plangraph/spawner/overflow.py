@@ -6,6 +6,7 @@ import json
 import logging
 import os
 from pathlib import Path
+import re
 import secrets
 import shlex
 import subprocess
@@ -17,9 +18,9 @@ from typing import NamedTuple
 
 from plangraph.keeper.credential_guard import mask
 from plangraph.fleet_sync.genconfig import REMOTE_PLACEMENT_CLOSED, config_dir, generate, remote_open
-from plangraph.routing_errors import ParameterRefused
+from plangraph.routing_errors import ParameterRefused, SpawnRefused
 
-from .host_ready_source import available_memory_mb, _windows_available_memory_mb
+from .host_ready_source import available_memory_mb, _windows_available_memory_mb, live_native_writers
 from .private_io import atomic_write_private
 from .run_refusal import named_spawn_refusal, remote_refusal_fields
 
@@ -111,6 +112,56 @@ def host_config(registry, name):
             continue
         return host
     return {}
+
+
+NO_WRITER_PLACE = 'no_writer_place'
+
+
+class WriterPlaceUnavailable(SpawnRefused):
+    """The target lost its last place between placement and registration."""
+
+
+def native_writer_profile(registry, name):
+    """Read writer places from the host's profile in the trusted product checkout."""
+    row = host_config(registry, name)
+    key = row.get('id') or name
+    if not isinstance(key, str) or not re.fullmatch(r'[a-z][a-z0-9-]{0,31}', key):
+        return row
+    local = host_config(registry, registry.get('self'))
+    repo = local.get('repos', {}).get('plangraph', {}).get('root')
+    root = Path(repo).expanduser() if repo else Path(__file__).resolve().parents[3]
+    path = root / 'configuration' / 'hosts' / (key + '.toml')
+    return live_native_writers(dict(path=str(path), profile=row), 'profile')
+
+
+def local_writer_hardware():
+    """Sample the local CPU count and total host memory in MiB."""
+    try:
+        cores = len(os.sched_getaffinity(0)) if hasattr(os, 'sched_getaffinity') else os.cpu_count()
+        if os.name == 'nt':
+            return cores, _windows_available_memory_mb(total=True)
+        total = re.search(r'^MemTotal:\s+(\d+) kB$', Path('/proc/meminfo').read_text(), re.M)
+        return cores, int(total[1]) // 1024 if total else None
+    except OSError:
+        return None, None
+
+
+def writer_places(profile, cores=None, total_mb=None):
+    """Use the host's explicit limit first, then hardware for worker hosts."""
+    if 'writer_places' in profile:
+        value = profile['writer_places']
+        return max(0, value) if type(value) is int else 0
+    if profile.get('orchestration_only') is True:
+        return 0
+    if type(cores) is not int or type(total_mb) is not int:
+        return None
+    return live_native_writers(dict(cores=cores, total_mb=total_mb), 'writer-places')
+
+
+def local_writer_places(profile):
+    """Read hardware only when the profile leaves the limit to the host formula."""
+    configured = writer_places(profile)
+    return configured if configured is not None else (writer_places(profile, *local_writer_hardware()) or 0)
 
 
 def placement_policy(registry, config):
@@ -215,7 +266,7 @@ def _disk_refusal(row):
 
 def decide(local_mem_mb, role_mb, floor_mb, ready_records, public, *,
             remote_first=False, local_refusal=None, host_order=(),
-            compare_local=False, local_fallback=False, last_resort=False):
+            compare_local=False, local_fallback=False, last_resort=False, remote_required=False, leg=None):
     """Select from config-enriched readiness records; age is computed on read.
 
     ``last_resort`` records why an orchestrator is running a development role
@@ -231,7 +282,7 @@ def decide(local_mem_mb, role_mb, floor_mb, ready_records, public, *,
     candidates, refused = [], []
     records = ready_records.items() if remote_first else sorted(ready_records.items())
     for index, (name, row) in enumerate(records):
-        reason = row.get('refusal')
+        reason = row.get('refusal') or readiness_leg_refusal(row, leg)
         if not reason:
             if not row.get('ssh'):
                 reason = 'no_route'
@@ -263,6 +314,9 @@ def decide(local_mem_mb, role_mb, floor_mb, ready_records, public, *,
         if compare_local:
             return Decision(name, f"{'fallback: ' if fallback else ''}{-neg_headroom} MB above memory floor")
         return Decision(name, 'remote_most_free_ram' if remote_first else local_reason)
+    if remote_required:
+        named = '; '.join(refused) or 'no overflow hosts configured'
+        return Decision(None, f'{local_reason or "no_ready_host"}; refused: {named}')
     if remote_first:
         if not last_resort:
             return Decision(None, local_reason or 'local_fallback_no_remote')
@@ -284,6 +338,37 @@ def read_readiness(name):
     if data['host'] != name:
         raise ValueError('host mismatch')
     return {**data, 'fresh': fresh(dict(data, ok=True))}
+
+
+def readiness_leg_refusal(record, leg):
+    """Use a fresh explicit refusal for the exact leg, including its probe's reason."""
+    from .host_ready_source import SERVED_LEGS_INTERVAL
+    checked = record.get('served_legs_checked_at')
+    rows = record.get('served_legs')
+    if not isinstance(leg, str) or type(checked) not in (int, float) or not isinstance(rows, dict):
+        return None
+    sample = rows.get(leg)
+    if (0 <= time.time() - checked < SERVED_LEGS_INTERVAL
+            and isinstance(sample, dict) and sample.get('served') is False):
+        return f"leg_not_served: {leg} ({sample.get('reason') or 'unknown'})"
+    return None
+
+
+def local_unserved_models():
+    """Build local route exclusions from exact legs the readiness sweep found unusable."""
+    from plangraph.planner.legs import leg_active, spawnable_legs
+    name = os.environ.get('PLANGRAPH_HOST_NAME') or os.environ.get('PLANGRAPH_HOST')
+    if not name:
+        return {}
+    try:
+        record = read_readiness(name)
+    except (OSError, ValueError, KeyError, TypeError):
+        return {}
+    by_model = {}
+    for leg in spawnable_legs():
+        if leg.harness == 'opencode' and leg_active(leg):
+            by_model.setdefault(leg.model, []).append(readiness_leg_refusal(record, leg.id))
+    return {model: reasons[0] for model, reasons in by_model.items() if all(reasons)}
 
 
 def worker_host_refusal(name, state=None):
@@ -345,7 +430,9 @@ def ready_records(config, role='implement'):
             row = dict(host)
             data = read_readiness(name)
             row.update({key: data.get(key) for key in ('ok', 'live_runs', 'mem_available_mb', 'disk_free_gb', 'fresh',
-                                                     'sandbox_ok', 'sandbox_error', 'run_root_ok', 'target_dir_ok')})
+                                                     'sandbox_ok', 'sandbox_error', 'run_root_ok', 'target_dir_ok',
+                                                     'served_legs', 'served_legs_checked_at', 'live_native_writers',
+                                                     'writer_cores', 'mem_total_mb')})
             if data.get('work_drives') is not None:
                 row['work_drives'] = data['work_drives']
         except (OSError, ValueError, KeyError, TypeError, AttributeError):
@@ -487,6 +574,22 @@ def card_commit(repo, card):
     return _git_output(repo, 'rev-parse', '--verify', '--end-of-options', revision)
 
 
+def clean_checkout_head(repo):
+    """Pin the current commit only when the checkout has no edits to leave behind."""
+    from plangraph.routing_errors import SpawnRefused
+    try:
+        head = card_commit(str(repo), {})
+        status = _git_output(repo, '-c', 'core.fsmonitor=false', 'status', '--porcelain',
+                             '--untracked-files=all', '--ignore-submodules=none')
+    except (OSError, subprocess.SubprocessError):
+        head, status = None, None
+    if not head or status is None:
+        raise SpawnRefused('cannot verify the explicit cwd for placement')
+    if status:
+        raise SpawnRefused('explicit cwd is dirty: commit the changes or use a native-codex card')
+    return head
+
+
 def _origin_serves(repo, ref, sha, excludes):
     """Whether a worker can take branch ``ref`` from origin: origin's same branch contains ``sha``.
 
@@ -580,7 +683,7 @@ def stage_review_diff(diff, directory):
     return [bundle]
 
 
-def remote_spawn(name, host, card, prompt, options, *, automatic=False):
+def remote_spawn(name, host, card, prompt, options, *, automatic=False, checkout_head=None):
     """Use private staging, quote every remote argument, never echo SSH stderr."""
     from plangraph.planner.route_policy import refuse_card_sandbox
     refuse_card_sandbox(card)   # a wider card never leaves this host
@@ -619,7 +722,7 @@ def remote_spawn(name, host, card, prompt, options, *, automatic=False):
             rewritten = json.loads(json.dumps(card))
             rewritten.pop('cargo_build', None)
             source_repo = (card.get('diff_ref') or {}).get('repo') or card.get('repo')
-            if rewritten.get('run_kind') == 'native-codex':
+            if checkout_head or rewritten.get('run_kind') == 'native-codex':
                 rewritten['repo'] = checkout
             diff = rewritten.get('diff_ref')
             declared = 'review_bundle' in rewritten
@@ -639,13 +742,19 @@ def remote_spawn(name, host, card, prompt, options, *, automatic=False):
                         raise RemoteRefusal('could not verify review bundle and prompt' if declared else
                                             'could not prepare exact review commits') from None
                 diff['repo'] = checkout
-            elif rewritten.get('run_kind') == 'native-codex':
+            elif checkout_head or rewritten.get('run_kind') == 'native-codex':
                 try:
-                    placement = native_placement(source_repo, rewritten, Path(local))
+                    placement = native_placement(
+                        source_repo, dict(base_ref=checkout_head) if checkout_head else rewritten, Path(local))
                 except (OSError, ValueError, subprocess.SubprocessError):
                     raise RemoteRefusal('could not prepare the checkout commits') from None
                 if placement:
                     rewritten['base_ref'] = placement['ref']
+                if checkout_head:
+                    # A continuation must still begin from the supplied checkout's pinned HEAD.
+                    rewritten.pop('continuation', None)
+                    if '--run-worktree' not in options:
+                        options.append('--run-worktree')
             elif '--run-worktree' not in options:
                 # Such a run starts from the worker checkout as it is.
                 start_sha = card_commit(source_repo, rewritten)
@@ -700,6 +809,8 @@ def remote_spawn(name, host, card, prompt, options, *, automatic=False):
         env = dict(PLANGRAPH_HOST_NAME=name, PLANGRAPH_HOST=name,
                    PLANGRAPH_PLACED_HOST=name, PYTHONPATH=host['spawner_src'],
                    PLANGRAPH_PLACEMENT_REASON=host.get('placement_reason') or 'registry placement')
+        if checkout_head:
+            env['PLANGRAPH_PLACED_BASE'] = placement['ref']
         if bundle_proof:
             env['PLANGRAPH_REVIEW_BUNDLE_INPUT'] = json.dumps(dict(
                 bundle_proof, directory=directory, repo=checkout,
@@ -741,6 +852,9 @@ def remote_spawn(name, host, card, prompt, options, *, automatic=False):
                             host=name, acknowledged_unknown=True, reason='remote_review_group_unverified')
         if (isinstance(receipt, dict) and isinstance(receipt.get('run_id'), str)
                 and receipt['run_id'].strip()):
+            if checkout_head:
+                from .remote_ps import placed_checkout_receipt
+                receipt = placed_checkout_receipt(dict(receipt, placed_checkout=checkout), host)
             if bundle_proof and receipt.get('head_sha') == diff['head']:
                 receipt['review_input'] = dict(bundle_proof, base=diff['base'], head=diff['head'])
             return receipt
@@ -818,7 +932,7 @@ async def native_spawn(self, card, options):
     repo, effort = native_launch_checks(card, options)
     binary = _projection_binary()
     card = await asyncio.to_thread(lane_admit, self, card, options.get('prompt', ''))
-    from .host_ready import CARGO_BUILD, cargo_child_env, harness_path
+    from .host_ready import CARGO_BUILD, cargo_child_env, harness_path, refill_writer_host
     from .probe_cleanup import acquire_cargo_lease
     tool_env = dict(os.environ)
     tool_env['PATH'] = harness_path(tool_env, native_writer=True)
@@ -847,15 +961,37 @@ async def native_spawn(self, card, options):
     if placement:
         record['placement'] = placement
     from .item_key import annotate_item
-    from .notify import annotate_native
+    from .notify import KeeperSink, annotate_native
     annotate_item(record, card)
     annotate_native(record, card)
-    directory = self._path(record['run_id']).parent
-    self._save(record)
-    request = dict(record=record, card=card, prompt=options.get('prompt', ''), record_path=str(self._path(record['run_id'])))
-    if cargo_build := CARGO_BUILD.get():
-        request['cargo_build'] = cargo_build
-    atomic_write_private(directory / 'native-request.json', json.dumps(request))
+    keeper = KeeperSink()
+    if keeper.url and keeper.token_file:
+        try:
+            parent = await asyncio.to_thread(keeper.identity)
+            if isinstance(parent.get('name'), str) and parent['name']:
+                record['keeper_parent_principal'] = parent['name']
+        except (OSError, ValueError, AttributeError):
+            pass  # A legacy launch can run; typed scope changes require a verified parent.
+    record_path = self._path(record['run_id'])
+    directory = record_path.parent
+    from .notify import inbox_lock
+    registry = registry_caps()
+    _, controller = placement_policy(registry, placement_config(registry, 'implement'))
+    profile = native_writer_profile(registry, host)
+    if controller:
+        profile = dict(profile, orchestration_only=True)
+    places = local_writer_places(profile)
+    # The target's run records are authoritative. Readiness is only a placement hint.
+    with inbox_lock(self.state / 'native-writer-admission'):
+        active, places = live_native_writers(dict(profile=profile, card=card, places=places, state=str(self.state)), 'capacity')
+        if active >= places:
+            raise WriterPlaceUnavailable(f'{NO_WRITER_PLACE}: {active}/{places} places occupied')
+        record.update(live_native_writers(dict(profile=profile, card=card, places=places), 'record'))
+        request = dict(record=record, card=card, prompt=options.get('prompt', ''), record_path=str(record_path))
+        if cargo_build := CARGO_BUILD.get():
+            request['cargo_build'] = cargo_build
+        atomic_write_private(directory / 'native-request.json', json.dumps(request))
+        self._save(record)
     # The lease admits the launch only (refused while a reclaim holds it); the native writer
     # takes it again around each writer turn and cargo check, so an idle run never blocks a trim.
     lease = None
@@ -891,6 +1027,8 @@ async def native_spawn(self, card, options):
                                  reason=error.decode(errors='replace')[-4096:], ended=time.time())
                 final.setdefault('ended', time.time())
                 self._save(final)
+            if final['status'] == 'completed':
+                await asyncio.to_thread(refill_writer_host)
         except asyncio.CancelledError:
             survivors = await self.runner.kill_recorded(process.pid, identity)
             await process.wait()

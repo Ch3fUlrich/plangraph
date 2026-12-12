@@ -1,8 +1,10 @@
-//! `pg-spawnd session-lifecycle successor <ready marker>|pre-shutdown|boot-resume`.
+//! `pg-spawnd session-lifecycle successor <ready marker>|pre-shutdown|boot-resume|retire`.
 
 use super::{
-    lifecycle::{read_json, row_is_live, Ctx, Host, CONFIRM_S},
+    lifecycle::{read_json, row_is_live, worker_is_live, Ctx, Host, CONFIRM_S},
+    retire,
     shutdown::{boot_resume, pre_shutdown, Resume},
+    stalled,
     successor::{self, Outcome},
 };
 use crate::session::{agent_roster, paths::var, process};
@@ -16,7 +18,7 @@ use std::{
 };
 
 const USAGE: &str =
-    "usage: session-lifecycle successor <ready-marker.json> | pre-shutdown | boot-resume";
+    "usage: session-lifecycle successor <ready-marker.json> | pre-shutdown | boot-resume | retire | watch-stalled";
 
 /// Field 22 of /proc/<pid>/stat, the process start time the daemon roster records.
 fn process_start(pid: i64) -> Option<String> {
@@ -30,19 +32,29 @@ struct Machine {
     state: PathBuf,
 }
 
+impl Machine {
+    /// The daemon's current session-to-worker mapping.
+    fn workers(&self) -> Value {
+        let roster = var("CLAUDE_DAEMON_ROSTER")
+            .map_or_else(|| self.config.join("daemon/roster.json"), PathBuf::from);
+        read_json(&roster).map_or(Value::Null, |mut row| row["workers"].take())
+    }
+}
+
 impl Host for Machine {
     fn roster(&self) -> io::Result<Vec<Value>> {
         agent_roster()
     }
 
     fn live(&self, row: &Value) -> bool {
-        let roster = var("CLAUDE_DAEMON_ROSTER")
-            .map_or_else(|| self.config.join("daemon/roster.json"), PathBuf::from);
-        let workers = read_json(&roster).map_or(Value::Null, |r| r["workers"].clone());
-        row_is_live(row, &workers, &process_start)
+        row_is_live(row, &self.workers(), &process_start)
     }
 
     fn run(&self, argv: &[String]) -> io::Result<(i32, String)> {
+        self.run_captured(argv).map(|(code, out, _)| (code, out))
+    }
+
+    fn run_captured(&self, argv: &[String]) -> io::Result<(i32, String, String)> {
         let (program, rest) = argv
             .split_first()
             .ok_or_else(|| io::Error::other("empty command"))?;
@@ -56,6 +68,36 @@ impl Host for Machine {
         Ok((
             out.status.code().unwrap_or(-1),
             String::from_utf8_lossy(&out.stdout).into_owned(),
+            String::from_utf8_lossy(&out.stderr).into_owned(),
+        ))
+    }
+
+    fn attended(&self, session_id: &str, window_s: u64) -> bool {
+        let home = std::env::home_dir().unwrap_or_default();
+        let marker = super::card::guard_dir(&home).join(format!("{session_id}.attended.json"));
+        crate::session::is_attended_for_stop(&marker, window_s, self.now())
+    }
+
+    fn handoff_check(&self) -> Result<(), String> {
+        let sibling = std::env::current_exe()
+            .ok()
+            .map(|path| path.with_file_name("plangraph"));
+        let program = sibling
+            .filter(|path| path.is_file())
+            .unwrap_or_else(|| "plangraph".into());
+        let (rc, output) = self
+            .run(&[
+                program.to_string_lossy().into_owned(),
+                "oversight".into(),
+                "handoff-check".into(),
+            ])
+            .map_err(|e| format!("oversight handoff-check unavailable: {e}"))?;
+        if rc == 0 {
+            return Ok(());
+        }
+        Err(format!(
+            "oversight handoff-check refused ({rc}): {}",
+            output.trim()
         ))
     }
 
@@ -133,10 +175,18 @@ fn parse_alert_cmd(text: &str) -> Option<Vec<String>> {
     (!argv.is_empty()).then_some(argv)
 }
 
-/// The required roles; an unreadable or malformed list is an error, never an empty one.
+/// Read required roles from an explicit file or a configured fleet ops directory.
 fn required_roles(ops: &Path) -> Result<Vec<String>, String> {
-    let path = var("ROUTING_REQUIRED_ROLES")
-        .map_or_else(|| ops.join("required-roles.json"), PathBuf::from);
+    let path = match var("ROUTING_REQUIRED_ROLES") {
+        Some(path) => PathBuf::from(path),
+        None if ops.is_dir() => ops.join("required-roles.json"),
+        None => {
+            return Err(format!(
+                "fleet ops directory {} unavailable. Set PLANGRAPH_FLEET_OPS to the router ops directory",
+                ops.display()
+            ));
+        }
+    };
     let bytes = fs::read(&path)
         .map_err(|e| format!("required roles {} unreadable: {e}", path.display()))?;
     serde_json::from_slice::<Vec<String>>(&bytes)
@@ -165,6 +215,33 @@ pub fn main(args: &[String], ops: &Path) -> i32 {
     };
     let host = Machine { config, state };
     match args.first().map(String::as_str) {
+        Some("watch-stalled") => {
+            let watchdog_ops = match args {
+                [_] => None,
+                [_, flag, path] if flag == "--watchdog" => Path::new(path)
+                    .parent()
+                    .and_then(Path::parent)
+                    .map(|root| root.join("ops")),
+                _ => {
+                    eprintln!("{USAGE}");
+                    return 2;
+                }
+            };
+            let result = required_roles(watchdog_ops.as_deref().unwrap_or(ops)).and_then(|roles| {
+                let workers = host.workers();
+                stalled::check(&host, &ctx, &host.config, &roles, |row| {
+                    worker_is_live(row, &workers, &process_start)
+                })
+                .map_err(|error| error.to_string())
+            });
+            match result {
+                Ok(()) => 0,
+                Err(error) => {
+                    host.alert(&format!("watch-stalled: {error}"));
+                    1
+                }
+            }
+        }
         Some("successor") if args.len() == 2 => {
             match successor::run(&host, &ctx, Path::new(&args[1])) {
                 Outcome::Started(id) => {
@@ -212,6 +289,32 @@ pub fn main(args: &[String], ops: &Path) -> i32 {
                 let outcome = boot_resume(&host, &ctx, &role, &id);
                 failed |= matches!(outcome, Resume::Failed(_));
                 println!("session-lifecycle: {role}: {outcome:?}");
+            }
+            i32::from(failed)
+        }
+        Some("retire") if args.len() == 1 => {
+            let roles = match required_roles(ops) {
+                Ok(roles) => roles,
+                Err(error) => {
+                    host.alert(&error);
+                    return 1;
+                }
+            };
+            let mut failed = false;
+            for r in retire::retire_older(&host, &ctx, &roles) {
+                println!(
+                    "session-lifecycle: {}: retired {}",
+                    r.role,
+                    r.retired.join(" ")
+                );
+                if !r.failed.is_empty() {
+                    failed = true;
+                    host.alert(&format!(
+                        "retire {}: could not stop {}",
+                        r.role,
+                        r.failed.join(" ")
+                    ));
+                }
             }
             i32::from(failed)
         }

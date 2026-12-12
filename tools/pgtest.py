@@ -70,7 +70,7 @@ def main(argv=None, *, platform=None, job_api=None):
                 child.wait()
     args = ["nice", "-n", "10"]
     if platform.startswith("linux") and shutil.which("systemd-run"):
-        args += ["systemd-run", "--user", "--scope", "-q",
+        args += ["systemd-run", "--user", "--scope", "-q", "--collect",
                  "--slice=agent-tests.slice", "-p",
                  "MemoryMax=" + os.environ.get("PGTEST_MEMORY_MAX", "2G"), "--"]
     else:
@@ -204,16 +204,36 @@ def affected_pytest():
                     temporary.cleanup()
 
 
+POSTGRES_TEST_NAMES = frozenset({
+    "test_keeper_pg_unit.py", "test_keeper_pg_parity.py", "test_keeper_pg_copy.py",
+    "test_projector_ddl.py", "test_worker_claim.py", "test_claim_parity_dispatch.py",
+})
+_KEEPER_TEST_IMPORT = re.compile(r"keeper_util|door_util|plangraph\.keeper|from plangraph import")
 KEEPER_TEST_RE = re.compile(r"^tests/test_keeper_[^/]+\.py$")
 POSTGRES_BIN_GLOBS = ("/usr/lib/postgresql/*/bin", "/usr/local/pgsql/bin", "/opt/homebrew/opt/postgresql@16/bin")
 POSTGRES_TEST_DSN = "PLANGRAPH_TEST_PG_DSN"
 KEEPER_POSTGRES_ENV = (POSTGRES_TEST_DSN, "PG_DSN", "PG_KEEPER_BACKEND")
 
 
+def postgres_test_source(path, source=""):
+    """Classify the same contract and keeper paths in local and CI entry sets."""
+    path = Path(path)
+    if path.parts[:2] == ("tests", "contract"):
+        return True
+    return path.parent == Path("tests") and (
+        path.name in POSTGRES_TEST_NAMES or KEEPER_TEST_RE.fullmatch(path.as_posix()) is not None
+        or _KEEPER_TEST_IMPORT.search(source) is not None)
+
+
 def keeper_postgres_files(root, changed):
-    """Changed or added tests/test_keeper_* files that still exist: these run on Postgres too."""
-    return sorted(p for p in dict.fromkeys(Path(c).as_posix() for c in changed)
-                  if KEEPER_TEST_RE.match(p) and (Path(root) / p).is_file())
+    """Select existing keeper test files from the affected set."""
+    files = set()
+    for path in dict.fromkeys(Path(c).as_posix() for c in changed):
+        file = Path(root) / path
+        if path.startswith("tests/") and file.suffix == ".py" and file.is_file() \
+                and (postgres_test_source(path) or postgres_test_source(path, file.read_text(encoding="utf-8"))):
+            files.add(path)
+    return sorted(files)
 
 
 def postgres_bin(env, search=POSTGRES_BIN_GLOBS):
@@ -417,15 +437,17 @@ def affected_parser(description):
     import argparse
 
     parser = argparse.ArgumentParser(description=description)
-    parser.add_argument("--base", required=True)
+    parser.add_argument("--base", default="")
     parser.add_argument("--head", help="committed comparison endpoint; exclude local changes")
     parser.add_argument("--run", action="store_true")
+    parser.add_argument("--full", action="store_true", help="run the whole suite (or the --within paths, unfiltered by selection) through the same runner as an affected run")
     parser.add_argument("--require-tests", action="store_true", help="refuse a successful run with no executed tests")
     parser.add_argument("--fleet-spawnd-prebuilt", action="store_true", help=argparse.SUPPRESS)
     parser.add_argument("--collect-only", action="store_true", help="validate the unsharded selection without running tests")
     parser.add_argument("--local", action="store_true", help="follow shared-asset consumers; refuse full-suite execution")
     parser.add_argument("--files-only", action="store_true", help="local hook: explicit affected files and bounded suite-control checks; never collect the whole tree")
     parser.add_argument("--loud", action="store_true", help="pytest's default report, no quiet flags")
+    parser.add_argument("--skip-postgres", action="store_true", help="defer the Postgres suite to train CI")
     parser.add_argument("--keep-local-bound", action="store_true", help="keep the local test bound for spawner/planner core changes (the pre-push hook has a fixed deadline)")
     parser.add_argument("--parts-union", action="store_true", help="a pushed batch or train selects the union of every part's changed files, not only the files parts share")
     parser.add_argument("--maxfail", type=int, default=0)

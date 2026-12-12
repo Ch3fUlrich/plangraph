@@ -24,6 +24,25 @@ fn check(id: &str, probe: &FakeProbe, now: i64, prior: Value) -> Observation {
 }
 
 #[test]
+fn feeder_delivers_one_pool_alert_with_the_capacity_count() {
+    for (decision, count) in [("idle", 0), ("spawned", 2)] {
+        let mut probe = FakeProbe::default();
+        let row = serde_json::json!({
+            "decision": decision,
+            "codex_pool": {"alert": {"windows": ["5h"], "startable_runs": count}},
+        });
+        probe.file(EVENTS, 7, 10_000, format!("{row}\n"));
+        let alert = check("feeder.error", &probe, 10_000, Value::Null);
+        assert_eq!(alert.signals.len(), 1);
+        assert_eq!(alert.signals[0].subject, "codex-pool-underuse");
+        assert_eq!(alert.signals[0].evidence["startable_runs"], count);
+        assert!(check("feeder.error", &probe, 10_100, alert.data)
+            .signals
+            .is_empty());
+    }
+}
+
+#[test]
 fn feeder_error_requires_the_error_flag_even_for_a_routine_reason() {
     let mut probe = FakeProbe::default();
     let rows =

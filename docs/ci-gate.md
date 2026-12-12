@@ -22,6 +22,11 @@ this admission check.
 
 The three Temporal CLI consumers share a SHA-pinned cache action keyed by OS, architecture and CLI version; cache misses retain the archive SHA-256 check and retry downloads across a six-minute window.
 
+Native fast checks run `pg-policy --fast-check --base REV` through Cargo.
+Cargo tracks changes in local dependencies, including retirement rules in
+worker-core. The command runs the test-source guard, language and retirement
+policy, and Class-Search validation for the supplied range.
+
 The `select` job (`tools/ci_select.py`) maps changed paths to the suites `pytest`, `pytest-postgres`, `rust`, `rust-worker`, `rust-spike` and `browser`; `scrub`, `file-size`, `new-code-lang` and `changelog-docs` run on every change. `rust` also starts the native Windows job. Unknown paths, or a change under `.github/`, `requirements-ci.txt`, or `tools/ci_select.py`, run every suite; a docs-only change runs only those four fast jobs and `ci-gate`, except a Rust input under `docs/` (`RUST_INPUTS`, for example `docs/flow-watchdog.md`), which also selects `rust`. A change only under `.github/workflows/` selects `pytest` and `rust`. A draft `lane/*` pull request, and a title or body edit, skip `select` through the `if:` at `tests.yml:36`.
 
 For a same-repository pull request targeting the default branch, `select` first tries to reuse a verified `workflow_dispatch` full run on the exact head and workflow blob (D-7162; it records the run, attempt and blob for `ci-gate`). When that proof is missing or stale, the pull request runs the full suite itself. A manual dispatch is that full run. Outside this reuse scope the full suite runs exactly once, on the merge candidate into `main` (`full_run_required`): a `land/train-*` head or a pull request labelled `ci-full` at merge time (not a `land-part` part), both targeting `main`. Every other event runs the affected selection of its own diff: `batch/*` heads, parts, lanes, the merge queue, and the push to `main`, which selects from `github.event.before` to `github.sha`. The Python jobs then run `tools/affected_tests.py --base <select base>`; the Rust Linux job runs clippy and `cargo test` only for the select output `rust-packages` (changed crates plus the crates that depend on them, from `tools/preflight.py` `rust_commands`), and the Windows job only the listed crates among `pg-spawnd` and `pg-worker-core`. An empty list, on a full run or when a Rust input outside `rust/` changed, tests the whole workspace. `land` accepts a green `workflow_dispatch` full run on the exact head in place of the pull request run's jobs, and records the dispatch's rerun attempts like a pull request run's.
@@ -110,15 +115,42 @@ Audit of what a full run executes (no job was merged or re-wired; that needs a r
 | `file-size` | File size limit (1,000 lines) | `tools/check_file_size.py` | none |
 | `new-code-lang` | New code is Rust | `tools/check_new_code_lang.py` | none |
 | `changelog-docs` | Changelog fragment and docs | `tools/check_changelog_docs.py`, commit gate | none |
-| `pytest` | Python tests, SQLite keeper (shard N of M) | `tests` (sharded), minus `tests/browser`, on the SQLite keeper | none: shards are disjoint; `tests/contract` also runs on Postgres, a different store |
-| `pytest-postgres` | Python tests, Postgres keeper: contract and storage (shard N of 3) | `tests/contract`, `test_keeper_pg_*`, `test_projector_ddl`, `test_worker_claim`, `test_claim_parity_dispatch`, keeper tests that do not name sqlite3 | none: same files as `pytest` run on a different store on purpose |
+| `pytest` | Python tests, general (shard N of M) | `tests` (four full-run shards), minus `tests/browser`, on the SQLite keeper | none: shards are disjoint; `tests/contract` also runs on Postgres, a different store |
+| `pytest-postgres` | Python tests, Postgres keeper: contract and storage (shard N of M) | `tests/contract`, `test_keeper_pg_*`, `test_projector_ddl`, `test_worker_claim`, `test_claim_parity_dispatch`, keeper tests that do not name sqlite3 (four full-run shards) | none: same files as `pytest` run on a different store on purpose |
 | `browser` | UI tests in headless Chromium | `tests/browser` (excluded from `pytest`) | none |
-| `rust` | Rust workspace on Linux: fmt, clippy, tests | fmt, clippy, windows-gnu check, workspace `cargo test`, `native_writer` again under Python 3.14 | `pg-spawnd --test native_writer` runs in the workspace test (Python 3.12) and again (Python 3.14): different toolchain, kept |
+| `rust` | Rust workspace on Linux: fmt, clippy, tests | builds the shared nextest archive on full runs | none |
+| `rust-test` | Rust workspace tests (shard N of 3) | nextest hash partitions for the full workspace, slices for package-scoped runs, and `native_writer` under Python 3.14 on the first leg | `pg-spawnd --test native_writer` runs in the workspace test (Python 3.12) and again (Python 3.14): different toolchain, kept |
 | `rust-windows` | Rust spawner and worker core tests on Windows | `cargo test -p pg-spawnd`, `-p pg-worker-core` | runs crates also tested by `rust`, on Windows: different platform |
-| `rust-worker` | Rust worker crate: fmt, clippy, tests | standalone `rust/worker` crate (not in the workspace) | none |
+| `rust-worker` | Rust worker crate: fmt, clippy, tests · Rust worker crate: tests (shard 2 of 2) | standalone `rust/worker` crate in two nextest hash partitions on full runs | none |
 | `rust-spike` | Rust replay spike tests | `rust/spikes/temporal-spike` replay test | none |
 | `ci-gate` | ci-gate | aggregates the jobs above | none |
 
+
+## Language policy comparison base
+
+The Rust language gate uses the first available base in this order.
+
+1. The `--base` argument.
+2. `NEWCODE_BASE`, set explicitly by CI and preflight.
+3. `CLASS_SEARCH_BASE`, the range pin supplied by the native writer and fast checks.
+4. `origin/main`.
+
+The gate reads operator grants from the merge base of the selected range. This
+keeps the native writer's language and Class-Search checks on the same admitted
+range even when the train has moved ahead of public main.
+
+The changed-line check takes effect once the comparison base contains the
+policy (D-7209). From that base it inspects each proposed commit, using the
+automatic-merge comparison for two-parent merges. Both checks classify source
+using its suffix or the interpreter in the committed shebang of a text prefix. The added-file check also
+runs on the range that installs the policy. Deletions pass.
+
+Adding Python lines requires a `Python-Edit: D-id reason` trailer with an
+operator decision from the base, or a `Python-Edit: port capability` trailer on
+a commit that removes more Python lines than it adds and adds only one literal
+`subprocess.run(["plangraph", "capability", ...])` call. Other blocked source
+extensions require net deletions or a matching
+allowlist entry backed by an operator decision from the base.
 
 ## Changed-test replay for the Python batch builder
 
@@ -149,3 +181,25 @@ needs no replay. The ordinary `entry-set --run` and hosted CI checks remain requ
 
 This is the documented Python entry point. Train 68 used manual readiness. Active-train adoption and a live
 receipt with the ordinary required CI result are still pending.
+
+## Python dependencies
+
+GitHub Actions and the Dell jobs install wheels from `requirements-ci.txt`
+with hash checking enabled. The lock includes platform-specific and indirect
+dependencies. Dependabot groups weekly lock updates into one pull request so
+that pytest and pytest-xdist are tested together. Use `plangraph setup apply
+--component ci-dependencies` to install the lock in an active local virtual
+environment.
+
+The clean README container imports the candidate directly from its checkout
+after installing the same locked dependencies.
+
+### Retirement rules
+
+`configuration/retired.toml` names each retirement, its decision and date, Git
+search patterns, search paths and allowed counts per file. The policy checks
+committed revisions. It refuses newly matching lines, raised allowances and
+changes that remove or weaken an existing row. Existing matches can be removed
+and the corresponding allowances reduced. The PostgreSQL keeper collection
+hook may name individual tests with reasons. The policy refuses new hooks that
+read test source to decide whether to skip an entire file.

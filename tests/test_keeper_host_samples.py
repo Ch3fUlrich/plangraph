@@ -130,14 +130,3 @@ def test_pg_non_admin_cannot_mint_or_revoke(world):
             world.store.mint_host_token(world.p(name), "host-a")
         with pytest.raises(Refused):
             world.store.revoke_host_token(world.p(name), 1)
-
-
-def test_sqlite_host_sample_verbs_refused_cleanly(tmp_path):
-    w = World(tmp_path, backend="sqlite")
-    try:
-        with pytest.raises(Refused, match="Postgres"):
-            w.store.host_samples(w.p("reader"))
-        with pytest.raises(Refused, match="Postgres"):
-            w.store.mint_host_token(w.p("router"), "host-a")
-    finally:
-        w.close()

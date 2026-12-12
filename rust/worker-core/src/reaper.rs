@@ -152,10 +152,12 @@ fn run_using(
             continue;
         }
         let outcome = (|| -> io::Result<String> {
+            crate::cleanup_policy::Policy::load()?.check(path, Some(&repo))?;
             let staged = receipt(path, &quarantine, &repo, tree, &roots)?;
             let original = staged
                 .as_ref()
                 .map_or(path, |(_, r)| r.row.original.as_path());
+            crate::cleanup_policy::Policy::load()?.check(original, Some(&repo))?;
             crate::sweep_runs::check_original(options.state, original)?;
             let branch = tree.branch.as_deref().unwrap_or(&tree.head);
             reap_journal::directory(path)?;
@@ -187,13 +189,20 @@ fn run_using(
                 .iter()
                 .find(|w| w.path == tree.path && row.same_worktree(w))
                 .ok_or_else(|| io::Error::other("worktree changed after approval"))?;
+            crate::cleanup_policy::Policy::load()?.check(original, Some(&repo))?;
             crate::sweep_runs::check_original(options.state, original)?;
             let (protection, pulls) = authority(options, branch)?;
             check(options, current, &fresh, original, &protection, &pulls)?;
             merged_sweep::verify_checkout(current)?;
             if let Some((slot, _)) = staged {
                 reap_journal::delete(options.state, &slot, approval.id, &row, || {
-                    mutate_git(options.repo, &["worktree", "remove", "--", &current.path])
+                    crate::cleanup_policy::remove(
+                        path,
+                        Some(&repo),
+                        Some(&state),
+                        "approved-worktree-reap",
+                        || mutate_git(options.repo, &["worktree", "remove", "--", &current.path]),
+                    )
                 })
             } else {
                 reap_journal::stage(options.state, &quarantine, approval.id, &row, |dest| {

@@ -1,24 +1,47 @@
 //! Landing by code: the state of main, the train builder, the red-train split and the stage timeline.
+pub mod accept;
+#[cfg(test)]
+mod accept_tests;
+mod admission;
+mod alpha;
+#[cfg(test)]
+mod alpha_tests;
 pub mod build;
 #[cfg(test)]
 mod build_tests;
 mod chain;
+mod ci_full;
 pub mod cli;
+pub mod combine;
+mod cut;
 #[cfg(test)]
 mod cut_check_tests;
 mod cut_gate;
 #[cfg(test)]
 mod cut_preflight_tests;
+mod cut_ref;
+#[cfg(test)]
+mod cut_tests;
+pub(crate) mod delivery;
 pub mod delta;
 pub mod deploy;
 pub mod deploy_apply;
 #[cfg(test)]
 mod deploy_apply_tests;
+pub mod deploy_approval;
+#[cfg(test)]
+mod deploy_approval_tests;
 pub mod deploy_derive;
 #[cfg(test)]
 mod deploy_derive_tests;
+#[cfg(test)]
+mod deploy_evidence_tests;
+mod deploy_guard;
+#[cfg(test)]
+mod deploy_guard_tests;
 pub mod deploy_host;
 mod deploy_host_check;
+mod deploy_parts;
 #[cfg(all(test, unix))]
 mod deploy_path_tests;
 mod deploy_plan_cli;
@@ -28,7 +51,10 @@ mod deploy_post_cleanup_tests;
 #[cfg(test)]
 mod deploy_post_tests;
 mod deploy_probe;
+#[cfg(target_os = "linux")]
+mod deploy_process_reader;
 pub mod deploy_run;
+pub(crate) mod deploy_telemetry;
 #[cfg(test)]
 mod deploy_tests;
 mod deploy_timer_block;
@@ -37,11 +63,15 @@ mod deploy_timer_block_tests;
 pub mod deploy_train;
 mod docs_fold;
 mod docs_fold_git;
+mod driver;
+mod failure_attribution;
 pub mod finish;
 mod finish_cli;
 pub mod finish_row;
 mod full_stamp;
 pub mod git;
+mod go_collect;
+mod go_collect_cli;
 mod go_statement;
 #[cfg(test)]
 mod go_statement_tests;
@@ -53,6 +83,7 @@ mod go_verify_tests;
 mod join_check;
 #[cfg(test)]
 mod join_check_tests;
+mod join_regressions;
 pub mod keeper_schema;
 #[cfg(test)]
 mod keeper_schema_tests;
@@ -67,23 +98,34 @@ pub mod main_state;
 #[cfg(test)]
 mod main_state_tests;
 mod merge_body;
+mod own_replay;
+mod parallel;
 mod push;
 pub mod registrar;
 #[cfg(test)]
 mod registrar_tests;
+mod remerge;
 pub mod require_migration;
 #[cfg(test)]
 mod require_migration_tests;
+pub(crate) mod reseat;
 pub mod resolve;
 #[cfg(test)]
 mod resolve_tests;
 pub mod review_missing;
+pub(crate) mod review_retry;
 pub mod split;
 #[cfg(test)]
 mod split_tests;
+mod tick;
+mod tick_forge;
 pub mod timeline;
 #[cfg(test)]
 mod timeline_tests;
 pub mod train;
+mod train_pace;
+#[cfg(test)]
+mod train_replay_tests;
 #[cfg(test)]
 mod train_tests;
+pub(crate) mod waiting;

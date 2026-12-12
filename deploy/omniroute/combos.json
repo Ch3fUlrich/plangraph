@@ -1,5 +1,5 @@
 {
-  "$comment": "Registry render with operator 2026-11-14 retirement overlay; retired/omitted ids are cleanup history only and must be pruned from live stores.",
+  "$comment": "generated from catalog/ai-registry.json - do not edit",
   "retired": [
     "tier1",
     "tier1-clean",
@@ -42,16 +42,17 @@
     "groq-qwen3.8-27b",
     "hf-glm-5.2",
     "hf-qwen3.8-27b",
-    "opus-5-5",
-    "samba/MiniMax-M3",
-    "samba/gpt-oss-120b",
-    "spark-1.3-contributor",
     "l1-orchestrator-clean",
     "l2-orchestrator-clean",
     "l2-worker-clean",
     "l3-driver-clean",
     "l3-implementer-clean",
-    "l3-researcher-clean"
+    "l3-researcher-clean",
+    "opencode-go/glm-5.3-flash",
+    "opus-5-5",
+    "samba/MiniMax-M3",
+    "samba/gpt-oss-120b",
+    "spark-1.3-contributor"
   ],
   "d657_combos": [
     "l1-orchestrator",
@@ -88,7 +89,7 @@
       "strategy": "priority",
       "context": "1M",
       "models": [
-        "opencode-go/glm-5.3-flash"
+        "opencode-go/muse-ember-1.1-free"
       ],
       "contextRequirements": {
         "minContextWindow": 1000000,
@@ -101,7 +102,7 @@
       "strategy": "priority",
       "context": "256k",
       "models": [
-        "opencode-go/glm-5.3-flash"
+        "opencode-go/muse-ember-1.1-free"
       ],
       "contextRequirements": {
         "minContextWindow": 256000,
@@ -266,6 +267,15 @@
       ]
     },
     {
+      "name": "local/qwen4-35b-a3b",
+      "strategy": "priority",
+      "context": "32k",
+      "models": [
+        "qwen4-win/qwen4-local",
+        "qwen4-cloud/qwen4-35b-a3b"
+      ]
+    },
+    {
       "name": "mimo-v2.6-flash",
       "strategy": "priority",
       "context": "1M",
@@ -279,14 +289,6 @@
       "context": "1M",
       "models": [
         "mimo/mimo-v2.6-pro"
-      ]
-    },
-    {
-      "name": "opencode-go/glm-5.3-flash",
-      "strategy": "priority",
-      "context": "1M",
-      "models": [
-        "opencode-go/glm-5.3-flash"
       ]
     },
     {

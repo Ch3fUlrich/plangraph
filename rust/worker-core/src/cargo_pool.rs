@@ -13,13 +13,17 @@ use std::{
 };
 
 pub use crate::cargo_pool_telemetry::{
-    check_queue_waits, count_cargo_lock_waits, host_name, record_check_queue, record_lock_wait,
-    summarize_lock_waits, summarize_recent_lock_waits, CheckQueueHolder, CheckQueueWait,
-    LockWaitSample, LockWaitSummary, LockWaitTracker,
+    check_queue_waits, count_cargo_lock_waits, host_name, observe_check_queue, record_check_queue,
+    record_lock_wait, summarize_lock_waits, summarize_recent_lock_waits, CheckQueueHolder,
+    CheckQueueWait, LockWaitSample, LockWaitSummary, LockWaitTracker,
 };
 
+#[path = "cargo_pool_command.rs"]
+mod command;
+pub use command::{busy_slots, configure_build_command, host_cores};
+
 pub use crate::cargo_pool_trim::{enforce_pool_cap, enforce_review_slots};
-use crate::cargo_pool_trim::{note_incomplete, slot_size};
+use crate::cargo_pool_trim::{note_incomplete, pool_slot_size};
 
 /// Above the measured size of one full-workspace debug test build (25.9 GB on the
 /// busiest host); a host overrides it with `cargo-target-cap-gb` in its plangraph
@@ -39,6 +43,7 @@ pub struct SlotLeaseRecord {
 
 #[derive(Debug)]
 pub struct SlotLease {
+    pub primary: PathBuf,
     pub slot_index: usize,
     pub path: PathBuf,
     pub run_id: String,
@@ -46,6 +51,7 @@ pub struct SlotLease {
     lease_file: Option<PathBuf>,
     _flock: ExclusiveLease,
     _parent: Option<fs::File>,
+    _temporary: Option<tempfile::TempDir>,
 }
 
 impl SlotLease {
@@ -59,6 +65,13 @@ impl Drop for SlotLease {
     fn drop(&mut self) {
         if let Some(path) = &self.lease_file {
             let _ = fs::remove_file(path);
+        }
+        if let Some(target) = self._temporary.take() {
+            if target.close().is_ok() {
+                if let Ok(lock) = crate::cargo_cache::lease_lock_path(&self.path) {
+                    let _ = fs::remove_file(lock);
+                }
+            }
         }
     }
 }
@@ -165,24 +178,35 @@ pub fn slot_count(free_bytes: u64, measured_slot_bytes: u64, default_slots: usiz
 }
 
 /// Pool size for `primary`: how many measured slots fit in the free disk beside it,
-/// at most `slot_limit()` (cores and RAM); falls back to that limit when free space is unknown.
+/// at most `slot_limit()` (cores and RAM). Keep an existing first check slot eligible for reuse.
 pub fn configured_slot_count(primary: &Path) -> usize {
-    let measured = existing_pool_slots(primary)
-        .iter()
-        .map(|slot| slot_size(slot).unwrap_or(0))
-        .max()
-        .unwrap_or(0);
+    let limit = slot_limit();
     let mut probe = primary;
     while !probe.exists() {
         match probe.parent() {
             Some(parent) => probe = parent,
-            None => return slot_limit(),
+            None => return limit,
         }
     }
-    match crate::disk_runtime::disk_usage(probe) {
-        Ok(free) => slot_count(free, measured, slot_limit()),
-        Err(_) => slot_limit(),
+    configured_slot_count_for(primary, crate::disk_runtime::disk_usage(probe).ok(), limit)
+}
+
+/// Count the slots using a snapshot of free bytes and the host's resource limit.
+fn configured_slot_count_for(primary: &Path, free: Option<u64>, limit: usize) -> usize {
+    let Some(free) = free else { return limit };
+    let slots = existing_pool_slots(primary);
+    let measured = slots
+        .iter()
+        .filter(|slot| !is_review_slot(slot))
+        .map(|slot| pool_slot_size(slot).unwrap_or(0))
+        .max()
+        .unwrap_or(0);
+    let count = slot_count(free, measured, limit);
+    // The slot already uses disk space, so admitting a check can reuse its build products.
+    if limit >= 2 && slots.iter().skip(1).any(|slot| slot.ends_with("slot-1")) {
+        return count.max(2);
     }
+    count
 }
 
 /// `primary` plus every `slot-*` directory currently present in its pool root. A pool that cannot
@@ -281,10 +305,14 @@ pub(crate) fn hygiene_cap_failure(
         let projected = projected.under(slot);
         let mut size = 0u64;
         let measured = try_exclusive_lease(slot).ok().flatten().and_then(|_lease| {
-            crate::disk_hygiene::scan_until(slot, &mut |bytes| {
-                size = size.saturating_add(bytes);
-                room() && size.saturating_sub(projected) <= threshold
-            })
+            crate::disk_hygiene::scan_children_until(
+                slot,
+                &mut |bytes| {
+                    size = size.saturating_add(bytes);
+                    room() && size.saturating_sub(projected) <= threshold
+                },
+                crate::cargo_pool_trim::slot_entry,
+            )
             .ok()
         });
         complete &= measured.is_some();
@@ -332,9 +360,11 @@ pub(crate) fn hygiene_variants(
 pub fn enforce_pool(
     primary: &Path,
     cap_bytes: u64,
+    state: Option<&Path>,
     apply: bool,
     report: &mut Report,
 ) -> io::Result<u64> {
+    crate::cargo_run_target::sweep_run_targets(primary, state, apply, report)?;
     let (ordinary, review) = pool_slot_sets(primary, report);
     let total = enforce_pool_cap(primary, &ordinary, cap_bytes, apply, report)?;
     Ok(total.saturating_add(enforce_review_slots(
@@ -391,6 +421,12 @@ pub fn slot_lease(primary: &Path, slot: &Path) -> io::Result<Option<(usize, Slot
         let name = slot.file_name().and_then(|n| n.to_str()).unwrap_or("");
         match name.strip_prefix("slot-").map(str::parse::<usize>) {
             Some(Ok(n)) if n > 0 && !name.contains('.') => n,
+            // A run's own target (`run-<id>`) reports as slot 0 beside the primary.
+            None if name.starts_with(crate::cargo_run_target::RUN_PREFIX)
+                && !name.contains('.') =>
+            {
+                0
+            }
             _ => return Ok(None),
         }
     } else {
@@ -428,7 +464,7 @@ fn pid_alive(_: u32) -> bool {
     false
 }
 
-fn run_terminal_or_missing(state: &Path, run_id: &str) -> bool {
+pub(crate) fn run_terminal_or_missing(state: &Path, run_id: &str) -> bool {
     if run_id.is_empty() {
         return true;
     }
@@ -497,6 +533,52 @@ fn reap_stale_leases_with(
     Ok(reaped)
 }
 
+/// The lease of a run's own target `path`, whose cargo lock `flock` the caller already holds.
+pub(crate) fn run_lease(
+    primary: &Path,
+    path: &Path,
+    run_id: &str,
+    flock: ExclusiveLease,
+) -> io::Result<SlotLease> {
+    let lease_file = lease_file_path(path)?;
+    let record = SlotLeaseRecord {
+        run_id: run_id.to_owned(),
+        pid: std::process::id(),
+        acquired_at: unix_secs(),
+    };
+    atomic_write_private(
+        &lease_file,
+        &serde_json::to_vec(&record).map_err(io::Error::other)?,
+    )?;
+    Ok(SlotLease {
+        primary: primary.to_path_buf(),
+        slot_index: 0,
+        path: path.to_path_buf(),
+        run_id: run_id.to_owned(),
+        lease_file: Some(lease_file),
+        _flock: flock,
+        _parent: None,
+        _temporary: None,
+    })
+}
+
+/// Lease a fresh check target in the pool without waiting on another build or copying a cache.
+pub fn acquire_temporary_check_target(primary: &Path, run_id: &str) -> io::Result<SlotLease> {
+    let root = pool_root(primary)?;
+    fs::create_dir_all(&root)?;
+    if !fs::symlink_metadata(&root)?.is_dir() {
+        return Err(io::Error::other("pool root is not a real directory"));
+    }
+    let target = tempfile::Builder::new()
+        .prefix("run-fast-check-")
+        .tempdir_in(root)?;
+    let lock = try_exclusive_lease(target.path())?
+        .ok_or_else(|| io::Error::other("fresh check target unexpectedly leased"))?;
+    let mut lease = run_lease(primary, target.path(), run_id, lock)?;
+    lease._temporary = Some(target);
+    Ok(lease)
+}
+
 /// Acquire an unused slot from `0..count`, reaping stale leases first.
 pub fn acquire_slot(
     primary: &Path,
@@ -522,7 +604,7 @@ pub fn acquire_slot_with(
     lease_idle_slot(&slots, 0, run_id, &directory)?.ok_or_else(|| all_busy(slots.len()))
 }
 
-/// Lease an idle check slot. Slot zero is reserved for writer builds.
+/// Lease an idle check slot; slot zero belongs to the writers, so a pool of one answers busy at once.
 pub fn acquire_check_slot(
     primary: &Path,
     count: usize,
@@ -555,11 +637,14 @@ fn all_busy(count: usize) -> io::Error {
     )
 }
 
+#[cfg(target_os = "linux")]
 fn anchored_slot(parent: Option<&fs::File>, slot: &Path) -> Option<PathBuf> {
-    #[cfg(target_os = "linux")]
-    return crate::disk_runtime::anchored_slot(parent, slot);
-    #[cfg(not(target_os = "linux"))]
-    return None;
+    crate::disk_runtime::anchored_slot(parent, slot)
+}
+
+#[cfg(not(target_os = "linux"))]
+fn anchored_slot(_: Option<&fs::File>, _: &Path) -> Option<PathBuf> {
+    None
 }
 
 fn try_slot_lease(
@@ -596,13 +681,51 @@ fn lease_idle_slot(
         let payload = serde_json::to_vec(&record).map_err(io::Error::other)?;
         atomic_write_private(&lease_file, &payload)?;
         return Ok(Some(SlotLease {
+            primary: slots[0].clone(),
             slot_index,
             path: slot.clone(),
             run_id: run_id.to_owned(),
             lease_file: Some(lease_file),
             _flock: flock,
             _parent: parent,
+            _temporary: None,
         }));
     }
     Ok(None)
+}
+
+#[cfg(test)]
+mod capacity_tests {
+    use super::*;
+
+    #[test]
+    fn legacy_run_targets_do_not_consume_slot_capacity() {
+        let temp = tempfile::tempdir().unwrap();
+        let primary = temp.path().join("cargo-target");
+        let legacy = primary.join("run-12345678");
+        fs::create_dir_all(&legacy).unwrap();
+        fs::write(primary.join("artifact"), [0; 10]).unwrap();
+        fs::write(legacy.join("private-artifact"), [0; 500]).unwrap();
+        let run = crate::cargo_run_target::acquire_run_target(&primary, "run-modern", 0).unwrap();
+        fs::write(run.path.join("private-artifact"), [0; 500]).unwrap();
+
+        let count = configured_slot_count_for(&primary, Some(20), 8);
+        assert_eq!(count, 2);
+        let held = acquire_check_slot(&primary, count, "held-check", None).unwrap();
+        assert_eq!(
+            acquire_check_slot(&primary, count, "next-check", None)
+                .unwrap_err()
+                .kind(),
+            io::ErrorKind::WouldBlock
+        );
+        let slot = held.path.clone();
+        drop(held);
+
+        let count = configured_slot_count_for(&primary, Some(5), 8);
+        assert_eq!(count, 2, "admit checks to the slot that already exists");
+        let next = acquire_check_slot(&primary, count, "next-check", None).unwrap();
+        assert_eq!(next.path, slot);
+        crate::cargo_run_target::reclaim_run_target(run).unwrap();
+        assert!(legacy.exists(), "the wrapper owns its legacy target");
+    }
 }

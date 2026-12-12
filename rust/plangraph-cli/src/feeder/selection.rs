@@ -170,10 +170,17 @@ fn class(item: &Task) -> u8 {
         2
     }
 }
+/// Exclude items with structured Keeper refusal facts before attempting a claim.
 fn reconcile(item: &Task) -> bool {
     let c = item.fields.get("context").unwrap_or(&Value::Null);
     let nonempty = |v: &Value| v.as_array().is_some_and(|a| !a.is_empty());
     nonempty(&c["newer_decisions"])
+        || c["superseded_premises"]
+            .as_object()
+            .is_some_and(|premises| !premises.is_empty())
+        || c["superseded_contract"]
+            .as_str()
+            .is_some_and(|reason| !reason.trim().is_empty())
         || (nonempty(&c["work_exists"]["commits"]) && !nonempty(&c["work_exists"]["lanes"]))
         || ["in_merge_batch", "merge_batch"]
             .iter()
@@ -197,7 +204,7 @@ fn age(item: &Task) -> i64 {
 /// Eligible items in launch order: PR work, then CI fixes, then the rest; higher priority,
 /// then older, first. Optional honest-ready groups override all other data; legacy context
 /// guard facts also exclude reconcilable items before the claim activity runs.
-fn eligible(ready: &Value, runs: &[Run]) -> Option<Vec<Task>> {
+pub(super) fn eligible(ready: &Value, runs: &[Run]) -> Option<Vec<Task>> {
     validate_ready(ready).ok()?;
     let excluded: BTreeSet<&str> = ["needs_reconcile", "in_progress"]
         .iter()
@@ -212,6 +219,7 @@ fn eligible(ready: &Value, runs: &[Run]) -> Option<Vec<Task>> {
         .collect();
     items.retain(|i| {
         !excluded.contains(i.key.as_str())
+            && i.fields.get("merged_on_default") != Some(&Value::Bool(true))
             && !reconcile(i)
             && i.state.as_deref().is_none_or(|s| s == "open")
             && !runs.iter().any(|r| r.active() && r.holds(&i.key))
@@ -229,7 +237,7 @@ fn eligible(ready: &Value, runs: &[Run]) -> Option<Vec<Task>> {
 pub fn pick(ready: &Value, runs: &[Run], _policy: &Policy) -> Option<Task> {
     eligible(ready, runs)?.into_iter().next()
 }
-fn related(item: &Task, batch: &[Task]) -> bool {
+pub(super) fn related(item: &Task, batch: &[Task]) -> bool {
     batch.iter().any(|member| {
         family(&item.key) == family(&member.key)
             || item
@@ -269,7 +277,10 @@ pub fn pick_batch(ready: &Value, runs: &[Run], policy: &Policy) -> Vec<Task> {
 pub(super) fn form_batches(
     ready: &Value,
     runs: &[Run],
+    max_items: usize,
 ) -> Result<(Vec<Vec<Task>>, Vec<Task>), String> {
+    use super::batch_admission::{MAX_ITEMS, MIN_ITEMS};
+    let max_items = max_items.clamp(MIN_ITEMS, MAX_ITEMS);
     validate_ready(ready)?;
     let mut rest = eligible(ready, runs).unwrap_or_default();
     let mut seen = BTreeSet::new();
@@ -288,13 +299,15 @@ pub(super) fn form_batches(
         group.sort_by(by_priority);
         while !group.is_empty() {
             // Keep enough candidates for a second batch when the last split would strand them.
-            let limit = if (21..25).contains(&group.len()) {
-                group.len() - 5
+            let limit = if group.len() >= 2 * MIN_ITEMS
+                && (1..MIN_ITEMS).contains(&group.len().saturating_sub(max_items))
+            {
+                group.len() - MIN_ITEMS
             } else {
-                20
+                max_items
             };
             let mut batch = take_related(&mut group, limit);
-            if batch.len() >= 5 {
+            if batch.len() >= MIN_ITEMS {
                 batch.sort_by(by_priority);
                 batches.push(batch);
             } else {
@@ -336,7 +349,7 @@ mod form_tests {
             role: "implement".into(),
             ..Run::default()
         }];
-        let (batches, unbatched) = form_batches(&json!({"items":items}), &runs).unwrap();
+        let (batches, unbatched) = form_batches(&json!({"items":items}), &runs, 20).unwrap();
         assert!(unbatched.is_empty());
         assert_eq!(batches[0][0].key, "demo:GAMMA-0");
         assert!(batches.iter().all(|batch| (5..=20).contains(&batch.len())));

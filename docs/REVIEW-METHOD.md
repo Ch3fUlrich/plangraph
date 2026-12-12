@@ -107,3 +107,59 @@ scope. Stamped scopes are evaluated against current project/phase policy.
 | Malformed input | `review_scope` provided when `role != "review"` | `SpawnRefused` (exit code 2 at spawn admission) | `review_scope only valid for role=review` |
 | Malformed input | Unknown field name in settings override | `SettingsError` / `ValueError` | `<name>: unknown review_method setting` |
 
+## Review in parts
+
+`plangraph review` uses one pinned comparison. The manifest records the base,
+head, scopes, and patch digests. The default file scope is limited to 400 added
+plus deleted lines and 12 changed files. Approved families review every scope.
+An integration scope checks changed contracts against callers and readers
+outside their file scopes. Findings are deduplicated and each needs a check
+against the pinned checkout before it is passed to the writer.
+
+The 400-line limit is informed by Cisco and SmartBear's field study of human
+reviews. Magistrate's delegation prompt specifies groups of one to five related
+files. The EMNLP 2025 experiment isolates context length from retrieval and
+shows that length alone can reduce performance on tasks including coding.
+These sources inform the planning defaults. They give no runtime measurement
+for this implementation.
+[Cisco and SmartBear case study](https://static0.smartbear.co/support/media/resources/cc/book/code-review-cisco-case-study.pdf), [Magistrate, Appendix B](https://openreview.net/attachment?id=V9pJJy2uRc&name=pdf), [Context Length Alone Hurts LLM Performance Despite Perfect Retrieval](https://aclanthology.org/2025.findings-emnlp.1264/)
+
+Use `plangraph review --report` to read wall time, the slowest part, reviewer
+families, findings by severity and part, and repeated seats. Select a head with
+`--head SHA` or a run directory with `--state PATH`. A comparison receipt can
+show HIGH findings absent from the split review. Missing comparison results
+remain visible as incomplete evidence.
+
+The rollout targets 25 minutes for a large split review. Evaluate the first
+three completed heads against their full-diff comparison before drawing a
+quality conclusion. Inspect any additional HIGH against the pinned code.
+
+A join requires authenticated serving witnesses. The current Rust launcher
+does not attach a response-side witness for the configured OpenCode Go legs.
+Their split groups remain unaccepted until those witnesses are available.
+
+## Review a connected component
+
+Build a SCIP index for the commit under review and run `pg-ctx nav-build --commit HEAD --scip FILE`.
+Pass the reported index identity and the paths in scope to
+`plangraph review-pack HEAD INDEX_ID COMPONENT PATH...`. The command reads the
+committed `properties/COMPONENT.toml` alongside the index. Each component declares
+`entry_points` and `invariants` as arrays of strings. The pack includes direct
+callees and callers up to two levels away. Every line is a JSON slice of at most
+256 KiB, including its newline, with the commit, index identity, component, slice number
+and rows. Paths without SCIP coverage cause a refusal so a syntax-only index cannot
+silently omit the call relationships.
+
+Use `plangraph test-vacuity BASE HEAD TEST_FILE -- COMMAND [ARG...]` with a
+command that selects the changed test. It accepts `cargo test` with a libtest
+summary or a command that exits 1 when its assertion fails.
+The command verifies that the file changed, runs the test at the committed head,
+then copies that file into an isolated checkout of the base and runs the same command again.
+Exit 0 means the test distinguishes the head from the base, exit 1 means it passes
+on both, and exit 2 means the comparison is inconclusive. Pass `--mutation` before
+a controlled mutation commit to compare the same test even when that commit
+changes only the production code.
+
+For a native writer verdict, finish each finding with ` - ENTRY POINT path:line`
+and cite the caller or command that triggers the behavior. A malformed or missing
+entry point causes the verdict to be rejected.

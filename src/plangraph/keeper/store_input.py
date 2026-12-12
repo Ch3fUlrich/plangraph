@@ -110,10 +110,13 @@ class InputMixin:
 
     @staticmethod
     def _check_criteria_amendment(item, fields, amendment):
+        """Require both audit fields when an edit changes the stored criteria."""
         if "done_criteria" in fields and fields["done_criteria"] != item["done_criteria"]:
-            for name in _CRITERIA_AMENDMENT_FIELDS:
-                if name not in amendment:
-                    raise Refused("validation", f"{name} is required when done_criteria changes")
+            missing = [name for name in _CRITERIA_AMENDMENT_FIELDS if name not in amendment]
+            if missing:
+                fields = ", ".join(missing)
+                verb = "is" if len(missing) == 1 else "are"
+                raise Refused("validation", f"{fields} {verb} required when done_criteria changes")
 
     def _record_criteria_amendment(self, seq, principal, item, fields, amendment, now):
         original = item.get("done_criteria")

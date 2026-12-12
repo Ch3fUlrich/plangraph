@@ -1,6 +1,6 @@
 use super::*;
 use std::{
-    io::{BufRead, BufReader, Read, Write},
+    io::{self, Read, Write},
     net::TcpListener,
     os::unix::fs::OpenOptionsExt,
     sync::mpsc,
@@ -9,7 +9,8 @@ use std::{
 
 pub(super) const WATCHDOG: Duration = Duration::from_secs(30);
 pub(super) const REQUEST_TIMEOUT: Duration = Duration::from_secs(15);
-const OLD_REQUEST_TIMEOUT: Duration = Duration::from_millis(100);
+const OLD_REQUEST_TIMEOUT: Duration = Duration::from_secs(2);
+const SLOW_REPLY_DELAY: Duration = Duration::from_millis(300);
 
 #[test]
 fn loopback_validation_accepts_only_local_hosts() {
@@ -61,30 +62,32 @@ fn run(reply: [&str; 2], hold: bool, write: bool, slow: Option<Duration>) -> Res
     assert!(client.agent.config().proxy().is_none());
     std::fs::remove_file(path).unwrap();
     let [status, body] = reply.map(str::to_owned);
+    let early_timeout = slow.is_some_and(|budget| budget < timeout);
     let (done, complete) = mpsc::channel();
     let (read_request, request_read) = mpsc::channel();
     let server = thread::spawn(move || {
         let fixture = Http::fixture_exchanges(listener, complete);
-        let mut stream = fixture.accept();
-        let mut reader = BufReader::new(&mut stream);
-        let mut bytes = Vec::new();
-        while !bytes.ends_with(b"\r\n\r\n") {
-            assert_ne!(reader.read_until(b'\n', &mut bytes).unwrap(), 0);
-        }
-        let headers = String::from_utf8(bytes).unwrap().to_lowercase();
+        let Some(mut stream) = fixture.accept_until_complete() else {
+            assert!(early_timeout, "missing fixture request");
+            return;
+        };
+        let (headers, payload) = match Http::read_fixture_request(&mut stream) {
+            Err(error)
+                if early_timeout
+                    && matches!(
+                        error.kind(),
+                        io::ErrorKind::UnexpectedEof | io::ErrorKind::ConnectionReset
+                    ) =>
+            {
+                return;
+            }
+            result => result.unwrap(),
+        };
         assert!(headers.contains("omnigraph-http-api: 0.13\r\n"));
         assert!(headers.contains(&format!(
             "authorization: bearer local-{}\r\n",
             std::process::id()
         )));
-        let length: usize = headers
-            .lines()
-            .find_map(|l| l.strip_prefix("content-length: "))
-            .unwrap()
-            .parse()
-            .unwrap();
-        let mut payload = vec![0; length];
-        reader.read_exact(&mut payload).unwrap();
         let payload: Value = serde_json::from_slice(&payload).unwrap();
         assert_eq!(payload["params"]["project"], "global");
         assert_eq!(payload["params"]["count"], 1);
@@ -105,8 +108,13 @@ fn run(reply: [&str; 2], hold: bool, write: bool, slow: Option<Duration>) -> Res
                     "HTTP/1.1 {status}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
                     body.len()
                 );
-                if slow.is_some() {
-                    thread::sleep(Duration::from_millis(300));
+                if early_timeout {
+                    // Release on the client's response deadline or on a fixture bound well before
+                    // the global watchdog. The latter still returns success if the client ignores
+                    // its response budget, so the timeout assertion catches that regression.
+                    fixture.wait_for_completion(Duration::from_secs(10));
+                } else if slow.is_some() {
+                    thread::sleep(SLOW_REPLY_DELAY);
                 }
                 let sent = stream.write_all(response.as_bytes());
                 // The short-budget client can close before the delayed reply is sent.
@@ -135,10 +143,13 @@ fn run(reply: [&str; 2], hold: bool, write: bool, slow: Option<Duration>) -> Res
     } else {
         client.query(&request)
     };
-    let received = request_read.recv_timeout(WATCHDOG);
     let _ = done.send(());
     server.join().unwrap();
-    received.expect("fixture did not read the request");
+    if slow != Some(Duration::from_nanos(1)) {
+        request_read
+            .recv_timeout(WATCHDOG)
+            .expect("fixture did not read the request");
+    }
     result
 }
 
@@ -185,6 +196,12 @@ fn success_survives_a_slow_server() {
 #[test]
 fn old_client_budget_expires_before_slow_success() {
     let result = slow_query(OLD_REQUEST_TIMEOUT);
+    assert!(matches!(result, Err(Error::Outage)));
+}
+
+#[test]
+fn client_budget_can_expire_before_connecting() {
+    let result = slow_query(Duration::from_nanos(1));
     assert!(matches!(result, Err(Error::Outage)));
 }
 

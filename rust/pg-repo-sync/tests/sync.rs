@@ -2,80 +2,12 @@
 #[path = "../../test_support/python.rs"]
 mod test_python;
 
-use std::{
-    fs,
-    path::Path,
-    process::{Command, Output},
-};
-fn git(repo: &Path, args: &[&str]) -> String {
-    let mut cmd = pg_worker_core::git_test_support::command(repo);
-    let out = cmd
-        .current_dir(repo)
-        .args([
-            "-c",
-            "user.name=Fixture",
-            "-c",
-            "user.email=test@example.invalid",
-            "-c",
-            "core.hooksPath=/dev/null",
-            "-c",
-            "commit.gpgsign=false",
-        ])
-        .args(args)
-        .env("GIT_COMMITTER_DATE", "2026-01-01T00:00:00Z")
-        .env("GIT_CONFIG_NOSYSTEM", "1")
-        .env("GIT_CONFIG_GLOBAL", "/dev/null")
-        .output()
-        .unwrap();
-    assert!(
-        out.status.success(),
-        "{}",
-        String::from_utf8_lossy(&out.stderr)
-    );
-    String::from_utf8(out.stdout).unwrap().trim().into()
-}
-fn fixture() -> tempfile::TempDir {
-    let tmp = tempfile::tempdir().unwrap();
-    #[cfg(unix)]
-    {
-        fs::create_dir(tmp.path().join("bin")).unwrap();
-        pg_worker_core::executable_test_support::write_executable(
-            tmp.path().join("bin/systemctl"),
-            "#!/bin/sh\nexit 0\n",
-        );
-    }
-    let seed = tmp.path().join("source");
-    fs::create_dir(&seed).unwrap();
-    git(&seed, &["init", "-qb", "main"]);
-    fs::write(seed.join("file"), "one").unwrap();
-    git(&seed, &["add", "."]);
-    git(&seed, &["commit", "-qm", "one"]);
-    git(tmp.path(), &["clone", "-q", "source", "checkout"]);
-    fs::write(seed.join("file"), "two").unwrap();
-    git(&seed, &["commit", "-qam", "two"]);
-    tmp
-}
-/// pg-repo-sync with the fixture as HOME and an empty XDG config home, so its Git calls
-/// (which drop inherited GIT_* variables) never read the host's global Git config.
-fn sync_command(cwd: &Path) -> Command {
-    let mut cmd = Command::new(env!("CARGO_BIN_EXE_pg-repo-sync"));
-    cmd.current_dir(cwd)
-        .env("HOME", cwd)
-        .env("XDG_CONFIG_HOME", cwd.join(".config"))
-        .env_remove("PG_REPO_SYNC_TIMEOUT_SECS")
-        .env(
-            "PATH",
-            format!(
-                "{}:{}",
-                cwd.join("bin").display(),
-                std::env::var("PATH").unwrap()
-            ),
-        );
-    cmd
-}
-fn run(cwd: &Path, args: &[&str]) -> Output {
-    sync_command(cwd).args(args).output().unwrap()
-}
+use std::{fs, path::Path, process::Command};
+#[path = "support/sync.rs"]
+mod support;
+#[cfg(unix)]
+use support::write_systemctl;
+use support::{fixture, git, run, sync_command};
 #[test]
 fn all_five_reasons_and_explicit_label() {
     for reason in [
@@ -211,8 +143,8 @@ fn bounded_status_continues_to_next_repository() {
     );
     // Healthy system and user discovery calls can consume more wall time
     // together than the deadline for one stuck Git command.
-    pg_worker_core::executable_test_support::write_executable(
-        bin.join("systemctl"),
+    write_systemctl(
+        tmp.path(),
         "#!/bin/sh\nsleep 0.4\ncase \"$*\" in *list-units*) echo fixture.service;; esac\nexit 0\n",
     );
     git(tmp.path(), &["clone", "-q", "source", "next"]);
@@ -257,7 +189,7 @@ fn live_unit_checkout_is_reported_and_unchanged() {
     let tmp = fixture();
     let bin = tmp.path().join("bin");
     fs::create_dir_all(&bin).unwrap();
-    pg_worker_core::executable_test_support::write_executable(bin.join("systemctl"), format!("#!/bin/sh\ncase \"$*\" in *list-units*) echo 'keeper.service loaded active running Keeper';; *show*) echo '{}';; esac\n", tmp.path().join("checkout").display()));
+    write_systemctl(tmp.path(), format!("#!/bin/sh\ncase \"$*\" in *list-units*) echo 'keeper.service loaded active running Keeper';; *show*) echo '{}';; esac\n", tmp.path().join("checkout").display()));
     let before = git(&tmp.path().join("checkout"), &["rev-parse", "HEAD"]);
     let out = sync_command(tmp.path())
         .args(["--repo", "checkout"])
@@ -309,8 +241,8 @@ fn systemd_optional_and_home_directories_do_not_disable_sync() {
             }
             _ => value.into(),
         };
-        pg_worker_core::executable_test_support::write_executable(
-            tmp.path().join("bin/systemctl"),
+        write_systemctl(
+            tmp.path(),
             r#"#!/bin/sh
 case "$1:$2:$3" in
     --user:list-units:*) echo 'other.service loaded active running Other';;
@@ -338,7 +270,7 @@ esac
 fn unreadable_unit_protection_fails_closed_with_nonzero_exit() {
     for script in ["exit 1", "case \"$*\" in *list-units*) echo 'bad.service loaded active running Bad';; *show*) echo '/no-such-pg-repo-sync-directory';; esac"] {
         let tmp = fixture();
-        fs::write(tmp.path().join("bin/systemctl"), format!("#!/bin/sh\n{script}\n")).unwrap();
+        write_systemctl(tmp.path(), format!("#!/bin/sh\n{script}\n"));
         let before = git(&tmp.path().join("checkout"), &["rev-parse", "origin/main"]);
         let out = run(tmp.path(), &["--repo", "checkout"]);
         assert_eq!(out.status.code(), Some(1));
@@ -484,7 +416,7 @@ fn external_live_unit_checkout_is_listed_and_protected() {
     let tmp = fixture();
     git(tmp.path(), &["clone", "-q", "source", "caller"]);
     let hooks = tmp.path().join("checkout");
-    fs::write(tmp.path().join("bin/systemctl"), format!("#!/bin/sh\ncase \"$*\" in *list-units*) echo 'keeper.service loaded active running Keeper';; *show*) echo '{}';; esac\n", hooks.display())).unwrap();
+    write_systemctl(tmp.path(), format!("#!/bin/sh\ncase \"$*\" in *list-units*) echo 'keeper.service loaded active running Keeper';; *show*) echo '{}';; esac\n", hooks.display()));
     let before = git(&hooks, &["rev-parse", "HEAD"]);
     let out = run(tmp.path(), &["--repo", "caller"]);
     assert!(out.status.success(), "{:?}", out);
@@ -503,7 +435,7 @@ fn external_unit_executable_checkout_is_listed_and_protected() {
     git(tmp.path(), &["clone", "-q", "source", "caller"]);
     let hooks = tmp.path().join("checkout");
     fs::write(hooks.join("daemon"), "fixture executable").unwrap();
-    fs::write(tmp.path().join("bin/systemctl"), format!("#!/bin/sh\ncase \"$*\" in *list-units*) echo 'keeper.service loaded active running Keeper';; *WorkingDirectory*) echo /;; *ExecStart*) echo '{{ path={}/daemon ; argv[]={}/daemon ; }}';; esac\n", hooks.display(), hooks.display())).unwrap();
+    write_systemctl(tmp.path(), format!("#!/bin/sh\ncase \"$*\" in *list-units*) echo 'keeper.service loaded active running Keeper';; *WorkingDirectory*) echo /;; *ExecStart*) echo '{{ path={}/daemon ; argv[]={}/daemon ; }}';; esac\n", hooks.display(), hooks.display()));
     let before = git(&hooks, &["rev-parse", "HEAD"]);
     let out = run(tmp.path(), &["--repo", "caller"]);
     assert!(out.status.success(), "{:?}", out);

@@ -65,37 +65,6 @@ def test_local_selection_always_includes_repository_policy_tests(tmp_path, chang
     assert module.select_tests(tmp_path, [changed], local=True, files_only=True,
                                within=['tests/test_spawner_utf8.py'])['tests'] == ['tests/test_spawner_utf8.py']
 
-def test_ci_uses_affected_on_every_non_full_event_and_has_no_nightly_full_run():
-    import yaml
-
-    workflow = yaml.safe_load((Path(__file__).resolve().parents[1]
-                              / ".github/workflows/tests.yml").read_text())
-    # pytest job runs all affected tests
-    pytest_steps = workflow["jobs"]["pytest"]["steps"]
-    pytest_checkout = next(s for s in pytest_steps if s.get("uses") == "actions/checkout@v4")
-    assert pytest_checkout["with"]["fetch-depth"] == 0
-    pytest_cmd = next(s["with"]["command"] for s in pytest_steps if s.get("name", "").startswith("pytest"))
-    # Every event that is not the merge candidate, a push to main included, runs the affected selection.
-    assert '[ "${{ needs.select.outputs.full }}" != "true" ]' in pytest_cmd and 'pull_request' not in pytest_cmd
-    assert 'tools/affected_tests.py --base "$BASE_SHA" --run -n auto' in pytest_cmd
-    assert 'python -m pytest -q -n auto' in pytest_cmd
-
-    # pytest-postgres job restricts affected tests via --within
-    pg_steps = workflow["jobs"]["pytest-postgres"]["steps"]
-    pg_checkout = next(s for s in pg_steps if s.get("uses") == "actions/checkout@v4")
-    assert pg_checkout["with"]["fetch-depth"] == 0
-    pg_cmd = next(s["with"]["command"] for s in pg_steps if s.get("name", "").startswith("pytest"))
-    assert '[ "${{ needs.select.outputs.full }}" != "true" ]' in pg_cmd and 'pull_request' not in pg_cmd
-    assert '--within tests/contract tests/test_keeper_pg_unit.py tests/test_keeper_pg_parity.py tests/test_keeper_pg_copy.py tests/test_projector_ddl.py tests/test_worker_claim.py tests/test_claim_parity_dispatch.py $FILES' in pg_cmd
-    assert 'tools/affected_tests.py --base "$BASE_SHA"' in pg_cmd
-    # On a full run, the full PG set also includes claim contract coverage.
-    assert 'tests/test_projector_ddl.py tests/test_worker_claim.py tests/test_claim_parity_dispatch.py $FILES' in pg_cmd
-    assert 'python -m pytest -q -n auto --dist loadgroup --durations=30 tests/contract tests/test_keeper_pg_unit.py tests/test_keeper_pg_parity.py tests/test_keeper_pg_copy.py' in pg_cmd
-
-    # PyYAML's YAML 1.1 loader treats the GitHub key `on` as boolean True. The full suite runs once, at the
-    # merge into main: no nightly schedule runs it a second time.
-    assert "schedule" not in workflow.get("on", workflow.get(True))
-
 
 def test_missing_pytest_has_named_fix(tmp_path, monkeypatch, capsys):
     import sys
@@ -212,3 +181,55 @@ def test_empty_affected_selection_never_invokes_default_collection(tmp_path, mon
     monkeypatch.setattr(affected.subprocess, 'run', lambda *a, **k: pytest.fail('empty selection started pytest'))
     monkeypatch.setattr(sys, 'argv', ['affected_tests.py', '--base', 'HEAD', '--changed', 'docs/a.md', '--run'])
     assert affected.main(root=tmp_path) == 0
+
+
+def _split_full_branches(command):
+    """Split a bounded-step command at its `if [ "${{ needs.select.outputs.full }}" != "true" ]; then` branches."""
+    marker = 'if [ "${{ needs.select.outputs.full }}" != "true" ]; then'
+    assert marker in command
+    _, tail = command.split(marker, 1)
+    if '\nelse\n' in tail:
+        non_full, rest = tail.split('\nelse\n', 1)
+        full = rest.rsplit('\nfi', 1)[0]
+    else:
+        non_full, full = tail.split('\nfi', 1)
+    return non_full, full
+
+
+def test_the_merge_candidate_runs_the_push_entry():
+    import re
+    import yaml
+
+    workflow = yaml.safe_load((Path(__file__).resolve().parents[1]
+                              / ".github/workflows/tests.yml").read_text())
+    for job in ("pytest", "pytest-postgres"):
+        steps = [s for s in workflow["jobs"][job]["steps"]
+                 if s.get("name", "").startswith("pytest (affected_tests.py run")]
+        assert len(steps) == 1, (job, [s.get("name") for s in workflow["jobs"][job]["steps"]])
+        command = steps[0]["with"]["command"]
+        for line in command.splitlines():
+            if "python -m pytest" in line:
+                assert "--collect-only" in line, (job, line)
+        non_full, full = _split_full_branches(command)
+        assert "tools/affected_tests.py" in non_full and "tools/affected_tests.py" in full
+        assert "--full" not in non_full and "--full" in full
+        assert "--run -n auto --maxfail 10" in non_full and "--run -n auto --maxfail 10" in full
+        if job == "pytest-postgres":
+            non_full_within = re.search(r"--within\s+(.*?)\s+--run\b", non_full).group(1).split()
+            full_within = re.search(r"--within\s+(.*?)\s+--run\b", full).group(1).replace("--full", "").split()
+            assert non_full_within == full_within
+
+
+@pytest.mark.parametrize("job", ["pytest", "pytest-postgres"])
+def test_the_full_and_the_push_run_share_one_environment(job):
+    import yaml
+
+    workflow = yaml.safe_load((Path(__file__).resolve().parents[1]
+                              / ".github/workflows/tests.yml").read_text())
+    job_def = workflow["jobs"][job]
+    assert "PYTEST_SHARD" in job_def["env"]
+    steps = [s for s in job_def["steps"]
+             if s.get("name", "").startswith("pytest (affected_tests.py run")]
+    assert len(steps) == 1
+    assert steps[0]["uses"] == "./.github/actions/bounded-step"
+    assert steps[0]["env"]["BASE_SHA"] == "${{ needs.select.outputs.base }}"

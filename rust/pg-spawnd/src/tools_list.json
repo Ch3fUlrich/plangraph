@@ -52,6 +52,10 @@
     "bench_db": {
      "type": "string"
     },
+    "verbose": {
+     "description": "Return the full run record",
+     "type": "boolean"
+    },
     "card": {
      "properties": {
       "cwd": {
@@ -172,6 +176,10 @@
   "description": "Check the status of spawned agent jobs",
   "inputSchema": {
    "properties": {
+    "verbose": {
+     "description": "Return the full run record",
+     "type": "boolean"
+    },
     "job_id": {
      "description": "Specific job ID to query (omit for all jobs)",
      "type": "string"
@@ -200,6 +208,15 @@
      "description": "Configured native run host",
      "type": "string"
     },
+    "add_items": {
+     "description": "Additional claimed plan-item keys",
+     "type": "array",
+     "items": {"type": "string"}
+    },
+    "decision": {
+     "description": "Routing decision for added keys",
+     "type": "string"
+    },
     "message": {
      "description": "Steering message or instructions",
      "type": "string"
@@ -215,6 +232,10 @@
   "description": "Cancel an active running job",
   "inputSchema": {
    "properties": {
+    "verbose": {
+     "description": "Return the full run record",
+     "type": "boolean"
+    },
     "job_id": {
      "description": "Target job ID to cancel",
      "type": "string"
@@ -475,6 +496,10 @@
   "description": "Card-based agent result",
   "inputSchema": {
    "properties": {
+    "verbose": {
+     "description": "Return the full run record",
+     "type": "boolean"
+    },
     "card": {
      "type": "object"
     },

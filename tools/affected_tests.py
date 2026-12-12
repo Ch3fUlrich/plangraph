@@ -243,11 +243,11 @@ def changed_bindings(before, after):
     return None if changed & {"*", "__all__", "__getattr__"} else changed
 
 
-def dependency_graph(texts, *, local=False, init_changes=None):
-    """Reverse imports plus static module launches and tool-script consumers."""
+def dependency_graph(texts, *, local=False, init_changes=None, missing=()):
+    """Reverse imports and launches, resolving references to missing modules when supplied."""
     modules = {}
     tool_aliases = {}
-    for rel in texts:
+    for rel in (*missing, *texts):
         p = Path(rel)
         if p.suffix != ".py":
             continue
@@ -279,7 +279,7 @@ def dependency_graph(texts, *, local=False, init_changes=None):
             names.append(prefix)
         return names
 
-    tool_paths = [rel for rel in texts if rel.startswith("tools/")]
+    tool_paths = [rel for rel in (*missing, *texts) if rel.startswith("tools/")]
     for rel, text in texts.items():
         names = []
         launches = []
@@ -410,6 +410,18 @@ def base_dependency_graph(root, base, head):
     return dependency_graph(texts)
 
 
+def deleted_test_consumers(reverse, path, texts):
+    """Return surviving Python tests reachable from a deleted path or one of its importers."""
+    seen, pending = set(), [path]
+    while pending:
+        current = pending.pop()
+        if current not in seen:
+            seen.add(current)
+            pending.extend(reverse.get(current, ()))
+    return {p for p in seen if p in texts and p.startswith("tests/")
+            and Path(p).name.startswith("test_") and not p.startswith("tests/browser/")}
+
+
 def selection_plan(selected, within, reason, *, bounded=False, priority=(), direct=(), required=()):
     tests = filter_within(sorted(selected), within)
     plan = {"tests": tests, "reason": reason}
@@ -441,7 +453,9 @@ def select_tests(root, changed, within=None, *, files_only=False, local=False,
                 if p.is_file() and (p.suffix == ".py" or folder == "tools" and p.suffix == ".sh"):
                     texts[p.relative_to(root).as_posix()] = p.read_text(encoding="utf-8")
         init_changes = initializer_changes(root, changed, texts, base, head) if local else {}
-        reverse = dependency_graph(texts, local=local, init_changes=init_changes)
+        missing = sorted({p for p in changed if p.endswith(".py") and p not in texts
+                          and p.startswith(("src/", "tests/", "tools/"))}) if local and files_only else ()
+        reverse = dependency_graph(texts, local=local, init_changes=init_changes, missing=missing)
     except (SyntaxError, UnicodeError, OSError) as exc:
         if files_only:
             return {"tests": [], "reason": "graph unreadable: " + str(exc), "error": True}
@@ -494,26 +508,26 @@ def select_tests(root, changed, within=None, *, files_only=False, local=False,
         if p.parts[0] in {"src", "tests", "tools"} and path not in texts and p.suffix == ".py":
             if p.name == "conftest.py":
                 return fallback("deleted shared fixture")
+            if local and files_only and p.parts[0] == "tests" and p.name.startswith("test_"):
+                continue
             try:
                 if base_reverse is None:
                     base_reverse = base_dependency_graph(root, base, head)
-                for dep, consumers in base_reverse.items():
-                    reverse.setdefault(dep, set()).update(consumers)
             except (OSError, subprocess.SubprocessError, tarfile.TarError,
                     SyntaxError, UnicodeError):
                 return fallback("deleted module graph unreadable")
-            seen, todo = set(), [path]
-            while todo:
-                current = todo.pop()
-                if current not in seen:
-                    seen.add(current)
-                    todo.extend(reverse.get(current, ()))
-            hits = {s for s in seen if s in texts and s.startswith("tests/")
-                    and Path(s).name.startswith("test_") and not s.startswith("tests/browser/")}
+            hits = deleted_test_consumers(base_reverse, path, texts) | deleted_test_consumers(reverse, path, texts)
             hits.update(s for s, text in texts.items() if s.startswith("tests/")
                         and Path(s).name.startswith("test_") and not s.startswith("tests/browser/")
                         and (p.name in text or path in text))
-            if not hits:
+            if local and files_only:
+                unresolved = sorted(consumer for consumer in reverse.get(path, ()) if consumer in texts
+                                    and not deleted_test_consumers(reverse, consumer, texts))
+                if unresolved:
+                    return {"tests": [], "reason": f"deleted module {path} has unresolved importers: "
+                            + ", ".join(unresolved), "error": True}
+                required.update(hits)
+            elif not hits:
                 return fallback("deleted module importers unresolved")
             selected.update(hits)
             continue
@@ -636,8 +650,14 @@ def build_parser():
 
 
 def _main(root=None):
-    args = build_parser().parse_args()
+    parser = build_parser()
+    args = parser.parse_args()
     _RUN_MODE[:] = [args.run]
+    if args.full and args.local:
+        print("local preflight refuses the full suite; --full cannot be combined with --local", file=sys.stderr)
+        return 2
+    if not args.full and not args.base:
+        parser.error("--base is required unless --full is set")
     if root is None:
         root = Path(args.root).resolve() if args.root else Path(__file__).resolve().parents[1]
     else:
@@ -648,18 +668,24 @@ def _main(root=None):
             if not (root / w).exists():
                 print(f"unknown --within path: {w}", file=sys.stderr)
                 return 2
-    changed = args.changed
-    batch = None
-    pushed_range = os.environ.get("PLANGRAPH_PUSH_RANGE", "").split(":")
-    hook_selection = args.files_only and args.local and args.head and args.changed is None
-    if hook_selection and args.parts_union and "PLANGRAPH_PUSH_RANGE" not in os.environ:
-        batch = pushed_parts_files(root, args.base, args.head, union=True, standalone=True)
-    elif hook_selection and len(pushed_range) == 2 and pushed_range[1] == args.head:
-        batch = pushed_parts_files(root, pushed_range[0], args.head, union=args.parts_union)
-    if changed is None:
-        changed = batch[0] if batch else changed_files(root, args.base, args.head)
-    plan = select_tests(root, changed, within=args.within, files_only=args.files_only, local=args.local,
-                        base=args.base, head=args.head, keep_local_bound=args.keep_local_bound)
+    if args.full:
+        changed = []
+        batch = None
+        hook_selection = False
+        plan = {"tests": list(args.within) if args.within else ["tests"], "reason": "full run"}
+    else:
+        changed = args.changed
+        batch = None
+        pushed_range = os.environ.get("PLANGRAPH_PUSH_RANGE", "").split(":")
+        hook_selection = args.files_only and args.local and args.head and args.changed is None
+        if hook_selection and args.parts_union and "PLANGRAPH_PUSH_RANGE" not in os.environ:
+            batch = pushed_parts_files(root, args.base, args.head, union=True, standalone=True)
+        elif hook_selection and len(pushed_range) == 2 and pushed_range[1] == args.head:
+            batch = pushed_parts_files(root, pushed_range[0], args.head, union=args.parts_union)
+        if changed is None:
+            changed = batch[0] if batch else changed_files(root, args.base, args.head)
+        plan = select_tests(root, changed, within=args.within, files_only=args.files_only, local=args.local,
+                            base=args.base, head=args.head, keep_local_bound=args.keep_local_bound)
     # Preflight's timeout diagnostics parse the first combined output line.
     print(json.dumps(plan), flush=True)
     if hook_selection:
@@ -671,6 +697,8 @@ def _main(root=None):
         return 2
     if args.files_only and (plan.get('error') or any(not (root / path).is_file() for path in plan['tests'])):
         print('FAIL local-selection: cannot determine explicit test files; repair the graph or selection; full collection refused', file=sys.stderr)
+        if plan.get('error'):
+            print(plan['reason'], file=sys.stderr)
         return 1
     if args.within is not None and not plan["tests"]:
         print("no pg-affected tests")
@@ -751,16 +779,19 @@ def _main(root=None):
                         print(f"TIMED OUT: {nodeid}")
                 return result.returncode, recorded, workers
 
+            keeper_files = keeper_postgres_files(root, plan["tests"]) if args.local else []
+            primary = [path for path in plan["tests"] if path not in keeper_files]
             hashes = [tree_hash(root)]
-            code, first, _ = pytest([*parallel, "--durations=30", *quiet, *([] if args.loud else QUIET_DURATIONS),
-                                  *(["--maxfail", str(args.maxfail)] if args.maxfail else []),
-                                  *plan["tests"]])
+            code, first = 0, {}
+            if primary:
+                code, first, _ = pytest([*parallel, "--durations=30", *quiet, *([] if args.loud else QUIET_DURATIONS),
+                                        *(["--maxfail", str(args.maxfail)] if args.maxfail else []), *primary])
             print(f"affected wall seconds: {time.monotonic() - start:.3f}")
             failed = sorted(nodeid for nodeid, outcome in first.items() if outcome == "failed")
             # A timed-out test is never rerun (each rerun would spend its whole budget again).
             timed_out = sorted(nodeid for nodeid, outcome in first.items() if outcome == "timeout")
             # Exit 1 only: a collection or usage error (2, 3, 4) is not a test failure.
-            if code == 1 and 0 < len(failed) <= MAX_RERUN_FAILURES:
+            if code == 1 and not os.environ.get("PG_AFFECTED_SINGLE_ATTEMPT") and 0 < len(failed) <= MAX_RERUN_FAILURES:
                 hashes.append(tree_hash(root))
                 serial = ["-n", "0"] if parallel else []
                 _, low, _ = pytest([*serial, *QUIET_FLAGS, *failed], capture=True)
@@ -773,11 +804,14 @@ def _main(root=None):
                 if flaky_only(failed, timed_out, labels, args.maxfail):
                     print(f"FLAKY-ONLY: {len(failed)} flaky test(s) do not fail the run")
                     code = 0
-            if args.require_tests and not code and not {"passed", "failed"}.intersection(first.values()):
-                code = 1
-            batches = [("pytest", code)]
-            if args.within is None and keeper_postgres_files(root, changed):
-                batches.append(("keeper-postgres", run_keeper_postgres(root, changed, env, runner=affected_postgres_runner(pytest))))
+            batches = [("pytest", code)] if primary else []
+            if keeper_files and not args.skip_postgres:
+                batches.append(("keeper-postgres", run_keeper_postgres(root, keeper_files, env,
+                                runner=affected_postgres_runner(pytest))))
+            if (args.require_tests and not {"passed", "failed"}.intersection(first.values())
+                    and all(result in (0, None) for _, result in batches)
+                    and not any(name == "keeper-postgres" and result == 0 for name, result in batches)):
+                batches.append(("executed-tests", 1))
             return report_batches(batches)
     return 0
 

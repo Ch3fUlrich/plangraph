@@ -25,25 +25,6 @@ WIN_CONDITION = ("vars.CI_SELF_HOSTED_WIN == '1' && "
                  "vars.CI_WIN_RUNNER_LABELS != '' && " + FORK_GUARD)
 
 
-def test_workstation_runners_require_opt_in_and_trusted_pr_with_hosted_fallback():
-    workflow = yaml.safe_load((ROOT / '.github/workflows/tests.yml').read_text())
-    expected = {'pytest', 'rust', 'rust-test', 'rust-worker', 'rust-spike', 'rust-windows'}
-    actual = set()
-    for name, job in workflow['jobs'].items():
-        runner = job['runs-on']
-        if name in expected:
-            actual.add(name)
-            windows = name == 'rust-windows'
-            labels = 'CI_WIN_RUNNER_LABELS' if windows else 'CI_LINUX_RUNNER_LABELS'
-            fallback = 'windows-latest' if windows else 'ubuntu-24.04'
-            condition = WIN_CONDITION if windows else LINUX_CONDITION
-            assert runner == (f"${{{{ {condition} && fromJSON(vars.{labels}) "
-                              f"|| '{fallback}' }}}}"), name
-        else:
-            assert runner == 'ubuntu-24.04', name
-    assert actual == expected
-
-
 def test_rust_windows_run_steps_use_bash():
     workflow = yaml.safe_load((ROOT / '.github/workflows/tests.yml').read_text())
     job = workflow['jobs']['rust-windows']
@@ -136,7 +117,7 @@ def test_unsharded_collection_check_rejects_empty_suite(tmp_path, job):
                                           ('push', ['tests'], 0)]:
             plan = {'tests': selected}
             (tmp_path / 'tools/affected_tests.py').write_text(
-                'import sys\nassert sys.argv[1:] == ["--base", "base-sha"]\n'
+                'import sys\nassert sys.argv[1:] == ["--base", "base-sha", "--local", "--files-only", "--keep-local-bound"]\n'
                 f'print({json.dumps(plan)!r})\n')
             command = step['run'].replace('${{ github.event_name }}', event).replace('${{ needs.select.outputs.full }}', 'false')
             env = workflow_env(tmp_path, RUNNER_TEMP=str(tmp_path), BASE_SHA='base-sha')
@@ -286,7 +267,7 @@ def test_sqlite_pytest_step_records_telemetry_and_slowest_tests_and_has_headroom
     workflow = yaml.safe_load((ROOT / '.github/workflows/tests.yml').read_text())
     job = workflow['jobs']['pytest']
     assert job['timeout-minutes'] >= 30
-    step = next(s for s in job['steps'] if s.get('name') == 'pytest')
+    step = next(s for s in job['steps'] if 'PYTEST_SHARD_TELEMETRY_OUT' in s.get('env', {}))
     assert step['timeout-minutes'] >= 25
     assert int(step['with']['seconds']) >= 1485
     assert step['env']['PYTEST_SHARD_SLOWEST_OUT'] == '${{ runner.temp }}/pytest-slowest.txt'

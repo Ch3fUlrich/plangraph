@@ -1,0 +1,1 @@
+- Retire the unused Python landing decision module. CI verifies landing evidence with `plangraph land-train go-verify`.

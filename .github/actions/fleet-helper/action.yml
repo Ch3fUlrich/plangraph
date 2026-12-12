@@ -1,0 +1,88 @@
+name: Fleet projection helper
+description: Take the release pg-spawnd that the job helper built for this exact tree if it is there after the time the caller's other setup takes, else build it in this job
+inputs:
+  shared:
+    description: "true when the full run's helper job builds the binary"
+    required: true
+outputs:
+  cache-hit:
+    description: Whether the fallback build restored the exact Rust cache key
+    value: ${{ steps.restore.outputs.cache-hit }}
+runs:
+  using: composite
+  steps:
+    - name: Fetch the shared helper
+      if: inputs.shared == 'true'
+      id: download
+      continue-on-error: true
+      uses: actions/download-artifact@v4
+      with:
+        name: pg-spawnd-release
+        path: ${{ runner.temp }}/fleet-helper
+
+    - name: Give the shared build one short retry
+      if: steps.download.outcome == 'failure'
+      shell: bash
+      run: sleep 20
+
+    - name: Retry fetching the shared helper
+      if: steps.download.outcome == 'failure'
+      continue-on-error: true
+      uses: actions/download-artifact@v4
+      with:
+        name: pg-spawnd-release
+        path: ${{ runner.temp }}/fleet-helper
+
+    # The helper counts only when it was built from this checkout's tree: an artifact of another tree is never used.
+    - name: Take the shared helper
+      id: take
+      if: inputs.shared == 'true'
+      shell: bash
+      run: |
+        dir="$RUNNER_TEMP/fleet-helper"
+        if [ -s "$dir/pg-spawnd" ] && [ -s "$dir/tree" ]; then
+          if [ "$(cat "$dir/tree")" = "$(git rev-parse 'HEAD^{tree}')" ]; then
+            chmod +x "$dir/pg-spawnd"
+            if "$dir/pg-spawnd" --help >/dev/null; then
+              echo "ready=true" >> "$GITHUB_OUTPUT"
+              exit 0
+            fi
+            echo "::warning::the shared helper cannot run on this runner; building here"
+          else
+            echo "::warning::the shared helper was built from another tree; building here"
+          fi
+        else
+          echo "::warning::the shared helper did not arrive; building here"
+        fi
+    - name: Restore Rust cache for the helper build
+      id: restore
+      if: steps.take.outputs.ready != 'true'
+      uses: actions/cache/restore@v4
+      with:
+        path: |
+          ~/.cargo/registry
+          ~/.cargo/git
+          rust/target
+        key: rust-${{ runner.os }}-${{ hashFiles('rust/Cargo.lock', 'rust/Cargo.toml') }}
+        restore-keys: rust-${{ runner.os }}-
+    - name: Build fleet projection helper
+      if: steps.take.outputs.ready != 'true'
+      uses: ./.github/actions/bounded-step
+      with:
+        seconds: 465
+        command: cargo build -j 2 --release -p pg-spawnd --manifest-path rust/Cargo.toml
+
+    - name: Expose the fleet helper
+      shell: bash
+      env:
+        SHARED_HELPER_READY: ${{ steps.take.outputs.ready }}
+      run: |
+        set -euo pipefail
+        if [ "$SHARED_HELPER_READY" = true ]; then
+          dir="$RUNNER_TEMP/fleet-helper"
+        else
+          dir=$(realpath "${CARGO_TARGET_DIR:-$GITHUB_WORKSPACE/rust/target}/release")
+        fi
+        test -x "$dir/pg-spawnd"
+        echo "PLANGRAPH_TEST_FLEET_SPAWND=$dir/pg-spawnd" >> "$GITHUB_ENV"
+        echo "$dir" >> "$GITHUB_PATH"

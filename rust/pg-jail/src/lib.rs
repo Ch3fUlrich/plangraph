@@ -14,6 +14,8 @@
 //! Missing `rw`/`ro` paths and `deny_read` paths that overlap an allow entry
 //! are rejected before the ruleset is applied (fail closed).
 
+#![cfg(target_os = "linux")]
+
 use std::io;
 use std::path::{Path, PathBuf};
 

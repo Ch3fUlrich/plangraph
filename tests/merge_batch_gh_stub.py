@@ -145,10 +145,18 @@ elif ARGV[0] == "api":  # the REST calls the tool makes: add labels, update titl
                      "UI tests in headless Chromium", "Rust workspace on Linux: fmt, clippy, tests",
                      "Rust spawner and worker core tests on Windows", "Rust worker crate: fmt, clippy, tests",
                      "Rust replay spike tests", "ci-gate"]
-            names += [f"Python tests, SQLite keeper (shard {i} of 3)" for i in (1, 2, 3)]
+            names += [f"Python tests, general (shard {i} of 3)" for i in (1, 2, 3)]
             names += [f"Python tests, Postgres keeper: contract and storage (shard {i} of 3)" for i in (1, 2, 3)]
             names += [f"Rust workspace tests (shard {i} of 3)" for i in (1, 2, 3)]
             jobs = [{"name": n, "status": "completed", "conclusion": "success"} for n in names]
+            for job in jobs:
+                if job["name"].startswith("Python tests, general"):
+                    step = "pytest (affected_tests.py run)"
+                elif job["name"].startswith("Python tests, Postgres"):
+                    step = "pytest (affected_tests.py run, contract suite + keeper storage tests on Postgres)"
+                else:
+                    continue
+                job["steps"] = [{"name": step, "status": "completed", "conclusion": "success"}]
             run_match = re.search(r"/runs/(\d+)/", endpoint_get)
             if run_match:
                 jobs = S.get("run_jobs", {}).get(run_match[1], jobs)
@@ -156,8 +164,9 @@ elif ARGV[0] == "api":  # the REST calls the tool makes: add labels, update titl
         else:
             print(json.dumps({"workflow_runs": [run], "total_count": 1}))
         sys.exit(0)
-    method = opt("--method") or "GET"
-    endpoint = ARGV[ARGV.index("--method") + 2] if "--method" in ARGV else ""
+    method_flag = next((flag for flag in ("--method", "-X") if flag in ARGV), None)
+    method = opt(method_flag) or "GET"
+    endpoint = ARGV[ARGV.index(method_flag) + 2] if method_flag else ""
     fields = [ARGV[i + 1] for i, arg in enumerate(ARGV) if arg in ("-f", "-F")]
     target = re.fullmatch(r"repos/[^/]+/[^/]+/(issues|pulls)/(\d+)(/labels)?", endpoint)
     pr = S["prs"].get(target.group(2)) if target else None

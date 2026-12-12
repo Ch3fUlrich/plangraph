@@ -8,6 +8,7 @@ use crate::worktree::fast_check_stamp;
 use std::path::{Path, PathBuf};
 
 pub mod full;
+pub mod landing_gate;
 mod lane;
 pub use lane::{fetch_lane_receipt, is_lane_target, push_with_receipt};
 
@@ -86,6 +87,9 @@ pub fn render(head: &str, checks: &[Check]) -> String {
 /// well-formed `check <label> rc=0 wall=<s>` line; a truncated file is never green. Only the
 /// old one-word receipts (`green` or the bare sha) stay accepted without check lines.
 pub fn text_is_green(text: &str, head: &str) -> bool {
+    if receipt_tree(text).is_err() {
+        return false;
+    }
     let (mut heads, mut verdicts, mut checks) = (Vec::new(), Vec::new(), 0usize);
     for line in text.lines() {
         if let Some(found) = line.strip_prefix("head ") {
@@ -163,12 +167,62 @@ pub fn publish(repo: &Path, head: &str, checks: &[Check]) -> Result<PathBuf, Str
 pub fn publish_with_budget(
     repo: &Path, head: &str, checks: &[Check], budget: Option<BudgetOverrun>,
 ) -> Result<PathBuf, String> {
+    let text = render(head, checks) + &budget.map_or_else(String::new, |b| b.line() + "\n");
+    publish_text(repo, head, &text)
+}
+
+/// Publish the exact tree verified by the owned checkout, before optional budget metadata.
+pub fn publish_owned(
+    repo: &Path,
+    head: &str,
+    tree: &str,
+    checks: &[Check],
+    budget: Option<BudgetOverrun>,
+) -> Result<PathBuf, String> {
+    if object_id(repo, &format!("{head}^{{tree}}"))? != tree {
+        return Err(format!("receipt tree differs from commit {head}"));
+    }
+    let text = render(head, checks)
+        + &format!("tree {tree}\n")
+        + &budget.map_or_else(String::new, |b| b.line() + "\n");
+    publish_text(repo, head, &text)
+}
+
+/// Accept a legacy receipt or exactly one canonical tree row.
+fn receipt_tree(text: &str) -> Result<Option<&str>, String> {
+    let mut trees = text.lines().filter_map(|line| line.strip_prefix("tree "));
+    let tree = trees.next();
+    if tree.is_some_and(|tree| !full_oid(tree)) || trees.next().is_some() {
+        return Err("malformed receipt tree".into());
+    }
+    Ok(tree)
+}
+
+/// Verify a present tree binding against Git independently of the supplied receipt.
+fn bound_tree(repo: &Path, head: &str, text: &str) -> Result<(), String> {
+    if let Some(tree) = receipt_tree(text)? {
+        if tree != object_id(repo, &format!("{head}^{{tree}}"))? {
+            return Err(format!("receipt tree differs from commit {head}"));
+        }
+    }
+    Ok(())
+}
+
+/// Import an exact-head structured green receipt and publish it as a local push receipt.
+pub fn import_green(repo: &Path, head: &str, text: &str) -> Result<PathBuf, String> {
+    if !well_formed(text, head) || !text_is_green(text, head) {
+        return Err(format!("invalid transported receipt for {head}"));
+    }
+    bound_tree(repo, head, text)?;
+    publish_text(repo, head, text)
+}
+
+/// Write the same receipt into shared state and the parentless Git receipt ref.
+fn publish_text(repo: &Path, head: &str, text: &str) -> Result<PathBuf, String> {
     let stamp = fast_check_stamp(repo, head).map_err(|e| e.to_string())?;
     let _lock = crate::worktree::mutation_lock(repo).map_err(|e| e.to_string())?;
     let state = stamp.parent().ok_or("stamp directory missing")?;
     std::fs::create_dir_all(state).map_err(|e| e.to_string())?;
-    let text = render(head, checks);
-    let text = text + &budget.map_or_else(String::new, |b| b.line() + "\n");
     let mut file = tempfile::NamedTempFile::new_in(state).map_err(|e| e.to_string())?;
     std::io::Write::write_all(&mut file, text.as_bytes()).map_err(|e| e.to_string())?;
     file.persist(&stamp).map_err(|e| e.to_string())?;
@@ -178,7 +232,7 @@ pub fn publish_with_budget(
         return Ok(stamp);
     }
     let blob =
-        git_stdin(repo, &["hash-object", "-w", "--stdin"], &text).map_err(|e| e.to_string())?;
+        git_stdin(repo, &["hash-object", "-w", "--stdin"], text).map_err(|e| e.to_string())?;
     let tree = git_stdin(repo, &["mktree"], &format!("100644 blob {blob}\t{head}\n"))
         .map_err(|e| e.to_string())?;
     let commit = receipt_commit(repo, &tree, RECEIPT_MESSAGE, RECEIPT_IDENTITY)?;
@@ -214,11 +268,11 @@ fn well_formed(text: &str, name: &str) -> bool {
                 return false;
             }
             checks += 1;
-        } else if !is_budget(line) {
+        } else if !is_budget(line) && !line.starts_with("tree ") {
             return false;
         }
     }
-    heads == 1 && verdicts == 1 && checks > 0
+    heads == 1 && verdicts == 1 && checks > 0 && receipt_tree(text).is_ok()
 }
 
 /// The fixed message and identity of a receipt commit (`canonical_commit` accepts nothing else).
@@ -385,7 +439,11 @@ fn receipt_blob(repo: &Path, commit: &str, head: Option<&str>) -> Result<Vec<u8>
     match head {
         Some(head) if head != name => Err(format!("no receipt of {head} in {commit}")),
         Some(head) if !text_is_green(text, head) => Err(format!("receipt of {head} is not green")),
-        _ => Ok(bytes),
+        Some(head) => {
+            bound_tree(repo, head, text)?;
+            Ok(bytes)
+        }
+        None => Ok(bytes),
     }
 }
 
@@ -395,7 +453,7 @@ pub fn green(repo: &Path, head: &str) -> bool {
         return false;
     };
     match std::fs::read_to_string(stamp) {
-        Ok(text) => text_is_green(&text, head),
+        Ok(text) => text_is_green(&text, head) && bound_tree(repo, head, &text).is_ok(),
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
             notes_commit_green(repo, &local_receipt_ref(head), Some(head)).is_ok()
         }
@@ -410,6 +468,25 @@ mod fast_check_receipt_git;
 mod tests {
     use super::*;
     use crate::testutil::repo;
+
+    /// The transported result creates the same receipt ref used by the lane push gate.
+    #[test]
+    fn imported_exact_head_receipt_is_publishable() {
+        let (dir, head) = repo();
+        let text = render(
+            &head,
+            &[Check {
+                label: "fmt".into(),
+                rc: 0,
+                seconds: 0.0,
+            }],
+        );
+        assert!(import_green(dir.path(), &"f".repeat(40), &text).is_err());
+        assert!(import_green(dir.path(), &head, "green").is_err());
+        let path = import_green(dir.path(), &head, &text).unwrap();
+        assert_eq!(std::fs::read_to_string(path).unwrap(), text);
+        notes_commit_green(dir.path(), &local_receipt_ref(&head), Some(&head)).unwrap();
+    }
 
     pub(super) fn check(label: &str, rc: i32) -> Check {
         Check {

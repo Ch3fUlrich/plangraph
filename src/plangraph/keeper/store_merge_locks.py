@@ -15,6 +15,10 @@ _OWNER_MAX = 512
 _ACQUIRE_KEYS = frozenset(("owner", "ttl_s"))
 _RELEASE_KEYS = frozenset(("token", "owner"))
 _LAND_STEPS = ("evidence", "close_parts", "host_sync", "cleanup")
+# The deploy step sits between evidence and close_parts. It is journaled in the manifest, not in the cursor,
+# so the cursor range of existing databases (CHECK 0..4) and of trains already in flight stays valid.
+_DEPLOY_AFTER = _LAND_STEPS.index("close_parts")
+_DEPLOY_OUTCOMES = ("dry-run", "applied", "skipped")
 _STAGE_NAMES = frozenset(LANDING_STAGE_NAMES)
 _STAGE_SQL = files(__package__).joinpath("landing_stage_insert.sql").read_text(encoding="utf-8")
 _LIST_STAGE_SQL = files(__package__).joinpath("landing_stage_list.sql").read_text(encoding="utf-8")
@@ -80,11 +84,35 @@ def _saved_manifest(row):
 
 
 def _landing_data(row):
+    """Return the saved train and remaining settlement steps."""
+    manifest = _saved_manifest(row)
     return {"repo": row["repo"], "pr": row["pr"], "base": row["base"],
-            **_saved_manifest(row),
+            **manifest,
             "head": row["head"], "merge": row["merged"],
             "abandoned": bool(row["abandoned"]),
-            "open_steps": list(_LAND_STEPS[row["cursor"]:]) if row["merged"] else []}
+            "open_steps": _open_steps(row, manifest) if row["merged"] else []}
+
+
+def _open_steps(row, manifest):
+    """List pending settlement steps at the saved cursor."""
+    steps = list(_LAND_STEPS[row["cursor"]:])
+    if row["cursor"] <= _DEPLOY_AFTER and _deploy_pending(manifest):
+        steps.insert(_DEPLOY_AFTER - row["cursor"], "deploy")
+    return steps
+
+
+def _deploy_pending(manifest):
+    """Check whether this train was prepared with a deploy receipt requirement it still owes."""
+    return manifest.get("deploy_required", False) and "deploy" not in manifest
+
+
+def _deploy_receipt(value):
+    if not isinstance(value, dict) or set(value) - {"outcome", "plan"} or value.get("outcome") not in _DEPLOY_OUTCOMES:
+        raise Refused("validation", "deploy receipt needs an outcome of dry-run, applied or skipped")
+    plan = value.get("plan")
+    if plan is not None and (not isinstance(plan, str) or not re.fullmatch(r"[0-9a-f]{64}", plan)):
+        raise Refused("validation", "deploy receipt plan must be a sha256")
+    return {key: value[key] for key in ("outcome", "plan") if key in value}
 
 
 def _receipt_inputs(value, parts):
@@ -168,6 +196,23 @@ class MergeLocksMixin:
         if action in ("stage", "ci_timings", "timeline", "stage_day"):
             return self._landing_timing(principal, repo, action, body)
         self._require_role(principal, "router", "system")
+        if action == "preflight":
+            parts = _land_manifest(body)
+            pr = _land_number(body["pr"]) if body.get("pr") is not None else 0
+            problems = [f"{message} (run pg show {dep})" for message, dep in
+                        self._train_dependency_problems(repo, dict(pr=pr, parts=parts))]
+            adapter = self._adapter("spawner_records")
+            for part in parts:
+                number, head = part["pr"], part["head"]
+                if not part["items"]:
+                    problems.append(f"part #{number} has no Plan-Item (add a qualified trailer and update the PR)")
+                for key in part["items"]:
+                    try:
+                        require_train_review(adapter, key, head, part.get("review_runs", {}).get(key, ""))
+                    except (ValueError, OSError):
+                        problems.append(f"part #{number} lacks a keeper-bound review on {head} "
+                                        f"(run plangraph review --repo . --head {head} --item {key})")
+            return {"problems": problems}
         if action == "acquire":
             return self._lock_acquire(principal, repo, {"owner": body.get("owner"), "ttl_s": 1800}, now)
         if action == "release":
@@ -210,7 +255,7 @@ class MergeLocksMixin:
                 mode = body.get("mode", "train-pr-merge")
                 if mode not in LANDING_MODES:
                     raise Refused("validation", "invalid landing mode")
-                manifest = {"parts": parts, "batch_key": batch}
+                manifest = {"parts": parts, "batch_key": batch, "deploy_required": True}
                 if "mode" in body:
                     manifest["mode"] = mode
                 if "receipt_inputs" in body:
@@ -279,9 +324,23 @@ class MergeLocksMixin:
                 if "included" not in manifest:
                     raise Refused("conflict", "landing requires checked part outcomes")
                 step = body.get("step")
+                if step == "deploy":
+                    receipt = _deploy_receipt(body.get("deploy"))
+                    if row["cursor"] < _DEPLOY_AFTER:
+                        raise Refused("conflict", "landing cursor is out of order")
+                    if "deploy" in manifest:
+                        return _landing_data(row)
+                    if row["cursor"] != _DEPLOY_AFTER or not _deploy_pending(manifest):
+                        raise Refused("conflict", "landing deploy step is not open")
+                    manifest["deploy"] = receipt
+                    self.conn.execute("UPDATE landing_trains SET manifest=? WHERE repo=? AND pr=?",
+                                      (json.dumps(manifest, separators=(",", ":")), *identity))
+                    return _landing_data(self.conn.execute(select, identity).fetchone())
                 if step not in _LAND_STEPS or _LAND_STEPS.index(step) > row["cursor"]:
                     raise Refused("conflict", "landing cursor is out of order")
                 if _LAND_STEPS.index(step) == row["cursor"]:
+                    if step == "close_parts" and _deploy_pending(manifest):
+                        raise Refused("conflict", "closing landing parts requires a deploy receipt")
                     if step == "host_sync":
                         manifest["host_verification"] = _host_receipts(body.get("verification"), merge)
                         self.conn.execute("UPDATE landing_trains SET cursor=cursor+1,manifest=? WHERE repo=? AND pr=?",

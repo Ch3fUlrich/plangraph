@@ -44,6 +44,9 @@ fn local_base_fixture(dir: &Path) -> Host {
         &["commit", "-q", "--allow-empty", "-m", "unpushed lane head"],
     );
     Host {
+        cargo_slot: Default::default(),
+        fixture_build: Default::default(),
+        lab: Default::default(),
         repo,
         run_id: "run-local-base".into(),
         cwd: dir.join("worktrees/run-local-base"),
@@ -163,6 +166,10 @@ fn base_ref_that_exists_only_in_the_host_repo_starts_and_pushes_its_result() {
         head
     );
 }
+
+#[cfg(target_os = "linux")]
+#[path = "native_writer_base_push_tests.rs"]
+mod push_tests;
 
 #[test]
 fn base_ref_on_neither_remote_nor_host_repo_is_refused_by_name_before_a_worktree() {

@@ -1,0 +1,15 @@
+[[retired]]
+name = "keeper SQLite backend"
+decision = "D-7159"
+date = "2026-12-03"
+patterns = ["sqlite3"]
+paths = ["src/plangraph/keeper", ".github/workflows/tests.yml", "tools/dell_ci_jobs.py", "tools/merge_batch_plan.py"]
+allowed = {}
+
+[[retired]]
+name = "OpenCode Go glm-5.3-flash"
+decision = "D-7190"
+date = "2026-12-10"
+patterns = ["opencode-go[-/]glm-5[.]3-flash"]
+paths = ["catalog/ai-registry.json", "configuration/opencode", "src/plangraph/planner"]
+allowed = { "catalog/ai-registry.json" = 10, "configuration/opencode/providers.json" = 1, "src/plangraph/planner/legs.py" = 3 }

@@ -14,6 +14,8 @@ import subprocess
 import sys
 import time
 
+from plangraph._loaded_identity import find_host_tool, harness_path
+
 from .private_io import atomic_write_private
 from .probe_cleanup import LEASE_REQUEST, SHARED_WAIT_S, LeaseWait, LocalLaunchFault
 from .host_ready_source import (
@@ -26,7 +28,7 @@ from .host_ready_source import (
     pool_slot_roots as _pool_slot_roots,
     record_disk_floor_alarm as _record_disk_floor_alarm,
     _lock_identity, _physical_cargo_target, _try_cargo_lock, prune_stale_private_targets,
-    HOST_TIMEOUT, probe_host, python_test_tools,
+    HOST_TIMEOUT, probe_host, python_test_tools, served_digest,
 )
 
 MAX_AGE = 600
@@ -35,51 +37,26 @@ _sccache_missing_warned = False
 DEFAULT_CARGO_TARGET_CAP_GB = 32
 
 
-def _node_version(entry):
-    version = re.fullmatch(r'v([0-9]+)\.([0-9]+)\.([0-9]+)(-.+)?', entry.name)
-    if not version:
-        return (), False, entry.name
-    return tuple(map(int, version.groups()[:3])), version[4] is None, entry.name
-
-
-def harness_path(env, *, native_writer=False):
-    """Find user-installed tools for systemd, a bare PATH, or native Codex admission."""
-    inherited = env.get('PATH', os.defpath)
-    system_dirs = {'/usr/local/sbin', '/usr/local/bin', '/usr/sbin', '/usr/bin', '/sbin', '/bin'}
-    path = inherited.split(os.pathsep)
-    if os.name != 'posix':
-        return inherited
-    custom_path = any(entry and entry not in system_dirs for entry in path)
-    if custom_path and not native_writer and not env.get('INVOCATION_ID'):
-        return inherited
-    if custom_path and native_writer and shutil.which('codex', path=inherited):
-        return inherited
-    home = Path(env.get('HOME') or Path.home())
-    versions = Path(env.get('NVM_DIR') or home / '.nvm') / 'versions/node'
-    try:
-        node = [entry / 'bin' for entry in sorted(
-            (entry for entry in versions.iterdir() if not entry.name.startswith('.')),
-            key=_node_version, reverse=True)]
-    except OSError:
-        node = []
-    installed = [home / '.local/bin', *node, home / '.qoder/entry']
-    added = [str(entry) for entry in installed if entry.is_dir() and str(entry) not in path]
-    if custom_path and not native_writer:
-        # A service may inherit manager additions or an EnvironmentFile PATH.
-        # Keep the inherited lookup order and fill in the user installs.
-        path.extend(added)
-    else:
-        system_start = next((i for i, entry in enumerate(path) if entry in system_dirs), len(path))
-        path[system_start:system_start] = added
-    if native_writer and not shutil.which('cargo', path=os.pathsep.join(path)):
-        cargo_bin = home / '.cargo/bin'
-        if cargo_bin.is_dir() and str(cargo_bin) not in path:
-            path.append(str(cargo_bin))
-    return os.pathsep.join(path)
-
-
 def cargo_build():
     return CARGO_BUILD.get() or build_target()
+
+def refill_writer_host():
+    """Give an already active feeder timer an immediate tick after a writer completes."""
+    if not sys.platform.startswith('linux'):
+        return
+    systemctl = ['systemctl', '--user']
+    quiet = dict(stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
+                 stderr=subprocess.DEVNULL, timeout=5)
+    try:
+        active = subprocess.run([*systemctl, 'is-active', '--quiet', 'pg-feeder.timer'], **quiet)
+    except (OSError, subprocess.SubprocessError):
+        return
+    if active.returncode == 0:
+        try:
+            subprocess.run([*systemctl, 'start', '--no-block', 'pg-feeder.service'], check=True, **quiet)
+        except (OSError, subprocess.SubprocessError):
+            logging.warning('native writer finished but the feeder could not be started')
+
 
 def shared_cargo_target():
     return Path(cargo_build()['primary'])
@@ -92,7 +69,7 @@ def cargo_child_env(env, *, pin_configured=False, target=None):
     if target is None:
         check_build_pin(pin)
     actual = str(target if target is not None else shared_cargo_target())
-    result = dict(_cargo_cache_env(env), CARGO_TARGET_DIR=actual, CARGO_BUILD_BUILD_DIR=actual)
+    result = dict(_cargo_cache_env(env, actual), CARGO_TARGET_DIR=actual, CARGO_BUILD_BUILD_DIR=actual)
     if target is None and pin:
         result[BUILD_PIN] = json.dumps(pin)
     if pin_configured:
@@ -103,20 +80,25 @@ def cargo_child_env(env, *, pin_configured=False, target=None):
     return result
 
 
-def _cargo_cache_env(env):
+def _rust_build_env(env, primary=''):
+    tool = find_host_tool('plangraph', path=env.get('PATH', os.defpath))[0] or find_host_tool(str(Path.home() / '.local/bin/plangraph'))[0]
+    return dict(line.split('=', 1) for line in done.stdout.splitlines() if '=' in line) if tool and not (done := subprocess.run([tool, 'rust-build', 'env', *([str(primary)] if primary else [])], env=env, capture_output=True, text=True, encoding='utf-8', errors='replace', check=False)).returncode else {}
+
+
+def _cargo_cache_env(env, primary=''):
     global _sccache_missing_warned
-    result = dict(env, CARGO_INCREMENTAL="0")
+    result = dict(env, **_rust_build_env(env, primary))
     home = Path.home()
     search = env.get('PATH', os.defpath)
     inherited = env.get('RUSTC_WRAPPER')
     named = env.get('PLANGRAPH_SCCACHE') or os.environ.get('PLANGRAPH_SCCACHE')
     inherited_sccache = inherited and Path(inherited).name.lower() in ('sccache', 'sccache.exe')
     if named:
-        wrapper = shutil.which(named, path=search)
+        wrapper = find_host_tool(named, path=search)[0]
     else:
-        wrapper = ((shutil.which(inherited, path=search) if inherited_sccache else None)
-                   or shutil.which(str(home / '.local/bin/sccache'))
-                   or shutil.which('sccache', path=search))
+        wrapper = ((find_host_tool(inherited, path=search)[0] if inherited_sccache else None)
+                   or find_host_tool(str(home / '.local/bin/sccache'))[0]
+                   or find_host_tool('sccache', path=search)[0])
     if inherited and not inherited_sccache and (
             not wrapper or Path(inherited).absolute() != Path(wrapper).absolute()):
         result.pop('SCCACHE_DIR', None)
@@ -693,7 +675,7 @@ def pre_push_report(repo, unit=None, environ=None):
         # The hook runs in the checkout: a relative or empty PATH entry means a directory there.
         entries = [entry if os.path.isabs(entry) else str(root / (entry or '.'))
                    for entry in environ.get('PATH', os.defpath).split(os.pathsep)]
-        interpreter = shutil.which('python3', path=os.pathsep.join(entries)) or 'python3'
+        interpreter = find_host_tool('python3', path=os.pathsep.join(entries))[0] or 'python3'
     missing = []
     for module in ('pytest', 'xdist'):
         try:
@@ -723,10 +705,12 @@ def check_host(name, config, state, runner=subprocess.run, timeout=HOST_TIMEOUT)
 
 
 def main(argv=None):
+    """Run the readiness sweep or a readout command on the current host."""
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--host')
     parser.add_argument('--json', action='store_true')
     parser.add_argument('--test-tools', metavar='REPO')
+    parser.add_argument('--served-legs', action='store_true')
     parser.add_argument('--unit')
     parser.add_argument('--cargo-run', nargs=argparse.REMAINDER, metavar='CARGO_ARG')
     parser.add_argument('--cargo-cache-env', type=Path, metavar='GITHUB_ENV')
@@ -746,6 +730,11 @@ def main(argv=None):
         return subprocess.call(['cargo', *args.cargo_run], env=_cargo_cache_env(os.environ))
     if args.test_tools:
         print(json.dumps(pre_push_report(args.test_tools, args.unit)))
+        return 0
+    if args.served_legs:
+        import asyncio
+        from .leg_probe import probe_served_legs
+        print(json.dumps(asyncio.run(probe_served_legs())))
         return 0
     from .overflow import host_config, placement_config, readiness_dir, registry_caps
     from plangraph.fleet_sync.genconfig import work_mounts
@@ -776,13 +765,16 @@ def main(argv=None):
     except OSError:
         pass  # Each host reports its own guarded write failure below.
     with ThreadPoolExecutor(max_workers=max(1, len(hosts))) as pool:
-        futures = [pool.submit(check_host, name, cfg, state) for name, cfg in hosts.items()]
+        futures = [pool.submit(check_host, name, dict(cfg, sample_served_legs=True), state)
+                   for name, cfg in hosts.items()]
         records = [future.result() for future in futures]
     if args.json:
         print(json.dumps(records))
     else:
         for record in records:
             print(record['host'] + (' ok' if record['ok'] else ' FAIL ' + '; '.join(record['failures'])))
+        if digest := served_digest(records):
+            print(digest)
     for record in records:
         for failure in record['failures']:
             check, _, reason = failure.partition(': ')

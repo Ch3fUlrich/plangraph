@@ -101,6 +101,8 @@ impl Repo {
             .unwrap_or_else(|| panic!("wrong receipt row: {receipt}; {output:?}"));
         let seconds: f64 = wall.parse().unwrap();
         assert!(seconds.is_finite() && seconds >= 0.0);
+        let tree = self.git(&["rev-parse", &format!("{head}^{{tree}}")]);
+        assert_eq!(lines.next(), Some(format!("tree {}", tree.trim()).as_str()));
         assert!(lines.next().is_none(), "{receipt}");
         let reference = local_receipt_ref(head);
         let blob = self.git(&["show", &format!("{reference}:{head}")]);
@@ -207,6 +209,7 @@ fn an_owned_run_without_a_declared_check_gets_a_green_diff_check_receipt() {
 #[test]
 fn an_owned_run_uses_the_base_declared_check_and_records_its_verdict() {
     let repo = Repo::new();
+    repo.write(".gitignore", "/generated\n");
     write_executable(
         repo.root.join(DECLARATION),
         r#"#!/bin/sh
@@ -256,4 +259,189 @@ fn deleting_a_base_selector_still_fails_closed() {
     assert!(stderr.contains("can't open file"), "{stderr}");
     assert!(stderr.contains(SELECTOR), "{stderr}");
     repo.receipt(&output, &head, "fast-checks", 1);
+}
+
+/// A check that edits a tracked source cannot publish a receipt for the original tree.
+#[test]
+fn an_owned_run_refuses_a_mutated_checkout_before_publishing() {
+    let repo = Repo::new();
+    write_executable(
+        repo.root.join(DECLARATION),
+        "#!/bin/sh\nprintf 'mutated\\n' > a.txt\n",
+    );
+    let head = repo.commit("mutating declaration");
+    let output = repo.owned(Some(&head));
+    assert_exit(&output, 1);
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(stderr.contains("FC-REFUSED"), "{stderr}");
+    assert!(stderr.contains("a.txt"), "{stderr}");
+    assert!(!fast_check_stamp(&repo.root, &head).unwrap().exists());
+    assert_eq!(
+        fs::read_to_string(repo.root.join("a.txt")).unwrap(),
+        "base\n"
+    );
+}
+
+/// A non-login PATH still uses the primary checkout's pytest-capable virtualenv.
+#[test]
+fn an_owned_run_finds_the_main_checkout_pytest() {
+    let repo = Repo::new();
+    let bin = repo.home.path().join("bin");
+    fs::create_dir(&bin).unwrap();
+    write_executable(
+        bin.join("python3"),
+        "#!/bin/sh\ncase \"$1\" in -I) exit 1;; tools/ci_select.py) echo 'pytest=true';; esac\n",
+    );
+    write_executable(bin.join("cargo"), "#!/bin/sh\nexit 0\n");
+    repo.write(".gitignore", "/.venv\n");
+    repo.write(SELECTOR, "");
+    let head = repo.commit("selector fixture");
+    let virtualenv = repo.root.join(".venv/bin");
+    fs::create_dir_all(&virtualenv).unwrap();
+    let mut launch = repo.command(env!("CARGO_BIN_EXE_plangraph"));
+    let path = std::env::join_paths(
+        std::iter::once(bin.clone())
+            .chain(std::env::split_paths(&std::env::var_os("PATH").unwrap())),
+    )
+    .unwrap();
+    launch
+        .args(["fast-checks", "--owned-worktree", "--base", &head])
+        .env("PATH", path)
+        .env("CARGO_HOME", repo.home.path())
+        .env(
+            "PLANGRAPH_CARGO_TARGET_DIR",
+            repo.home.path().join("target"),
+        )
+        .env("PLANGRAPH_POOL_SLOTS", "2");
+    let missing = launch.output().unwrap();
+    assert_exit(&missing, 1);
+    let error = String::from_utf8_lossy(&missing.stderr);
+    assert!(
+        error.contains("pytest") && error.contains("PLANGRAPH_PYTHON"),
+        "{error}"
+    );
+    write_executable(
+        virtualenv.join("python"),
+        "#!/bin/sh\ncase \"$1\" in tools/affected_tests.py) echo 'venv-selected-pytest';; esac\n",
+    );
+    let found = launch.output().unwrap();
+    assert_exit(&found, 0);
+    let stdout = String::from_utf8_lossy(&found.stdout);
+    assert!(stdout.contains("venv-selected-pytest"), "{found:?}");
+    assert!(
+        stdout.contains(&format!(
+            "fast-checks Python: {}",
+            virtualenv.join("python").display()
+        )),
+        "{found:?}"
+    );
+}
+
+/// The size checker examines the committed blob before any Cargo command can start.
+#[test]
+fn an_oversize_owned_head_is_refused_before_cargo() {
+    let repo = Repo::new();
+    repo.write(SELECTOR, "print('pytest=false')\n");
+    fs::create_dir(repo.root.join("tools/split")).unwrap();
+    repo.write("tools/split/scrub_check.py", "");
+    repo.write(
+        "tools/check_file_size.py",
+        include_str!("../../../tools/check_file_size.py"),
+    );
+    let base = repo.commit("size policy");
+    repo.write("large.txt", &"line\n".repeat(1002));
+    let head = repo.commit("too many lines");
+    repo.write("large.txt", "short checkout edit\n");
+    let bin = repo.home.path().join("bin");
+    fs::create_dir(&bin).unwrap();
+    write_executable(
+        bin.join("cargo"),
+        "#!/bin/sh\nprintf 'CARGO PROBE\\n' >&2\nexit 94\n",
+    );
+    let path = std::env::join_paths(
+        std::iter::once(bin).chain(std::env::split_paths(&std::env::var_os("PATH").unwrap())),
+    )
+    .unwrap();
+    let mut launch = repo.command(env!("CARGO_BIN_EXE_plangraph"));
+    launch
+        .args(["fast-checks", "--owned-worktree", "--base", &base])
+        .env("PATH", path)
+        .env("CARGO_HOME", repo.home.path())
+        .env(
+            "PLANGRAPH_CARGO_TARGET_DIR",
+            repo.home.path().join("target"),
+        );
+    let output = launch.output().unwrap();
+    assert_exit(&output, 1);
+    assert!(
+        String::from_utf8_lossy(&output.stdout).contains("large.txt: 1002 lines > 1000"),
+        "{output:?}"
+    );
+    assert!(
+        !String::from_utf8_lossy(&output.stderr).contains("CARGO PROBE"),
+        "{output:?}"
+    );
+    assert!(
+        fs::read_to_string(fast_check_stamp(&repo.root, &head).unwrap())
+            .unwrap()
+            .contains("check file-size rc=1"),
+        "{output:?}"
+    );
+    repo.commit("scope the correction to the oversized file");
+    let corrected = launch.output().unwrap();
+    assert!(
+        String::from_utf8_lossy(&corrected.stderr).contains("CARGO PROBE"),
+        "{corrected:?}"
+    );
+}
+
+/// Lane gate runs every required command, even when independent checks all fail.
+#[test]
+fn an_owned_lane_gate_names_each_failure_without_starting_tests() {
+    let repo = Repo::new();
+    repo.write(SELECTOR, "");
+    let head = repo.commit("lane gate");
+    let bin = repo.home.path().join("bin");
+    fs::create_dir(&bin).unwrap();
+    write_executable(bin.join("python3"),
+        "#!/bin/sh\nprintf '%s\\n' \"$*\" >> \"$COMMANDS\"\nprintf 'fixture oversized document\\n'; exit 1\n");
+    write_executable(bin.join("cargo"),
+        "#!/bin/sh\nprintf '%s\\n' \"$*\" >> \"$COMMANDS\"\ncase \"$1\" in fmt) echo 'fixture fmt diff';; clippy) echo 'fixture clippy warning';; *) exit 89;; esac\nexit 1\n");
+    let path = std::env::join_paths(
+        std::iter::once(bin).chain(std::env::split_paths(&std::env::var_os("PATH").unwrap())),
+    )
+    .unwrap();
+    let commands_path = repo.home.path().join("commands");
+    let output = repo
+        .command(env!("CARGO_BIN_EXE_plangraph"))
+        .args(["fast-checks", "--lane", "--owned-worktree", "--base", &head])
+        .env("PATH", path)
+        .env("COMMANDS", &commands_path)
+        .env("CARGO_HOME", repo.home.path())
+        .env(
+            "PLANGRAPH_CARGO_TARGET_DIR",
+            repo.home.path().join("target"),
+        )
+        .output()
+        .unwrap();
+    assert_exit(&output, 1);
+    let commands = fs::read_to_string(commands_path).unwrap();
+    assert_eq!(commands.lines().count(), 3, "{commands}");
+    let receipt = fs::read_to_string(
+        fast_check_stamp(&repo.root, &head)
+            .unwrap()
+            .with_extension("lane-gate"),
+    )
+    .unwrap();
+    for (label, argv) in pg_worker_core::fast_check_stamp::landing_gate::COMMANDS {
+        assert!(
+            receipt.contains(&format!("check {label} rc=1")),
+            "{receipt}"
+        );
+        assert!(
+            receipt.contains(&format!("command {label} {}", argv.join(" "))),
+            "{receipt}"
+        );
+    }
+    assert!(!fast_check_stamp(&repo.root, &head).unwrap().exists());
 }

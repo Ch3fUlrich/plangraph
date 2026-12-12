@@ -1,0 +1,11 @@
+[Unit]
+Description=Observe Keeper readiness every minute
+
+[Timer]
+OnCalendar=*-*-* *:*:10
+AccuracySec=5s
+Persistent=true
+Unit=pg-throughput-ready.service
+
+[Install]
+WantedBy=timers.target

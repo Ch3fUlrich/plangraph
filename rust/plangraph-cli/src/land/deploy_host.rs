@@ -70,6 +70,36 @@ pub fn parse_show(text: &str) -> RunRead {
     }
 }
 
+/// Validate a release receipt (schema 1 or 2) for `bin` and require a matching head when supplied.
+pub(super) fn parse_release_receipt(
+    receipt: &serde_json::Value,
+    bin: &str,
+    expected_head: Option<&str>,
+) -> bool {
+    let schema = receipt.get("schema").and_then(|s| s.as_u64());
+    if !schema.is_none_or(|s| s == 1 || s == 2) {
+        return false;
+    }
+    let head_ok = expected_head.is_none_or(|want| {
+        receipt
+            .get("build_head")
+            .or_else(|| receipt.get("head"))
+            .and_then(|v| v.as_str())
+            == Some(want)
+    });
+    head_ok
+        && receipt["binaries"].as_object().is_some_and(|bins| {
+            bins.iter().any(|(k, v)| {
+                k.trim_end_matches(".exe") == bin
+                    && ((schema != Some(2) && v.as_str().is_some_and(|s| !s.is_empty()))
+                        || (schema != Some(1)
+                            && v.get("sha256")
+                                .and_then(|s| s.as_str())
+                                .is_some_and(|s| !s.is_empty())))
+            })
+        })
+}
+
 impl Step<'_> {
     fn manifest(&self) -> Result<Manifest, String> {
         Manifest::load_from_repo(&self.repo)
@@ -143,9 +173,21 @@ impl Step<'_> {
                     crate::deploy_manifest::MANIFEST_PATH
                 ));
             }
-            return Ok(super::deploy_host_check::check_binary(
-                &self.repo, &home, bin,
-            ));
+            let missing = super::deploy_host_check::check_binary(&self.repo, &home, bin);
+            #[cfg(target_os = "linux")]
+            let missing =
+                if bin == "pg-process-cwds" && !super::deploy_process_reader::current(self.sys)? {
+                    missing
+                        .into_iter()
+                        .chain([format!(
+                            "MISSING binary {}",
+                            super::deploy_process_reader::READER
+                        )])
+                        .collect()
+                } else {
+                    missing
+                };
+            return Ok(missing);
         }
         let entry = self.entry(&manifest, unit)?;
         Ok(super::deploy_host_check::check_unit(
@@ -160,10 +202,14 @@ impl Step<'_> {
         if let Some(bin) = unit.strip_prefix("bin:") {
             let mut argv = vec!["host-sync", "--install-release", &repo];
             argv.extend(self.release_flag(bin));
-            return match self.sys.run(&argv)? {
-                (true, _) => Ok(None),
-                _ => Err(format!("host-sync --install-release failed for {bin}")),
-            };
+            if !self.sys.run(&argv)?.0 {
+                return Err(format!("host-sync --install-release failed for {bin}"));
+            }
+            #[cfg(target_os = "linux")]
+            if bin == "pg-process-cwds" {
+                super::deploy_process_reader::install(self.sys)?;
+            }
+            return Ok(None);
         }
         let entry = self.entry(&self.manifest()?, unit)?;
         let dir = self.sys.home().join(".config/systemd/user");
@@ -186,6 +232,11 @@ impl Step<'_> {
                 return Err(format!("{} failed", argv.join(" ")));
             }
         }
+        self.invocation(unit)
+    }
+
+    /// Read the invocation started by a host deployment.
+    fn invocation(&self, unit: &str) -> Result<Option<String>, String> {
         let (_, id) = self.sys.run(&[
             "systemctl",
             "--user",
@@ -208,12 +259,13 @@ impl Step<'_> {
                     let (ok, out) = self.sys.run(&argv)?;
                     let receipt: serde_json::Value =
                         serde_json::from_str(out.trim()).unwrap_or_default();
-                    ok && receipt["binaries"]
-                        .as_object()
-                        .is_some_and(|b| b.keys().any(|k| k.trim_end_matches(".exe") == bin))
+                    ok && parse_release_receipt(&receipt, bin, Some(&head))
                 }
                 Err(_) => false,
             };
+            #[cfg(target_os = "linux")]
+            let installed = installed
+                && (bin != "pg-process-cwds" || super::deploy_process_reader::current(self.sys)?);
             let is_active = if installed { "installed" } else { "stale" };
             return Ok(RunRead {
                 is_active: is_active.into(),
@@ -259,6 +311,14 @@ pub(super) fn run_cli(flags: &BTreeMap<String, String>) -> Result<Vec<String>, S
     let unit = need("unit")?;
     match need("op")?.as_str() {
         "check" => step.check(&unit),
+        "install" if unit == crate::keeper_deploy::KEEPER => {
+            step.require_landed()?;
+            let config = std::env::var_os("PG_KEEPER_DEPLOY_CONFIG")
+                .map(PathBuf::from)
+                .unwrap_or_else(|| step.sys.home().join(".config/plangraph/keeper-deploy.json"));
+            crate::keeper_deploy::run_landed(&config, &step.rev)?;
+            Ok(step.invocation(&unit)?.into_iter().collect())
+        }
         "install" => Ok(step.install(&unit)?.into_iter().collect()),
         "read" => Ok(vec![
             serde_json::to_string(&step.read(&unit)?).map_err(|e| e.to_string())?

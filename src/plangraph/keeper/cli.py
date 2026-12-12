@@ -29,6 +29,7 @@ def _p(sub, name, **kw):
 
 HANDLERS = {
     "ready": cli_verbs.cmd_ready,
+    "close-pending": cli_verbs.cmd_close_pending,
     "attempts": cli_output_verbs.cmd_attempts,
     "show": cli_verbs.cmd_show,
     "claim": cli_verbs.cmd_claim,
@@ -91,6 +92,7 @@ def _add_reads(sub):
     ready.add_argument("--mine", action="store_true", help="only items owned by you (D-953)")
     ready.add_argument("--agent", action="store_true",
                        help="drop operator steps (operator flag or question/decision/operator_task)")
+    _p(sub, "close-pending", help="merged items awaiting closure").add_argument("--project")
 
     show = _p(sub, "show", help="one item, compact")
     show.add_argument("key")
@@ -163,6 +165,8 @@ def _add_writes(sub):
     evidence.add_argument("key")
     evidence.add_argument("--kind", required=True)
     evidence.add_argument("--commit")
+    evidence.add_argument("--command", dest="evidence_command", help="check command run (local)")
+    evidence.add_argument("--exit-code", type=int, default=None, help="check command exit code (local)")
     evidence.add_argument("--run")
     evidence.add_argument("--host")
     evidence.add_argument("--writer")
@@ -246,6 +250,7 @@ def _add_writes(sub):
     define.add_argument("key", nargs="?")
     define.add_argument("--file", required=True)
     define.add_argument("--edit", action="store_true")
+    define.add_argument("--check", action="store_true", help="validate a create batch without writing")
     define.add_argument("--tier", choices=("standard", "high", "none"),
                         default=None, help="override review_tier on create")
 
@@ -286,14 +291,6 @@ def _add_admin(sub):
                                 help="file that receives the plaintext token (0600)")
 
     commands.add_parser("verify", help="verify the hash chain and cache")
-
-    copy = commands.add_parser("copy-to-pg", help="W3: copy a SQLite keeper snapshot into an empty Postgres keeper")
-    mode = copy.add_mutually_exclusive_group(required=True)
-    mode.add_argument("--dry-run", dest="dry_run", action="store_true",
-                      help="read the source only: counts, chain head, chain check")
-    mode.add_argument("--apply", action="store_true",
-                      help="copy in one transaction, verify, else roll back")
-    copy.add_argument("--src", default=None, help="SQLite keeper file (default: the configured db)")
 
     imp = commands.add_parser("import")
     imp.add_argument("dir")

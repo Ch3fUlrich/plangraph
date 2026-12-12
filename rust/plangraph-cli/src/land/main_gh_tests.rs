@@ -3,6 +3,7 @@ use super::main_state::*;
 use crate::ci_watch::github::Github;
 use serde_json::{json, Value};
 
+const README_JOB: &str = "Clean container: README 15-minute path";
 const TREE: &str = "2222222222222222222222222222222222222222";
 const TIP: &str = "1111111111111111111111111111111111111111";
 
@@ -15,6 +16,8 @@ fn the_matrix_file_names_every_job_of_the_workflow() {
     let names: Vec<String> = re
         .captures_iter(&workflow)
         .map(|c| c[1].to_owned())
+        // The README container job is not required: no tier lists it.
+        .filter(|name| name != README_JOB)
         .collect();
     assert!(names.len() >= 10, "{names:?}");
     for tier in ["self", "hosted"] {
@@ -25,20 +28,29 @@ fn the_matrix_file_names_every_job_of_the_workflow() {
             );
         }
     }
-    assert_eq!(
-        matrix.tiers["self"]
-            .values()
-            .filter(|s| *s == "sqlite")
-            .count(),
-        4
-    );
-    assert_eq!(
-        matrix.tiers["hosted"]
-            .values()
-            .filter(|s| *s == "sqlite")
-            .count(),
-        3
-    );
+    for tier in ["self", "hosted", "fast"] {
+        assert!(
+            !matrix.tiers[tier].contains_key(README_JOB),
+            "the README job is not required in tier {tier}"
+        );
+    }
+    for tier in ["self", "hosted"] {
+        for (suite, name) in [
+            ("python", "general"),
+            ("postgres", "Postgres keeper: contract and storage"),
+        ] {
+            let jobs = &matrix.tiers[tier];
+            assert_eq!(
+                jobs.values().filter(|value| *value == suite).count(),
+                4,
+                "{suite} in tier {tier}"
+            );
+            for shard in 1..=4 {
+                let job = format!("Python tests, {name} (shard {shard} of 4)");
+                assert_eq!(jobs.get(&job).map(String::as_str), Some(suite), "{job}");
+            }
+        }
+    }
 }
 
 /// A recorded listing: one push run with a failed first attempt and a green second one.
@@ -52,8 +64,8 @@ impl Github for Fixture {
         self.calls.push(endpoint.to_owned());
         let failed = endpoint.contains("/attempts/1/");
         let mut jobs = vec![];
-        for n in 1..=3 {
-            jobs.push(json!({"name": format!("Python tests, SQLite keeper (shard {n} of 3)"), "conclusion": "success"}));
+        for n in 1..=4 {
+            jobs.push(json!({"name": format!("Python tests, general (shard {n} of 4)"), "conclusion": "success", "labels": ["ubuntu-24.04"]}));
         }
         jobs.push(
             json!({"name": "Rust workspace on Linux: fmt, clippy, tests",
@@ -136,7 +148,12 @@ fn the_recorded_listing_becomes_runs_with_their_attempts_and_tier() {
     assert_eq!(runs[0].attempts.len(), 2);
     assert_eq!(runs[0].attempts[0].tier, "hosted");
     assert_eq!(
-        runs[0].attempts[0].jobs[3].conclusion.as_deref(),
+        runs[0].attempts[0]
+            .jobs
+            .last()
+            .unwrap()
+            .conclusion
+            .as_deref(),
         Some("failure")
     );
     assert_eq!(s.green_push_durations().unwrap(), vec![1200]);
@@ -207,7 +224,7 @@ impl Github for FastListing {
         let full = endpoint.contains("/runs/4/") || endpoint.contains("/runs/5/");
         if full {
             return Ok(vec![
-                json!({"name": "Python tests, SQLite keeper (shard 1 of 3)", "conclusion": "success"}),
+                json!({"name": "Python tests, general (shard 1 of 3)", "conclusion": "success"}),
                 json!({"name": "Rust workspace on Linux: fmt, clippy, tests", "conclusion": "failure"}),
             ]);
         }

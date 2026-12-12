@@ -116,7 +116,9 @@ def _lane_refusal(value):
 def remote_refusal_fields(receipt, native, sandbox_unavailable):
     """Keep safe failure text and an exact native target receipt when it has a valid run ID."""
     error, reason = receipt.get('error'), receipt.get('reason')
-    if not (native and isinstance(reason, str) and reason.startswith(sandbox_unavailable)):
+    from .overflow import NO_WRITER_PLACE
+    if not (native and isinstance(reason, str) and
+            (reason == NO_WRITER_PLACE or reason.startswith(sandbox_unavailable))):
         reason = error if _lane_refusal(error) else 'target rejected admission'
     run_id = receipt.get('run_id')
     retain = native and isinstance(run_id, str) and re.fullmatch(r'run-[A-Za-z0-9]+', run_id)

@@ -16,6 +16,11 @@ struct Fake {
     starts: RefCell<Vec<&'static str>>,
     silent: Vec<&'static str>,
     mute: bool,
+    refusals: RefCell<Vec<&'static str>>,
+    attended: Vec<&'static str>,
+    unstoppable: Vec<&'static str>,
+    ghost: RefCell<Option<&'static str>>,
+    handoff_refusal: Option<&'static str>,
     turns: RefCell<Vec<String>>,
     calls: RefCell<Vec<String>>,
     alerts: RefCell<Vec<String>>,
@@ -33,6 +38,11 @@ impl Fake {
             starts: RefCell::new(starts),
             silent,
             mute: false,
+            refusals: RefCell::default(),
+            attended: Vec::new(),
+            unstoppable: Vec::new(),
+            ghost: RefCell::default(),
+            handoff_refusal: None,
             turns: RefCell::new(turns),
             calls: RefCell::default(),
             alerts: RefCell::default(),
@@ -89,11 +99,35 @@ impl Host for Fake {
                     .as_str()
                     .unwrap()
                     .starts_with(argv[2].as_str())
+                    && !self
+                        .unstoppable
+                        .iter()
+                        .any(|u| u.starts_with(argv[2].as_str()))
             }) {
                 row["state"] = json!("stopped");
             }
         }
         Ok((0, String::new()))
+    }
+    fn attended(&self, id: &str, _window_s: u64) -> bool {
+        self.attended.contains(&id)
+    }
+    fn run_captured(&self, argv: &[String]) -> io::Result<(i32, String, String)> {
+        if argv.iter().any(|a| a == "--respawn") && !self.refusals.borrow().is_empty() {
+            self.calls.borrow_mut().push(argv.join(" "));
+            let stderr = self.refusals.borrow_mut().remove(0);
+            // A launcher that refused may still have started a session: listed live, no start time.
+            if let Some(id) = self.ghost.borrow_mut().take() {
+                self.rows.borrow_mut().push(
+                    json!({"sessionId": id, "name": "routing-0002", "state": "working", "kind": "background"}),
+                );
+            }
+            return Ok((2, String::new(), format!("noise\n{stderr}\n")));
+        }
+        self.run(argv).map(|(code, out)| (code, out, String::new()))
+    }
+    fn handoff_check(&self) -> Result<(), String> {
+        self.handoff_refusal.map_or(Ok(()), |why| Err(why.into()))
     }
     fn assistant_turn(&self, id: &str) -> bool {
         self.turns.borrow().iter().any(|t| t == id)
@@ -181,6 +215,10 @@ fn ready_starts_the_successor_from_the_snapshot_proves_it_and_stops_the_old_sess
     let restart = fs::read_to_string(dir.path().join("state/launch/routing.restart.md")).unwrap();
     assert!(
         restart.starts_with("Restart from handoff ") && restart.contains("h.ready-snapshot.md")
+    );
+    assert!(
+        restart.contains("`plangraph resume-digest --role routing`"),
+        "{restart}"
     );
     assert_eq!(
         restart.matches("Restart from handoff").count(),
@@ -842,3 +880,73 @@ fn the_shared_coding_host_is_local_under_its_kernel_names() {
     assert!(spec_host_is_local(&json!({"host": "box"}), "box"));
     assert!(!spec_host_is_local(&json!({"host": "box.d1"}), "box"));
 }
+
+/// A refused handoff leaves the session live and permits a retry after acknowledgment.
+#[test]
+fn ready_refuses_unacknowledged_friction_before_launching() {
+    let dir = tempfile::tempdir().unwrap();
+    let marker = setup(dir.path());
+    let ctx = ctx(dir.path());
+    let mut host = Fake::new(
+        vec![row(OLD, "routing-0001", Some("working"), 1)],
+        vec![NEW1],
+        vec![],
+    );
+    host.handoff_refusal = Some("unacknowledged friction fixture");
+    assert!(
+        matches!(successor::run(&host, &ctx, &marker), Outcome::Failed(reason)
+        if reason.contains("unacknowledged friction fixture"))
+    );
+    assert_eq!(host.launches(), 0);
+    assert_eq!(host.rows.borrow()[0]["state"], "working");
+    host.handoff_refusal = None;
+    assert_eq!(
+        successor::run(&host, &ctx, &marker),
+        Outcome::Started(NEW1.into())
+    );
+}
+
+#[test]
+fn required_live_session_alerts_once_at_31_minutes_with_pending_tool() {
+    use super::lifecycle::{worker_is_live, write_json};
+    use super::stalled::check;
+    use crate::session::round_cli::transcript_path_at;
+
+    let tmp = tempfile::tempdir().unwrap();
+    let ctx = ctx(tmp.path());
+    let config = tmp.path().join("config");
+    let cwd = tmp.path().to_str().unwrap();
+    let role = String::from("routing");
+    write_json(&ctx.state.join("launch/routing.json"), &json!({
+        "session_id": OLD, "cwd": cwd, "model": "fixture", "effort": "high", "prompt_file": "fixture"
+    })).unwrap();
+    let path = transcript_path_at(&config, cwd, OLD);
+    fs::create_dir_all(path.parent().unwrap()).unwrap();
+    fs::write(&path, r#"{"type":"assistant","timestamp":"1970-01-01T00:00:00Z","message":{"content":[{"type":"tool_use","id":"one","name":"Read"}]}}"#).unwrap();
+    let daemon = json!({"worker": {"sessionId": OLD, "pid": 42, "procStart": "7"}});
+    let fake = Fake::new(
+        vec![row(OLD, "routing-0001", Some("working"), 0)],
+        vec![],
+        vec![],
+    );
+    let run = |minutes: u32, live: bool| {
+        *fake.clock.borrow_mut() = f64::from(minutes * 60);
+        check(&fake, &ctx, &config, std::slice::from_ref(&role), |row| {
+            worker_is_live(row, &daemon, &|pid| {
+                (pid == 42 && live).then(|| "7".to_owned())
+            })
+        })
+        .unwrap();
+    };
+    run(29, true);
+    run(31, false);
+    assert!(fake.alerts.borrow().is_empty());
+    run(31, true);
+    run(32, true);
+    assert_eq!(
+        *fake.alerts.borrow(),
+        [format!("STALLED routing session={OLD} pending_tool=Read")]
+    );
+}
+
+mod more;

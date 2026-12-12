@@ -218,7 +218,8 @@ impl Host {
     ) -> &'a str {
         let previous = &history["review"];
         let Some(previous_head) = previous["head"].as_str().filter(|sha| {
-            previous["verdict"] == "REQUEST_CHANGES"
+            (previous["verdict"] == "REQUEST_CHANGES"
+                || (previous["verdict"] == "ACCEPT" && history["check_fix_from"] == *sha))
                 && *sha != basis.head
                 && sha.len() == 40
                 && sha.bytes().all(|b| b.is_ascii_hexdigit())

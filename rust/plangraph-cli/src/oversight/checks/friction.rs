@@ -12,7 +12,8 @@ use std::{
     collections::{BTreeMap, BTreeSet},
     fs,
     path::Path,
-    sync::LazyLock,
+    sync::{mpsc, LazyLock},
+    time::{Duration, Instant},
 };
 
 pub(in crate::oversight) const ID: &str = "friction.untracked";
@@ -22,23 +23,63 @@ const MARKER: &str = "Friction-Signature: ";
 /// Group the available failures and report incomplete coverage alongside proven findings.
 pub(super) fn evaluate(ctx: &Context<'_>) -> Result<Observation, String> {
     let state = ctx.home.join(".local/state/plangraph");
-    let mut errors = Vec::new();
-    let mut incidents = Vec::new();
-    for (source, result) in [
-        ("runs", runs(&state.join("runs"), ctx.now)),
-        ("pre-push", push_refusals(&state, ctx.now)),
-        ("units", units()),
-        ("CI", ci(&state, ctx.now)),
-    ] {
-        match result {
-            Ok(rows) => incidents.extend(rows),
-            Err(error) => errors.push(format!("{source}: {error}")),
+    let now = ctx.now;
+    let env = ctx.env.clone();
+    let (tx, rx) = mpsc::channel();
+    let mut pending = BTreeSet::new();
+    let mut errors = BTreeSet::new();
+    let deadline = Instant::now() + Duration::from_secs(20);
+    for source in ["runs", "pre-push", "units", "CI", "keeper", "lessons"] {
+        let (tx, state, env) = (tx.clone(), state.clone(), env.clone());
+        let started = std::thread::Builder::new()
+            .name("friction-source".into())
+            .spawn(move || {
+                let reading = match source {
+                    "keeper" => keeper_links(&env).map(Source::Tracking),
+                    "lessons" => {
+                        lesson_links().map(|links| Source::Tracking((BTreeSet::new(), links)))
+                    }
+                    "units" => units().map(Source::Incidents),
+                    "CI" => ci(&state, now).map(Source::Incidents),
+                    "runs" => runs(&state.join("runs"), now).map(Source::Incidents),
+                    _ => push_refusals(&state, now).map(Source::Incidents),
+                };
+                let _ = tx.send((source, reading));
+            });
+        if started.is_ok() {
+            pending.insert(source);
+        } else {
+            errors.insert((source, "could not start reader".to_owned()));
         }
     }
-    let signals = if incidents.is_empty() {
-        Vec::new()
-    } else {
-        let (keys, covered) = tracking(ctx)?;
+    drop(tx);
+    let mut incidents = Vec::new();
+    let mut keys = BTreeSet::new();
+    let mut covered = BTreeSet::new();
+    while let Ok((source, result)) =
+        rx.recv_timeout(deadline.saturating_duration_since(Instant::now()))
+    {
+        pending.remove(source);
+        match result {
+            Ok(Source::Incidents(rows)) => incidents.extend(rows),
+            Ok(Source::Tracking((items, links))) => {
+                keys.extend(items);
+                covered.extend(links);
+            }
+            Err(error) => {
+                errors.insert((source, error));
+            }
+        }
+    }
+    errors.extend(
+        pending
+            .into_iter()
+            .map(|name| (name, "reader did not finish".to_owned())),
+    );
+    let verified_links = !errors
+        .iter()
+        .any(|(source, _)| matches!(*source, "keeper" | "lessons"));
+    let signals = {
         let mut grouped = BTreeMap::new();
         for (reason, links) in incidents {
             let signature = signature(&reason);
@@ -52,10 +93,17 @@ pub(super) fn evaluate(ctx: &Context<'_>) -> Result<Observation, String> {
                 let mut signal = Signal::new(
                     &signature,
                     Severity::Warn,
-                    &format!("{signature} ({count} in 24h)"),
+                    &format!(
+                        "{signature} ({count} in 24h){}",
+                        if verified_links {
+                            ""
+                        } else {
+                            " [link status unknown]"
+                        }
+                    ),
                 );
                 signal.window_count = Some(count);
-                signal.evidence = json!({"signature": signature});
+                signal.evidence = json!({"signature": signature, "links_verified": verified_links});
                 signal
             })
             .collect()
@@ -64,11 +112,22 @@ pub(super) fn evaluate(ctx: &Context<'_>) -> Result<Observation, String> {
         signals,
         data: Value::Null,
         complete: errors.is_empty(),
-        blind: (!errors.is_empty()).then(|| errors.join("; ")),
+        blind: (!errors.is_empty()).then(|| {
+            errors
+                .into_iter()
+                .map(|(source, error)| format!("{source}: {error}"))
+                .collect::<Vec<_>>()
+                .join("; ")
+        }),
     })
 }
 
 type Incident = (String, Vec<String>);
+
+enum Source {
+    Incidents(Vec<Incident>),
+    Tracking((BTreeSet<String>, BTreeSet<String>)),
+}
 
 /// Select failed/refused terminal runs and individual native push refusals in the window.
 fn runs(root: &Path, now: i64) -> Result<Vec<Incident>, String> {
@@ -170,10 +229,12 @@ fn ci(state: &Path, now: i64) -> Result<Vec<Incident>, String> {
     })
 }
 
-/// Read the keeper's open items and acknowledgements recorded by lessons seen.
-fn tracking(ctx: &Context<'_>) -> Result<(BTreeSet<String>, BTreeSet<String>), String> {
+/// Read the keeper's open items and their explicitly linked signatures.
+fn keeper_links(
+    env: &BTreeMap<String, String>,
+) -> Result<(BTreeSet<String>, BTreeSet<String>), String> {
     let snapshot = SlowKeeper {
-        env: ctx.env,
+        env,
         max_time_secs: 10,
     }
     .call(
@@ -198,6 +259,12 @@ fn tracking(ctx: &Context<'_>) -> Result<(BTreeSet<String>, BTreeSet<String>), S
             }
         }
     }
+    Ok((keys, linked))
+}
+
+/// Read signature acknowledgements recorded by lessons seen.
+fn lesson_links() -> Result<BTreeSet<String>, String> {
+    let mut linked = BTreeSet::new();
     let root = github::command("git", &["rev-parse", "--show-toplevel"])?;
     let catalogue = fs::read_to_string(Path::new(root.trim()).join("lessons/catalogue.jsonl"))
         .map_err(|_| "lesson catalogue unreadable")?;
@@ -210,7 +277,7 @@ fn tracking(ctx: &Context<'_>) -> Result<(BTreeSet<String>, BTreeSet<String>), S
             links(body, &mut linked);
         }
     }
-    Ok((keys, linked))
+    Ok(linked)
 }
 
 /// Collect exact signature declarations from keeper descriptions and lesson notes.

@@ -186,6 +186,7 @@ def test_native_writer_keeps_local_lease_failure(monkeypatch, tmp_path):
 
     monkeypatch.setattr('plangraph.fleet_snapshot._projection_binary', lambda: 'pg-spawnd')
     monkeypatch.setattr(overflow, 'lane_admit', lambda service, card, prompt: card)
+    monkeypatch.setattr(overflow, 'native_writer_profile', lambda *args: {'writer_places': 1})
     tools = AsyncMock(returncode=0)
     tools.communicate.return_value = (b'{"tool_path":"fixture","resolved_tools":{},"sandbox_ok":true}', b'')
     factory = AsyncMock(side_effect=[tools])
@@ -210,6 +211,9 @@ def test_an_idle_native_run_supervisor_holds_no_cargo_lease_and_a_trim_then_runs
 
     monkeypatch.setattr('plangraph.fleet_snapshot._projection_binary', lambda: 'pg-spawnd')
     monkeypatch.setattr(overflow, 'lane_admit', lambda service, card, prompt: card)
+    monkeypatch.setattr(overflow, 'native_writer_profile', lambda *args: {'writer_places': 1})
+    refill = Mock()
+    monkeypatch.setattr(host_ready, 'refill_writer_host', refill)
     tools = AsyncMock(returncode=0)
     tools.communicate.return_value = (b'{"tool_path":"fixture","resolved_tools":{},"sandbox_ok":true}', b'')
 
@@ -229,8 +233,10 @@ def test_an_idle_native_run_supervisor_holds_no_cargo_lease_and_a_trim_then_runs
         assert service.tasks[reply['run_id']].done() is False
         with host_ready.cargo_lease(exclusive=True, wait=0):   # what a post-run trim takes
             pass
+        service._save(dict(reply, status='completed', ended=overflow.time.time()))
         writer_done.set()
         await service.tasks[reply['run_id']]
+        refill.assert_called_once_with()
 
     asyncio.run(exercise())
 
@@ -326,8 +332,8 @@ def test_host_skip_reason_names_a_missing_claude_binary(monkeypatch, tmp_path):
 def test_launch_plan_skips_the_haiku_leg_on_a_host_without_claude(monkeypatch, tmp_path):
     plan = plan_spawn(dict(CARD, paths=['src/auth/session.rs']), role='review', writer_families=('mimo',),
                       leg_reader=lambda model, **kw: {'state': 'available', 'evidence': None},
-                      installed=lambda name: name != 'agy')
-    # On a host without Antigravity, a credential review takes the subscription fallback.
+                      installed=lambda name: name not in ('agy', 'codex'))
+    # A credential review can take the subscription fallback when Codex and Antigravity are absent.
     only = replace(plan, legs=tuple(l for l in plan.legs if l.id == 'claude-sonnet-5-5-high'))
     assert [l.harness for l in only.legs] == ['claude']
     monkeypatch.setenv('PATH', str(tmp_path))

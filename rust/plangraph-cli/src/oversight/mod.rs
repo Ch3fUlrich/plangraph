@@ -20,6 +20,7 @@ mod schedule_tests;
 
 use clock::{Clock, SystemClock};
 use config::{Config, BUILTIN};
+use finding::Finding;
 use inbox::Store;
 use probe::SystemProbe;
 use runner::{run_checks, runner_line, Runtime};
@@ -30,6 +31,56 @@ use std::sync::Arc;
 use std::time::Duration;
 
 const CHECK_TIMEOUT: Duration = Duration::from_secs(30);
+pub(crate) use checks::ready::observe as landing_waiting;
+pub(crate) use checks::ready::release_gate;
+
+/// Deliver one release finding per host, revision and step, counting repeat observations.
+pub(crate) fn release_failure(
+    home: &Path,
+    host: &str,
+    sha: &str,
+    step: &str,
+    error: &str,
+) -> Result<(), String> {
+    let subject = format!("{sha}:{step}");
+    let mut signal = finding::Signal::new(
+        &subject,
+        finding::Severity::Warn,
+        &format!("{sha} {step}: {error}"),
+    );
+    signal.evidence = serde_json::json!({"host": host, "sha": sha, "step": step, "error": error});
+    release_observation(home, host, vec![signal], false)
+}
+
+/// Close the active findings once a host verifies a complete activation.
+pub(crate) fn release_recovered(home: &Path, host: &str) -> Result<(), String> {
+    release_observation(home, host, Vec::new(), true)
+}
+
+/// Apply a release observation through the shared finding lifecycle.
+fn release_observation(
+    home: &Path,
+    host: &str,
+    signals: Vec<finding::Signal>,
+    complete: bool,
+) -> Result<(), String> {
+    let store = Store::new(&home.join(".local/state/plangraph/oversight"));
+    let reading = inbox::Reading {
+        host,
+        check: "host-sync",
+        probe: None,
+        dedup: "<host>:<check>:<normalized reason>",
+        to: &["attended-impl".into()],
+        now: SystemClock.now(),
+        period: 0,
+        clear_after: 1,
+    };
+    store.edit(|inbox| {
+        inbox.observe_with_coverage(&reading, signals, complete);
+        Ok(())
+    })
+}
+
 const USAGE: &str = "usage: plangraph oversight run --due | run --check ID | inbox --role ROLE [--json] [--open] | ack ID --item KEY [--lesson LE] [--fix SHA] | handoff-check";
 
 /// Runs the oversight command with the CLI's effective environment.
@@ -82,7 +133,10 @@ fn command(
                 if !row.is_open() || forced.is_some_and(|id| id != row.check) {
                     continue;
                 }
-                if row.check == checks::ready::ID {
+                if row.check == checks::ready::ID
+                    || row.check == checks::ALPHA_ID
+                    || (row.check == "feeder.error" && row.key.contains(":writer-places:"))
+                {
                     println!("{}", row.summary);
                 } else if row.check == checks::friction::ID && row.ack.is_none() {
                     println!("{} {}", row.id, row.summary);
@@ -106,24 +160,7 @@ fn command(
                 );
             } else {
                 for row in rows {
-                    if row.check == checks::ready::ID {
-                        println!("{}", row.summary);
-                        continue;
-                    }
-                    let age = clock
-                        .now()
-                        .saturating_sub(row.first_seen.timestamp())
-                        .max(0);
-                    println!(
-                        "{} {} {} {} count={} {} {}",
-                        row.severity.label(),
-                        age,
-                        row.id,
-                        row.check,
-                        row.count,
-                        row.status(),
-                        row.summary
-                    );
+                    println!("{}", inbox_line(row, clock.now()));
                 }
             }
         }
@@ -131,7 +168,8 @@ fn command(
             let inbox = store.read()?;
             let mut blocked = false;
             for row in inbox.list("overseer", clock.now()) {
-                let unacknowledged = row.check == checks::friction::ID && row.ack.is_none();
+                let unacknowledged =
+                    row.is_open() && row.check == checks::friction::ID && row.ack.is_none();
                 let blind = row.is_open()
                     && (row.probe.as_deref() == Some(checks::friction::ID)
                         || row.check == "oversight.flood");
@@ -165,6 +203,70 @@ fn command(
         _ => return Err(USAGE.into()),
     }
     Ok(())
+}
+
+/// Open overseer findings for the role-based resume digest.
+pub(crate) fn open_inbox(home: &Path, now: i64) -> Result<Vec<String>, String> {
+    let store = Store::new(&home.join(".local/state/plangraph/oversight"));
+    let mut lines = vec![runner_line(&store, &SystemClock, "local")];
+    lines.extend(
+        store
+            .read()?
+            .list("overseer", now)
+            .into_iter()
+            .filter(|row| row.is_open())
+            .map(|row| inbox_line(row, now)),
+    );
+    Ok(lines)
+}
+
+/// File an advisory observation from a completed CI run in the overseer inbox.
+pub(crate) fn record_ci_timing(
+    state: &Path,
+    run: u64,
+    attempt: u64,
+    message: &str,
+    evidence: serde_json::Value,
+) -> Result<(), String> {
+    let store = Store::new(&state.join("oversight"));
+    store.edit(|inbox| {
+        let reading = inbox::Reading {
+            host: "ci",
+            check: "ci.test-timing",
+            probe: None,
+            dedup: "<check>:<normalized reason>",
+            to: &["overseer".into()],
+            now: SystemClock.now(),
+            period: 3600,
+            clear_after: 1,
+        };
+        let mut signal = finding::Signal::new(
+            &format!("{run}-{attempt}"),
+            finding::Severity::Info,
+            message,
+        );
+        signal.evidence = evidence;
+        inbox.observe_with_coverage(&reading, vec![signal], false);
+        Ok(())
+    })
+}
+
+/// Render one stored finding exactly as in the textual inbox.
+fn inbox_line(row: &Finding, now: i64) -> String {
+    if row.check == checks::ready::ID {
+        return row.summary.clone();
+    }
+    let age = now.saturating_sub(row.first_seen.timestamp()).max(0);
+    format!(
+        "{} {} {} {} count={} {} {}",
+        row.severity.label(),
+        age,
+        row.id,
+        row.check,
+        row.count,
+        row.status(),
+        row.summary
+    )
 }
 
 fn options<'a>(

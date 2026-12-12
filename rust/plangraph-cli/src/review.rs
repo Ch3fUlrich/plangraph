@@ -18,7 +18,9 @@ use std::process::Command;
 mod completion;
 #[path = "review_outcome.rs"]
 mod outcome;
-use outcome::evaluate_seat_record;
+#[path = "review_part_report.rs"]
+mod part_report;
+use outcome::{evaluate_seat_record, print_seat};
 
 #[derive(Debug, Clone)]
 pub struct ReviewArgs {
@@ -29,6 +31,8 @@ pub struct ReviewArgs {
     pub item: Option<String>,
     /// Every `--item` of a landed part, validated and deduplicated in input order.
     pub items: Vec<String>,
+    /// Additional reviewer families excluded from every pass of this review.
+    pub excluded_families: Vec<String>,
     pub focus: Option<PathBuf>,
     pub approval: Option<PathBuf>,
     pub state: Option<PathBuf>,
@@ -44,6 +48,8 @@ pub struct SeatOutcome {
     pub total: usize,
     pub run_id: String,
     pub status: String,
+    pub host: Option<String>,
+    pub reason: Option<String>,
     pub exit_code: i64,
     pub leg: String,
     pub family: String,
@@ -56,7 +62,7 @@ pub struct SeatOutcome {
 }
 
 pub fn usage() -> &'static str {
-    "usage: plangraph review --repo <path> --head <sha> [--base origin/main] [--item <key>]... [--focus <file>] [--approval <path>] [--state <path>] [--wait <secs>] [--no-fetch] [--dry-run] [--seats]"
+    "usage: plangraph review --repo <path> --head <sha> [--base origin/main] [--item <key>]... [--exclude-family FAMILY]... [--focus <file>] [--approval <path>] [--state <path>] [--wait <secs>] [--no-fetch] [--dry-run] [--seats]\n       plangraph review --report [--state <path>] [--head <sha>]"
 }
 
 pub fn parse_args(args: &[String]) -> Result<Option<ReviewArgs>, String> {
@@ -67,6 +73,7 @@ pub fn parse_args(args: &[String]) -> Result<Option<ReviewArgs>, String> {
     let mut head: Option<String> = None;
     let mut base = "origin/main".to_owned();
     let mut items: Vec<String> = Vec::new();
+    let mut excluded_families = Vec::new();
     let mut focus: Option<PathBuf> = None;
     let mut approval: Option<PathBuf> = None;
     let mut state: Option<PathBuf> = None;
@@ -89,6 +96,18 @@ pub fn parse_args(args: &[String]) -> Result<Option<ReviewArgs>, String> {
             "--head" => head = Some(next_val(&mut i, flag)?),
             "--base" => base = next_val(&mut i, flag)?,
             "--item" => items.push(next_val(&mut i, flag)?),
+            "--exclude-family" => {
+                let family = next_val(&mut i, flag)?;
+                if family.is_empty()
+                    || family.starts_with('-')
+                    || !family
+                        .bytes()
+                        .all(|byte| byte.is_ascii_alphanumeric() || b"-_".contains(&byte))
+                {
+                    return Err("--exclude-family requires a family ID".into());
+                }
+                excluded_families.push(family.to_ascii_lowercase());
+            }
             "--focus" => focus = Some(PathBuf::from(next_val(&mut i, flag)?)),
             "--approval" => approval = Some(PathBuf::from(next_val(&mut i, flag)?)),
             "--state" => state = Some(PathBuf::from(next_val(&mut i, flag)?)),
@@ -115,6 +134,7 @@ pub fn parse_args(args: &[String]) -> Result<Option<ReviewArgs>, String> {
         base,
         item: items.first().cloned(),
         items,
+        excluded_families,
         focus,
         approval,
         state,
@@ -163,7 +183,7 @@ fn spawner_command(repo_root: &Path) -> Command {
     cmd
 }
 
-fn resolve_state_dir(cli_state: Option<&Path>) -> Option<PathBuf> {
+pub(crate) fn resolve_state_dir(cli_state: Option<&Path>) -> Option<PathBuf> {
     if let Some(p) = cli_state {
         return Some(p.to_path_buf());
     }
@@ -223,6 +243,15 @@ fn make_card(
 fn place_on_worker_host(card: &mut Value) {
     card["review_workspace"] = json!(true);
     card["repository_review_required"] = json!(true);
+}
+
+/// Honor the routed tool mode, with the legacy inline default for older OpenCode routes.
+fn uses_inline_diff(leg: &Value) -> bool {
+    match leg["tool_mode"].as_str() {
+        Some("prompt-only" | "inline-only") => true,
+        Some(_) => false,
+        None => leg["harness"] == "opencode",
+    }
 }
 
 fn build_base_prompt(
@@ -323,6 +352,7 @@ fn load_authoritative_record(rec: Value, state_dir: Option<&Path>) -> (Value, Op
     (on_disk.unwrap_or(rec), run_dir)
 }
 
+/// Spawn a review slot or its one pinned replacement.
 #[allow(clippy::too_many_arguments)]
 fn spawn_one_seat(
     repo_root: &Path,
@@ -336,6 +366,7 @@ fn spawn_one_seat(
     families: &[String],
     paths: &[String],
     args: &ReviewArgs,
+    alternate: Option<&str>,
 ) -> Result<Vec<SeatOutcome>, String> {
     let card_path = work_dir.join(format!("card-{slot}.json"));
     let prompt_path = work_dir.join(format!("prompt-{slot}.txt"));
@@ -365,7 +396,9 @@ fn spawn_one_seat(
     if args.dry_run {
         cmd.arg("--dry-run");
     }
-    if args.seats && total == 1 {
+    if let Some(leg) = alternate {
+        cmd.args(["--leg", leg, "--leg-only"]);
+    } else if args.seats {
         cmd.arg("--seats");
     }
     cmd.arg("--json");
@@ -379,7 +412,7 @@ fn spawn_one_seat(
         format!("spawner spawn returned non-JSON ({e}): stderr={stderr} stdout={stdout}")
     })?;
     let records = extract_records(&raw)?;
-    records
+    let outcomes: Vec<SeatOutcome> = records
         .into_iter()
         .map(|rec| {
             let (record, run_dir) = load_authoritative_record(rec, state_dir);
@@ -404,7 +437,36 @@ fn spawn_one_seat(
             }
             Ok(seat)
         })
-        .collect()
+        .collect::<Result<_, String>>()?;
+    if requires_distinct_families(args.seats, alternate)
+        && outcomes
+            .iter()
+            .filter(|seat| !seat.family.is_empty() && seat.family != "unknown")
+            .map(|seat| seat.family.as_str())
+            .collect::<std::collections::BTreeSet<_>>()
+            .len()
+            < 2
+    {
+        return Err(format!("SEAT {slot}/{total} verdict=MISSING second family"));
+    }
+    Ok(outcomes)
+}
+
+/// Determine whether this spawn has to return a pair of different model families.
+fn requires_distinct_families(seats: bool, alternate: Option<&str>) -> bool {
+    seats && alternate.is_none()
+}
+
+#[cfg(test)]
+mod seat_family_tests {
+    use super::requires_distinct_families;
+
+    #[test]
+    fn a_pinned_replacement_does_not_have_to_return_a_pair() {
+        assert!(requires_distinct_families(true, None));
+        assert!(!requires_distinct_families(true, Some("replacement")));
+        assert!(!requires_distinct_families(false, None));
+    }
 }
 
 pub fn format_approval(
@@ -443,7 +505,18 @@ pub fn format_approval(
     lines.join("\n")
 }
 
-/// One review pass: route and spawn the seats for `families`, split by path when the leg needs it.
+/// Extend the inferred writer-family exclusions without changing approval attribution.
+fn family_exclusions(writers: &[String], additional: &[String]) -> Vec<String> {
+    let mut exclusions = writers.to_vec();
+    for family in additional {
+        if !exclusions.contains(family) {
+            exclusions.push(family.clone());
+        }
+    }
+    exclusions
+}
+
+/// One review pass: route and spawn seats outside the writer and caller exclusions.
 /// `group` names the commits this pass covers when the range has several writer families.
 fn review_group(
     args: &ReviewArgs,
@@ -451,16 +524,21 @@ fn review_group(
     state_dir: Option<&Path>,
     work: &Path,
     focus_text: Option<&str>,
-    families: &[String],
+    writers: &[String],
     group: Option<&WriterGroup>,
 ) -> Result<Vec<SeatOutcome>, String> {
-    let base_card = make_card(
+    let exclusions = family_exclusions(writers, &args.excluded_families);
+    let families = exclusions.as_slice();
+    let mut base_card = make_card(
         &resolved.repo_root,
         &resolved.base_sha,
         &resolved.head_sha,
         &args.items,
         None,
     );
+    if args.seats {
+        base_card["required_review_pair"] = json!(true);
+    }
     let route_card_path = work.join("route-card.json");
     fs::write(
         &route_card_path,
@@ -491,7 +569,7 @@ fn review_group(
     let measured = measure_diff_files(&resolved.repo_root, &resolved.base_sha, &resolved.head_sha)?;
     let tool_mode = first_leg["tool_mode"].as_str();
     let harness = first_leg["harness"].as_str();
-    let mandatory_inline = tool_mode == Some("inline-only") || harness == Some("opencode");
+    let mandatory_inline = uses_inline_diff(&first_leg);
     let check_split = mandatory_inline || (tool_mode.is_none() && harness.is_none());
 
     let groups: Vec<Vec<String>> = if check_split {
@@ -501,6 +579,8 @@ fn review_group(
         vec![Vec::new()]
     };
 
+    let route_legs = route_json["legs"].as_array().map_or(&[][..], Vec::as_slice);
+    let first_leg_id = first_leg["id"].as_str();
     let total = groups.len();
     let mut outcomes: Vec<SeatOutcome> = std::thread::scope(|scope| {
         let mut handles = Vec::with_capacity(total);
@@ -520,6 +600,9 @@ fn review_group(
             } else {
                 (base_card.clone(), base_prompt.clone())
             };
+            if args.seats {
+                card["required_review_pair"] = json!(true);
+            }
             if !mandatory_inline {
                 place_on_worker_host(&mut card);
             }
@@ -529,19 +612,79 @@ fn review_group(
             let fams = families;
             let expected_head = resolved.head_sha.as_str();
             handles.push(scope.spawn(move || {
-                spawn_one_seat(
-                    repo_root,
-                    state_ref,
-                    work_dir,
-                    slot,
-                    total,
-                    expected_head,
-                    &card,
-                    &prompt,
-                    fams,
-                    group_paths,
-                    args,
-                )
+                let spawn = |card: &Value, alternate: Option<&str>| {
+                    spawn_one_seat(
+                        repo_root,
+                        state_ref,
+                        work_dir,
+                        slot,
+                        total,
+                        expected_head,
+                        card,
+                        &prompt,
+                        fams,
+                        group_paths,
+                        args,
+                        alternate,
+                    )
+                };
+                let mut seats = spawn(&card, None)?;
+                if args.dry_run {
+                    return Ok(seats);
+                }
+                let mut used: std::collections::HashSet<_> =
+                    seats.iter().map(|seat| seat.leg.clone()).collect();
+                let mut reserved_families: std::collections::HashSet<_> =
+                    seats.iter().map(|seat| seat.family.clone()).collect();
+                for seat in &mut seats {
+                    if seat.verdict.is_some() || seat.status == "cancelled" {
+                        continue;
+                    }
+                    let Some(previous) = route_legs
+                        .iter()
+                        .position(|leg| leg["id"] == seat.leg)
+                        .or_else(|| {
+                            route_legs
+                                .iter()
+                                .position(|leg| leg["id"].as_str() == first_leg_id)
+                        })
+                    else {
+                        continue;
+                    };
+                    let Some((leg, id)) = route_legs[previous + 1..]
+                        .iter()
+                        .filter_map(|leg| Some((leg, leg["id"].as_str()?)))
+                        .find(|(leg, id)| {
+                            let family = leg["family"].as_str().unwrap_or("unknown");
+                            !used.contains(*id)
+                                && (family == seat.family || !reserved_families.contains(family))
+                        })
+                    else {
+                        continue;
+                    };
+                    used.insert(id.to_owned());
+                    print_seat(seat);
+                    let mut replacement_card = card.clone();
+                    if uses_inline_diff(leg) {
+                        if let Some(fields) = replacement_card.as_object_mut() {
+                            fields.remove("review_workspace");
+                            fields.remove("repository_review_required");
+                        }
+                    } else {
+                        place_on_worker_host(&mut replacement_card);
+                    }
+                    let mut replacement = spawn(&replacement_card, Some(id))?;
+                    if replacement.len() != 1 {
+                        return Err(format!(
+                            "replacement leg {id} returned {} seats",
+                            replacement.len()
+                        ));
+                    }
+                    reserved_families.remove(&seat.family);
+                    *seat = replacement.remove(0);
+                    reserved_families.insert(seat.family.clone());
+                }
+                Ok(seats)
             }));
         }
         let mut collected = Vec::with_capacity(total);
@@ -577,6 +720,36 @@ pub fn execute(args: &ReviewArgs) -> Result<i32, String> {
     } else {
         None
     };
+
+    if pg_worker_core::review_split::needs_review_parts(
+        &resolved.repo_root,
+        &resolved.base_sha,
+        &resolved.head_sha,
+    )? {
+        let card = make_card(
+            &resolved.repo_root,
+            &resolved.base_sha,
+            &resolved.head_sha,
+            &args.items,
+            None,
+        );
+        let prompt = build_base_prompt(
+            &resolved.base_sha,
+            &resolved.head_sha,
+            &args.items,
+            focus_text.as_deref(),
+            None,
+        );
+        let group = pg_worker_core::review_split::dispatch_review_parts(
+            &resolved.repo_root,
+            card,
+            &prompt,
+            &family_exclusions(&families, &args.excluded_families),
+            args.wait_s,
+            args.dry_run,
+        )?;
+        return crate::review_join::write_approval(args, &resolved, &families, &group);
+    }
 
     let tmp = tempfile::tempdir().map_err(|e| format!("tempdir failed: {e}"))?;
     let state_dir = resolve_state_dir(args.state.as_deref())
@@ -616,23 +789,7 @@ pub fn execute(args: &ReviewArgs) -> Result<i32, String> {
         }
     }
 
-    for s in &outcomes {
-        let v_str = s.verdict.map(SeatVerdict::as_str).unwrap_or("MISSING");
-        println!(
-            "SEAT {}/{} run={} status={} leg={} family={} verdict={} test_gaming={} harness={} files_read={:?} paths={}",
-            s.index,
-            s.total,
-            s.run_id,
-            s.status,
-            s.leg,
-            s.family,
-            v_str,
-            s.test_gaming.as_str(),
-            s.harness,
-            s.files_read.as_deref().unwrap_or("none"),
-            s.paths_summary
-        );
-    }
+    outcomes.iter().for_each(print_seat);
 
     if args.dry_run {
         println!(
@@ -698,6 +855,17 @@ pub fn execute(args: &ReviewArgs) -> Result<i32, String> {
 }
 
 pub fn run(args: &[String]) -> i32 {
+    if let Some((flag, rest)) = args.split_first() {
+        if flag == "--report" {
+            return match part_report::run(rest) {
+                Ok(()) => 0,
+                Err(error) => {
+                    eprintln!("plangraph review: {error}");
+                    2
+                }
+            };
+        }
+    }
     if let [flag, rest @ ..] = args {
         if flag == "--finish-seat" {
             return match completion::finish(rest) {

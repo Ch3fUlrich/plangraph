@@ -1,6 +1,56 @@
 #[cfg(target_os = "linux")]
 use super::hygiene::{read_hygiene_processes, scan_hygiene_processes};
 use super::*;
+
+/// A cap refusal distinguishes a held lease from other reasons to preserve the target.
+#[test]
+#[cfg(target_os = "linux")]
+fn native_push_cap_reports_the_lease_holder() {
+    let root = tempfile::tempdir().unwrap();
+    let checkout = root.path().join("checkout");
+    fs::create_dir(&checkout).unwrap();
+    let target = root.path().join("cargo-target");
+    fs::create_dir(&target).unwrap();
+    fs::write(target.join("artifact"), [0; 128]).unwrap();
+    let pin = crate::cargo_build_target::Placement::legacy(target.clone());
+    let _lease = crate::cargo_cache::try_shared_lease(&target)
+        .unwrap()
+        .unwrap();
+
+    let refusal = pre_push_cargo_with_cap(&checkout, &pin, 64)
+        .unwrap_err()
+        .to_string();
+    assert!(refusal.starts_with("cargo_target_cap:"), "{refusal}");
+    assert!(refusal.contains("cache lease held"), "{refusal}");
+    assert!(refusal.contains("holder pid"), "{refusal}");
+    assert!(target.join("artifact").is_file());
+}
+
+#[test]
+fn pre_push_cap_ignores_legacy_run_targets() {
+    let temp = tempfile::tempdir().unwrap();
+    let checkout = temp.path().join("checkout");
+    let target = temp.path().join("cargo-target");
+    let legacy = target.join("run-12345678");
+    fs::create_dir(&checkout).unwrap();
+    fs::create_dir_all(&legacy).unwrap();
+    let shared_artifact = target.join("shared-artifact");
+    let private_artifact = legacy.join("private-artifact");
+    fs::write(
+        target.join("CACHEDIR.TAG"),
+        crate::shared_target::CACHEDIR_SIGNATURE,
+    )
+    .unwrap();
+    fs::write(&shared_artifact, [1; 8]).unwrap();
+    fs::write(&private_artifact, [2; 128]).unwrap();
+
+    let pin = crate::cargo_build_target::Placement::legacy(target);
+    pre_push_cargo_with_cap(&checkout, &pin, 64).unwrap();
+
+    assert_eq!(fs::read(shared_artifact).unwrap(), [1; 8]);
+    assert_eq!(fs::read(private_artifact).unwrap(), [2; 128]);
+}
+
 #[test]
 fn disk_hygiene_denied_cwd_needs_authoritative_reader() {
     let rows = resolve_processes(
@@ -470,15 +520,29 @@ fn post_run_caps_identified_debug_only_when_idle() {
     )
     .unwrap();
 
-    let run =
-        |building| post_run_cargo_using(&checkout, &target, 80, || Ok((vec![], building))).unwrap();
+    let run = |building| {
+        post_run_cargo_using(&checkout, &target, 80, true, || Ok((vec![], building))).unwrap()
+    };
     let lease = crate::cargo_cache::try_exclusive_lease(&target)
         .unwrap()
         .unwrap();
     assert!(run(false).actions.is_empty());
     drop(lease);
-    assert!(run(true).actions.is_empty());
+    let busy = run(true);
+    assert!(busy.actions.is_empty());
+    assert!(busy
+        .skipped
+        .iter()
+        .any(|line| line.contains("active build")));
     assert!(profile.exists());
+
+    let git = target.join(".git");
+    fs::create_dir(&git).unwrap();
+    let protected = run(false);
+    assert!(protected.actions.is_empty());
+    assert!(protected.skipped.iter().any(|line| line.contains(".git")));
+    assert!(profile.exists());
+    fs::remove_dir(&git).unwrap();
 
     assert_eq!(run(false).freed_bytes, 100);
     assert!(crate::disk_hygiene::scan(&target).unwrap().0 <= 80);
@@ -527,12 +591,15 @@ fn post_run_trims_fifty_stale_build_variants_under_the_watermark_keeping_live_on
     let lease = crate::cargo_cache::try_exclusive_lease(&target)
         .unwrap()
         .unwrap();
-    let held = post_run_cargo_using(&checkout, &target, cap, || Ok((vec![], false))).unwrap();
+    let held =
+        post_run_cargo_using(&checkout, &target, cap, false, || Ok((vec![], false))).unwrap();
     assert!(held.actions.is_empty() && stale.iter().all(|p| p.exists()));
     drop(lease);
-    let building = post_run_cargo_using(&checkout, &target, cap, || Ok((vec![], true))).unwrap();
+    let building =
+        post_run_cargo_using(&checkout, &target, cap, false, || Ok((vec![], true))).unwrap();
     assert!(building.actions.is_empty() && stale.iter().all(|p| p.exists()));
-    let report = post_run_cargo_using(&checkout, &target, cap, || Ok((vec![], false))).unwrap();
+    let report =
+        post_run_cargo_using(&checkout, &target, cap, false, || Ok((vec![], false))).unwrap();
     assert!(
         size() <= crate::cargo_pool::watermark_bytes(cap),
         "{}",

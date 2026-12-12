@@ -4,7 +4,6 @@ Reads hook JSON from stdin and sums input tokens plus both cache buckets in
 the last usable assistant usage record in a bounded tail; non-numeric records
 are stepped past. context_compaction incrementally scans transcript identity
 and compaction boundaries. Fleet compaction requires handoff even below cap.
-Stdlib-only and portable; hook mode fails silently, while ready reports errors.
 Ready v2 validates a handoff/card pair, copies it to `<stem>.ready-snapshot.md` files and persists their
 hashes (the snapshot hashes, equal to the original's at ready) before starting the successor. fill_from_usage and resolve_thresholds are public shared helpers.
 
@@ -41,10 +40,6 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 
 from hook_common import read_stdin_text, read_text_capped, safe_id, state_home, write_json as _write_json  # noqa: E402
 
-# Only the last 256 KB of the transcript is read — enough to hold the most
-# recent assistant record while bounding the read on a many-megabyte file.
-TAIL_BYTES = 256 * 1024
-
 # The three usage fields that together fill the context window.
 _USAGE_FIELDS = ("input_tokens", "cache_read_input_tokens",
                  "cache_creation_input_tokens")
@@ -57,9 +52,6 @@ SUBAGENT_BACKSTOP = " If you are a subagent, finish your task and report; this d
 # Re-announce only once the fill has grown this much past the last emitted one,
 # unless the level itself escalates.
 REEMIT_DELTA = 10000
-
-# Sentinel for a tail line that is not the assistant+usage record we want.
-_SKIP = object()
 
 _PY_SAFE_FLAGS = frozenset({"-B", "-E", "-I", "-O", "-OO", "-S", "-s", "-u"})
 _SHELL_PUNCT = frozenset("();<>|&")
@@ -323,54 +315,8 @@ def resolve_thresholds(handoff=None, hard=None) -> tuple[int, int]:
             hard if hard is not None else _env_int("AUTOOS_CTX_HARD", DEFAULT_HARD))
 
 
-def _tail_ctx(line):
-    """The context fill of one tail line, `_SKIP`, or None (a non-numeric usage).
-
-    `_SKIP` means "not the record we are looking for" and the scan continues; a
-    returned int is the fill, and None marks a record whose usage fields are not
-    all integers — the scan steps past it and keeps looking at older records.
-    """
-    text = line.strip()
-    if not text:
-        return _SKIP
-    try:
-        obj = json.loads(text)
-    except (ValueError, TypeError):
-        return _SKIP
-    if not isinstance(obj, dict) or obj.get("type") != "assistant":
-        return _SKIP
-    message = obj.get("message")
-    usage = message.get("usage") if isinstance(message, dict) else None
-    if not isinstance(usage, dict):
-        return _SKIP
-    return fill_from_usage(usage)
-
-
 def context_tokens(path) -> int | None:
-    """Last usable fill in TAIL_BYTES; drop the initial partial line after seeking."""
-    p = Path(path)
-    try:
-        size = p.stat().st_size
-    except OSError:
-        return None
-    tail_len = min(size, TAIL_BYTES)
-    offset = size - tail_len
-    try:
-        with p.open("rb") as fh:
-            if offset:
-                fh.seek(offset)
-            data = fh.read(tail_len)
-    except OSError:
-        return None
-    lines = data.decode("utf-8", "replace").split("\n")
-    if offset:
-        lines = lines[1:]
-    for line in reversed(lines):
-        result = _tail_ctx(line)
-        if result is _SKIP or result is None:
-            continue
-        return result
-    return None
+    return json.loads(subprocess.run([os.environ.get("PLANGRAPH_TEST_FLEET_SPAWND") or "pg-spawnd", "context-usage", os.fspath(path)], capture_output=True, check=True, timeout=5).stdout)
 
 
 def read_state(session_id: str):
@@ -561,6 +507,28 @@ def _start_successor(marker: Path) -> bool:
     return True
 
 
+def _handoff_form_ok(handoff: Path) -> bool:
+    """Run `plangraph handoff-form check`; False (reasons printed) when the form is refused.
+
+    A missing `plangraph`, one that does not know the subcommand (exit 2) or the value "0" in
+    AUTOOS_HANDOFF_FORM_CHECK (hermetic tests) skips the check, so an older host can still hand over."""
+    command = os.environ.get("AUTOOS_HANDOFF_FORM_CHECK") or "plangraph"
+    binary = None if command == "0" else shutil.which(command, path=os.environ.get("PATH", ""))
+    if binary is None:
+        return True
+    try:
+        result = subprocess.run([binary, "handoff-form", "check", str(handoff)], capture_output=True,
+                                text=True, timeout=HANDOFF_CHECK_TIMEOUT_S)
+    except subprocess.TimeoutExpired:
+        raise OSError("handoff-form check timed out after %s seconds; ready needs it to finish"
+                      % HANDOFF_CHECK_TIMEOUT_S) from None
+    if result.returncode != 1:
+        return True
+    print("context_guard: handoff-form check refused ready:\n%s%s" % (result.stdout, result.stderr),
+          file=sys.stderr)
+    return False
+
+
 def cmd_ready(args) -> int:
     """Validate ready <handoff-path> [--reason cap|router|operator|planned], then mark v2."""
     if not args or args[0].startswith("--"):
@@ -601,6 +569,8 @@ def cmd_ready(args) -> int:
         if result.returncode:
             print("context_guard: handoff-check refused ready (exit %s):\n%s%s"
                   % (result.returncode, result.stdout, result.stderr), file=sys.stderr)
+            return 2
+        if not _handoff_form_ok(handoff):
             return 2
         if handoff.read_bytes() != raw_handoff or card.read_bytes() != raw_card:
             raise OSError("handoff or card changed during ready; rerun ready")

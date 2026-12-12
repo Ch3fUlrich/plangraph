@@ -3,7 +3,7 @@
 The config maps the store and its verifiers onto real paths:
 
 * ``db``            — the SQLite file (relative paths resolve next to the config)
-* ``backend``       — ``"sqlite"`` (default) or ``"postgres"``; with Postgres ``dsn``
+* ``backend``       — optional ``"postgres"`` (the only supported value); ``dsn``
                       (or env ``PG_DSN``) names the server and ``pg_schema`` the
                       namespace (``db`` then only anchors the derived schema name)
 * ``snapshot``      — where ``plan.snapshot.json`` is rewritten after every write
@@ -177,8 +177,8 @@ class Config:
             if not isinstance(data[key], str) or not data[key]:
                 raise ConfigError(f"{key} must be a non-empty string")
             out[name] = data[key]
-        if out.get("backend") not in (None, "sqlite", "postgres"):
-            raise ConfigError("backend must be 'sqlite' or 'postgres'")
+        if out.get("backend") not in (None, "postgres"):
+            raise ConfigError("backend must be 'postgres'")
         return out
 
     def _resolve(self, value) -> Path:

@@ -19,7 +19,7 @@ fn final_head_review_ignores_old_head_and_requires_last_canonical_verdict() {
         review_verdict(&weak, &head, &paths)["reason"],
         "weak_verdict"
     );
-    let changes = format!("HIGH src/lib.rs:3 - x\nHEAD: {head}\nVERDICT: REQUEST_CHANGES\n");
+    let changes = format!("HIGH src/lib.rs:3 - x - ENTRY POINT src/main.rs:1\nHEAD: {head}\nVERDICT: REQUEST_CHANGES\n");
     let verdict = review_verdict(&changes, &head, &paths);
     assert_eq!(verdict["verdict"], "REQUEST_CHANGES");
     assert_eq!(verdict["head"], head.as_str());
@@ -33,6 +33,9 @@ fn terminal_writer_appends_ledger_with_log_tokens_once() {
     let cwd = dir.path().join("worktree");
     fs::create_dir(&cwd).unwrap();
     let mut host = Host {
+        cargo_slot: Default::default(),
+        fixture_build: Default::default(),
+        lab: Default::default(),
         repo: cwd.clone(),
         run_id: "run-fixture".into(),
         cwd,
@@ -151,6 +154,9 @@ fn ledger_report_sums_runs_per_utc_day_and_marks_unknowns() {
 fn successful_writer_measures_committed_lines_items_and_json_usage() {
     let dir = tempfile::tempdir().unwrap();
     let mut host = Host {
+        cargo_slot: Default::default(),
+        fixture_build: Default::default(),
+        lab: Default::default(),
         repo: dir.path().into(),
         cwd: dir.path().into(),
         run_id: "run-success".into(),
@@ -278,6 +284,9 @@ fn native_weak_review_exits_as_missing_verdict_without_running_gates() {
             Ok(base != head)
         }
         fn fast_checks(&mut self, _: &str) -> Result<(), String> {
+            panic!("weak review cannot authorize affected checks")
+        }
+        fn pre_review_gates(&mut self) -> Result<(), String> {
             Ok(())
         }
         fn stamped(&mut self, _: &str) -> bool {
@@ -383,7 +392,7 @@ fn host_stamps_fast_checks_and_reads_the_verdict_from_the_review_run_record() {
             "commit",
             "-q",
             "-m",
-            "writer\n\nSKIPPED plangraph:OTHER-HOST-ITEM Fixture contract unavailable.\nSKIPPED plangraph:UNLISTED-ITEM Not in this brief.\nSKIPPED plangraph:HOST-TEST-ITEM Waiting for fixture.\n\nWriter: gemini-4-hydrogen-high run-6f00f4b3",
+            "writer\n\nSKIPPED plangraph:OTHER-HOST-ITEM Fixture contract unavailable.\nSKIPPED plangraph:UNLISTED-ITEM Not in this brief.\nSKIPPED plangraph:HOST-TEST-ITEM Waiting for fixture.\n\nPlan-Item: plangraph:HOST-TEST-ITEM\nWriter: gemini-4-hydrogen-high run-6f00f4b3",
         ],
     );
     fs::write(cwd.join("src/more.rs"), "pub fn fixture_symbol() {}\n").unwrap();
@@ -500,6 +509,9 @@ print(json.dumps({'run_id': 'run-rv1', 'status': 'completed', 'host': 'fixture-w
     )
     .unwrap();
     let mut host = Host {
+        cargo_slot: Default::default(),
+        fixture_build: Default::default(),
+        lab: Default::default(),
         repo: cwd.clone(),
         run_id: "run-host".into(),
         cwd: cwd.clone(),
@@ -551,7 +563,7 @@ print(json.dumps({'run_id': 'run-rv1', 'status': 'completed', 'host': 'fixture-w
     super::review_tests::assert_shared_receipt_and_push(&mut host, dir.path(), &head);
     host.gates_with_scrub(None).unwrap();
     let runs = fs::read_to_string(dir.path().join("gate-runs.txt")).unwrap();
-    let expected = format!("check --base refs/plangraph/native/run-host/base --head HEAD {head}");
+    let expected = format!("check --base refs/plangraph/native/run-host/base --head {head} {head}");
     assert_eq!(runs.lines().filter(|l| *l == expected).count(), 4, "{runs}");
     super::review_tests::save_writer_without_artifacts(&mut host);
     let mut writer = crate::records::read_record_file(&host.record_path)
@@ -583,7 +595,7 @@ print(json.dumps({'run_id': 'run-rv1', 'status': 'completed', 'host': 'fixture-w
     super::review_tests::assert_writer_artifacts(&host, &head);
     // OpenCode legs: no result frame in the live log, the answer is the stdout tail.
     let record = json!({"run_id":"run-rv2", "status":"completed",
-        "stdout_tail":format!("HIGH src/lib.rs:1 - x\nHEAD: {head}\nVERDICT: REQUEST_CHANGES\n")});
+        "stdout_tail":format!("HIGH src/lib.rs:1 - x - ENTRY POINT src/main.rs:1\nHEAD: {head}\nVERDICT: REQUEST_CHANGES\n")});
     let text = review_run_text(&state, &record).unwrap();
     assert_eq!(
         review_verdict(&text, &head, &[])["verdict"],
@@ -665,6 +677,9 @@ fn session_excerpt_is_per_head_and_absent_without_a_session_log() {
     let record_dir = dir.path().join("runs/run-x");
     fs::create_dir_all(&record_dir).unwrap();
     let host = Host {
+        cargo_slot: Default::default(),
+        fixture_build: Default::default(),
+        lab: Default::default(),
         repo: dir.path().to_path_buf(),
         run_id: "run-x".into(),
         cwd: dir.path().to_path_buf(),
@@ -750,6 +765,9 @@ fn session_excerpt_of_a_fixed_head_omits_the_output_of_the_head_whose_gate_faile
     let run = dir.path().join("runs/run-x");
     fs::create_dir_all(&run).unwrap();
     let mut host = Host {
+        cargo_slot: Default::default(),
+        fixture_build: Default::default(),
+        lab: Default::default(),
         repo: cwd.clone(),
         run_id: "run-x".into(),
         cwd: cwd.clone(),
@@ -797,3 +815,6 @@ use late_fixture::*;
 #[cfg(target_os = "linux")]
 #[path = "native_writer_policy_tests.rs"]
 mod policy_gate;
+
+#[path = "native_writer_review_entry_point_tests.rs"]
+mod entry_point_tests;

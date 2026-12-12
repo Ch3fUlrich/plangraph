@@ -50,6 +50,35 @@ fn setup_sccache_plans_the_pinned_executable_without_writing_home() {
     assert_eq!(fs::read_dir(root.path()).unwrap().count(), 0);
 }
 
+/// CI setup passes the embedded lock and requires hashes when it installs into a venv.
+#[cfg(unix)]
+#[test]
+fn setup_ci_dependencies_uses_the_embedded_hashed_lock() {
+    let root = tempfile::tempdir().unwrap();
+    let venv = root.path().join("venv");
+    fs::create_dir_all(venv.join("bin")).unwrap();
+    fs::write(venv.join("pyvenv.cfg"), "").unwrap();
+    pg_worker_core::executable_test_support::write_executable(
+        venv.join("bin/python"),
+        r#"#!/bin/sh
+test "$*" = "-I -m pip --isolated install --require-hashes --only-binary=:all: -r ${9}" &&
+    /bin/cat "${9}" > "$HOME/installed-lock"
+"#,
+    );
+    let output = Command::new(env!("CARGO_BIN_EXE_plangraph"))
+        .env_clear()
+        .env("HOME", root.path())
+        .env("VIRTUAL_ENV", venv)
+        .args(["setup", "apply", "--component", "ci-dependencies"])
+        .output()
+        .unwrap();
+    assert!(output.status.success(), "{:?}", output);
+    assert_eq!(
+        fs::read(root.path().join("installed-lock")).unwrap(),
+        include_bytes!("../../../requirements-ci.txt")
+    );
+}
+
 #[test]
 fn env_override_and_userprofile_fallback_refuse_credentials_without_echoing_them() {
     let root = tempfile::tempdir().unwrap();

@@ -4,6 +4,7 @@ from __future__ import annotations
 import json
 import os
 import re
+import shutil
 import sqlite3
 import statistics
 import subprocess
@@ -14,6 +15,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 
 from preflight import run_test_process
+from plangraph.keeper.evidence_pr import drop_bare_twins, train_trailer_keys
 
 REMOTE = "origin"
 BATCH_READY = "batch-ready"  # the label that marks a PR ready to join a batch, draft or not
@@ -31,6 +33,13 @@ PR_FIELDS = ("number,title,headRefName,headRefOid,baseRefName,state,isDraft,isCr
 
 class MergeBatchError(Exception):
     """A refusal or failure; the message goes to the operator (exit 1)."""
+
+
+def plangraph_command():
+    """Use the installed landing CLI, falling back to the configured executable."""
+    if shutil.which("plangraph"):
+        return "plangraph"
+    return os.environ.get("PLANGRAPH_BIN") or "plangraph"
 
 
 def first_line(text):
@@ -110,23 +119,22 @@ def items_in(text):
     return [key for key in found if key in kept]
 
 
-def drop_bare_twins(keys):
-    """Drop a key without its project when the same id is also named with one (one commit of a part forgot it)."""
-    qualified = {key.split(":", 1)[1] for key in keys if ":" in key}
-    return {key for key in keys if ":" in key or key not in qualified}
-
-
 def part_items(st, rec, *, require_keys=True):
     wt, merge, head = st["worktree"], rec["merge"], rec["head"]
     if git("rev-parse", f"{merge}^2", cwd=wt).stdout.strip() != head:
         raise MergeBatchError(f"part #{rec['pr']} merge does not bind its head")
-    from plangraph.keeper.evidence_git import plan_items  # the keeper's reading of a commit's trailers
-
-    messages = git("log", "--format=%B%x1d", f"{merge}^1..{head}", cwd=wt).stdout.split("\x1d")
-    keys = drop_bare_twins({key for message in messages for key in plan_items(message)})
+    keys = range_items(f"{merge}^1", head, cwd=wt)
     if (require_keys and not keys) or any(not re.fullmatch(r"[A-Za-z0-9_.-]+:[A-Za-z0-9_.-]+", key) for key in keys):
         raise MergeBatchError(f"part #{rec['pr']} needs a Plan-Item for its keeper-bound review")
     return keys
+
+
+def range_items(base, head, *, cwd=None):
+    """Read each commit's keeper Plan-Item trailers from a known Git range."""
+    from plangraph.keeper.evidence_git import plan_items
+
+    messages = git("log", "--format=%B%x1d", f"{base}..{head}", cwd=cwd).stdout.split("\x1d")
+    return drop_bare_twins({key for message in messages for key in plan_items(message)})
 
 
 def active_train(st, head):
@@ -157,15 +165,16 @@ def train_key_lists(st):
     """``(delivered, deferred)``: the Plan-Item trailers of the train's commits not on main (resolver
     commits and extra slices count; checkpoint-doc-only keys are deferred; reverted work is netted out)."""
     from plangraph.keeper.evidence_git import GitAdapter
-    from plangraph.keeper.evidence_pr import train_trailer_keys
-
     kept = {key for rec in st["merged"] for key in part_items(st, rec, require_keys=False)}
     delivered, deferred = set(kept), set()
     base, head, wt = st.get("base_head"), st.get("head"), st.get("worktree")
     if base and head and wt:
         origin = f"origin/{st.get('base') or 'main'}"
         known = git("rev-parse", "--verify", "-q", f"{origin}^{{commit}}", cwd=wt, ok=(0, 1)).returncode == 0
-        found, held = train_trailer_keys(GitAdapter(), wt, head, [base, *([origin] if known else [])])
+        try:
+            found, held = train_trailer_keys(GitAdapter(), wt, head, [base, *([origin] if known else [])])
+        except (RuntimeError, ValueError) as exc:
+            raise MergeBatchError(str(exc)) from exc
         delivered, deferred = drop_bare_twins((delivered | set(found)) - set(held)), set(held)
     if re.fullmatch(r"[A-Za-z0-9_.-]+:[A-Za-z0-9_.-]+", st.get("plan") or ""):
         delivered.add(st["plan"])
@@ -678,6 +687,18 @@ def non_test_tests_run(repo, run, api):
     run_id, title = run.get("id"), run.get("display_title")
     if isinstance(title, str) and title.startswith("Draft lane check "):
         return draft_tests_run(repo, run, api)
+    if (run.get("event") == "pull_request" and isinstance(run_id, int)
+            and run.get("status") == "completed"
+            and title in {f"Label check {run_id}", f"PR open check {run_id}"}):
+        attempt = run.get("run_attempt", 1)
+        jobs = workflow_attempt_jobs(f"repos/{repo}/actions", run_id, attempt, api)
+        gates = [job for job in jobs if job.get("name") == "ci-gate"]
+        if (len(gates) == 1
+                and any(step.get("name") == "Reuse completed full PR gate"
+                        and step.get("conclusion") == "success" for step in gates[0].get("steps") or ())
+                and all(job.get("name") in {"ci-gate", "Select suites for this change"}
+                        or job.get("conclusion") == "skipped" for job in jobs)):
+            return "duplicate full pull request check"
     if (run.get("event") != "pull_request" or not isinstance(run_id, int)
             or run.get("display_title") != f"PR metadata check {run_id}"):
         return False
@@ -789,8 +810,10 @@ def keeper_landing_configured():
 def close_merged_items():
     """Run the keeper merge-close job once for the landed batch; its report goes to stderr, never fails the land."""
     try:
-        proc = run(["plangraph", "merge-close"], ok=None, timeout=330)
+        proc = run([plangraph_command(), "merge-close"], ok=None, timeout=330)
     except MergeBatchError as exc:
         print(f"merge-close not run: {exc}", file=sys.stderr)
         return
     sys.stderr.write(proc.stdout + proc.stderr)
+    if proc.returncode:
+        print(f"merge-close not run to completion: exit {proc.returncode}", file=sys.stderr)

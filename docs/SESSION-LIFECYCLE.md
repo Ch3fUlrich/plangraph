@@ -14,6 +14,13 @@ field and writes only the stop fields below, in one atomic rename. It reads `cwd
 `codex`, `opencode`) and the handle: `session_id` (Claude; the job id is `job_id`),
 `thread_id` (Codex), `opencode_session` (OpenCode).
 
+`fleet-launch` passes dash-prefixed briefs as positional text. A launch without
+a resolved Claude session exits with `FAILED no session` and reports the
+startup detail when Claude provides one. When targeting another host, the
+caller reads the brief before launch. For a fresh launch preview the destination
+stages the brief and MCP configuration in private temporary files and removes
+them when the preview exits. A numbered resume preview receives its brief on stdin.
+
 The lane status file `$PG_PR_DIR/<lane>.status` (default `~/.local/state/pr`) is the
 batch-writer STATUS_FILE: a line `<lane> DONE` and a line `HEAD: <40 hex>`. The last `HEAD`
 line decides; a malformed one clears an earlier valid one.
@@ -100,3 +107,39 @@ One line per event, appended to `<state>/session-lifecycle.log`:
 reason=done|idle ram_freed_mb=<MemAvailable delta or unknown> handle=<id>` (`stop-skipped` and
 `stop-failed` carry `why=` or `error=` instead of the last fields). A line that cannot be
 appended makes the run exit 2.
+
+Ready and boot relaunches run `plangraph oversight handoff-check` before
+claiming the handoff or launching a successor. A refusal leaves the session
+and its retry eligibility intact.
+
+The context guard's `ready` step also runs `plangraph handoff-form check <handoff>`
+(`rust/plangraph-cli/src/handoff_form.rs`): exit 1 prints one reason per line and refuses
+ready; a missing `plangraph` or one that does not know the command (exit 2) skips the check.
+
+## Controller startup and shutdown
+
+`pg-fleet-lifecycle.service` runs `pg-spawnd session-lifecycle boot-resume` after
+`claude-daemon.service` and `network-online.target`. The unit stays active after a
+successful recovery pass. Stopping the daemon stops the lifecycle unit first,
+so `pre-shutdown` can collect the required roles' handoffs while the daemon is
+available. The Rust recovery path leaves live roles in place and records each
+boot recovery attempt before it launches a replacement.
+
+On the controller, install the lifecycle unit beside the daemon's user unit.
+The installed `pg-spawnd` needs the router ops directory, including
+`required-roles.json`. On Linux, `plangraph host-sync --data-dir DATA --bin-dir BIN`
+links `DATA/router/ops` beside the user `bin` directory when the data checkout contains
+the required-role list. It preserves existing paths and reports a conflicting destination.
+A service drop-in can select an ops directory with `PLANGRAPH_FLEET_OPS`.
+With user linger enabled, enable the lifecycle unit so the daemon pulls it in at boot.
+When using the default role file, the lifecycle command alerts if the ops
+directory is unavailable and names the path it tried. `ROUTING_REQUIRED_ROLES`
+selects an explicit role file.
+After a planned daemon restart, collect the unit journal and compare the
+required roles in `claude agents --json` before and after the restart. A failed
+recovery pass exits nonzero and records role failures through the lifecycle
+alert path.
+
+A failed launcher call includes its argument vector as a JSON array and the
+last six nonblank stderr lines in the lifecycle alert. The argument boundaries
+are preserved when paths contain spaces.

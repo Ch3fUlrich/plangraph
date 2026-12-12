@@ -357,8 +357,30 @@ See [Review method](REVIEW-METHOD.md) for file-backed policy and review-scope ad
 See [spawner-sessions.md](spawner-sessions.md) (names are `<role>-NNNN`; relaunch starts a new one).
 # Watchdog
 
+The `stuck` timer starts at the most recent observed CPU or child change, live
+log activity, harness output, or worktree edit. When child membership is
+unobserved, CPU becomes evidence for `stuck` after its counter first moves.
+
 Runs sample file signatures/git HEAD (edits), non-header output (activity), and process-tree CPU (post-edit only). Card `stall_min`, `first_edit_min`, `max_min` default to 20/15/90 minutes; reviews instead have a 25-minute default wall cap and run status `timed_out` (exit 124). Pre-edit, no activity or exceeding first-edit age stalls; post-edit, all signals must stop progressing. Maximum age wins. Status `stalled` exits 6; writer `timeout` exits 124; `writer_no_changes` exits 5. Events `watchdog_stalled`/`watchdog_timeout` carry rules and diagnostics. Private `runs/<run_id>/live.log` is capped at 2 MB; status exposes live tails and `last_activity_ts`. `PLANGRAPH_SPAWN_RUN_TIMEOUT` is an explicit operator override of that default review wall cap (seconds; it may raise or lower the cap), but explicit card `max_min` wins. `PLANGRAPH_SPAWN_WATCHDOG_INTERVAL` overrides sampling seconds. Dry runs plan inline-only review legs (including mimo-flash) without a diff; a live run of the same card still skips them with `inline_diff_failed` unless it has a `diff_ref` or an explicit `--leg`. Explicit `--leg` document reviews accept prompts unchanged without `diff_ref`; a supplied invalid ref still refuses. Verdicts accept trailing commentary, `ACCEPT` and `REQUEST_CHANGES`; the last VERDICT line decides, and template alternatives remain undecided.
+
+At 80 percent of a review attempt's wall budget, the watchdog asks the seat
+to stop using tools and return its verdict. The `review_finalize_requested`
+event reports whether the harness accepted the steer. Noninteractive
+transports may have no open steering channel.
+
+`plangraph review` prints each seat's host and failure cause. It counts a
+passing verdict only for the requested commit. A terminal seat without a usable
+verdict gets one replacement when the next routed leg is available.
+With `--seats`, each part of a split diff asks the spawner for the family's
+required seat coverage. A replacement request pins one eligible leg to replace
+the failed seat in that group. Repository-tool legs request a worker checkout of
+the reviewed commit.
+
 ### Refused dispatch (D-3605 a)
 
 A refused dispatch (rate limit, quota, credits out, auth: HTTP 401/402/403/429 or a 429/402 provider envelope in the first output lines, first 30 s and 40 lines) ends the run at once instead of `running` until a stall rule fires: `run_watchdog.collect` marks the job failed (exit 7, event `dispatch_refused`) and reaps the process tree, `fallthrough_reason` books the leg down (`unavailable_until`, `PLANGRAPH_LEG_DOWN_S`, default 1800 s for credit/auth lines without a reset time), and one `LEG_REFUSED` line (run id, leg, reason) goes to the parent inbox and `PLANGRAPH_SPAWN_NOTIFY_CMD`. Process CPU accounting lives in `spawner/run_cpu.py`.
+A failed review seat with a harness authentication refusal records `auth_required` and the serving host. With a clean checkout the run can continue on the next eligible leg. A dirty checkout ends the run and keeps both diagnostics. The first refusal sends the login step to the parent. The host's route excludes that leg until a successful probe.
+
+A Claude sandbox initialization error in a tool result records `seat_env_failed`. The spawner discards the seat's verdict and tries the next eligible leg.
+
 Cross-host ps: see [site configuration and transport](spawner-ps.md).

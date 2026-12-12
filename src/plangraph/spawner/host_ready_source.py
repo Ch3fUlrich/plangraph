@@ -434,6 +434,72 @@ def checkout_floor(worktree, drives, default):
 
 
 HOST_TIMEOUT = 120
+SERVED_LEGS_INTERVAL = 60 * 60
+
+
+def served_leg_rows(output):
+    """Validate and scrub the remote model-status map before publishing it."""
+    rows = json.loads(output)
+    if not isinstance(rows, dict):
+        raise ValueError("invalid served_legs")
+    result = {}
+    for leg, row in rows.items():
+        if (not re.fullmatch(r'[A-Za-z0-9_.-]+', leg) or not isinstance(row, dict)
+                or type(row.get('served')) is not bool or not isinstance(row.get('reason'), str)):
+            raise ValueError("invalid served leg")
+        result[leg] = dict(served=row['served'], reason=clean(row['reason']))
+    return result
+
+
+def recent_served_legs(path, now):
+    """Reuse an hourly host sample across the faster readiness sweeps."""
+    try:
+        saved = json.loads(path.read_text())
+        checked = saved['served_legs_checked_at']
+        if 0 <= now - checked < SERVED_LEGS_INTERVAL:
+            rows = served_leg_rows(json.dumps(saved['served_legs']))
+            return dict(served_legs=rows, served_legs_checked_at=checked)
+    except (OSError, ValueError, TypeError, KeyError):
+        pass
+    return {}
+
+
+SERVED_LEGS_RECHECK = 5 * 60
+SERVED_MISSED_ONCE = 'probe_missed_once'
+
+
+def settle_served_legs(path, rows, now):
+    """Keep a served leg served after one failed probe and sample again soon.
+
+    A single slow or lost reply must not take a leg out of routing for the whole hourly interval:
+    only a second failure in a row marks it unserved. A leg that is not listed on the host stays
+    unserved at once. Returns the rows to record and the time to record them as checked.
+    """
+    try:
+        previous = served_leg_rows(json.dumps(json.loads(path.read_text())['served_legs']))
+    except (OSError, ValueError, TypeError, KeyError):
+        previous = {}
+    kept = {leg: row for leg, row in rows.items()
+            if not row['served'] and row['reason'] != 'not_listed' and previous.get(leg, {}).get('served')
+            and previous[leg]['reason'] != SERVED_MISSED_ONCE}
+    if not kept:
+        return rows, now
+    return {**rows, **{leg: dict(served=True, reason=SERVED_MISSED_ONCE) for leg in kept}}, now - SERVED_LEGS_INTERVAL + SERVED_LEGS_RECHECK
+
+
+def served_digest(records):
+    """Summarize each host's most recent model probe results."""
+    parts = []
+    for record in sorted(records, key=lambda row: row['host']):
+        rows = record.get('served_legs')
+        if rows is None:
+            continue
+        failed = [f"{leg} {row['reason']}" for leg, row in sorted(rows.items()) if not row['served']]
+        summary = f"{record['host']} {len(rows) - len(failed)}/{len(rows)}"
+        if failed:
+            summary += ' (' + '; '.join(failed) + ')'
+        parts.append(summary)
+    return 'legs served per host: ' + '; '.join(parts) if parts else None
 
 
 def python_test_tools(measure, fail, prefix, repo, unit=None, spawner=None):
@@ -456,7 +522,24 @@ def python_test_tools(measure, fail, prefix, repo, unit=None, spawner=None):
     return not missing
 
 
+def doctor_timeout(report):
+    """Read the timed-out MCP handshake and its own deadline from the doctor report."""
+    ok, rows = report
+    failed = [row for row in rows if row['status'] == 'fail']
+    if not ok and len(failed) == 1:
+        row = failed[0]
+        detail = row.get('detail')
+        if (row['name'] in ('mcp_spawner', 'mcp_keeper') and isinstance(detail, str)
+                and detail.startswith('TimeoutError:')):
+            seconds = row.get('timeout_seconds', host_doctor.TIMEOUT)
+            if type(seconds) not in (int, float) or not 0 < seconds < float('inf'):
+                seconds = host_doctor.TIMEOUT
+            return dict(probe=row['name'], error=clean(detail), seconds=seconds)
+    return None
+
+
 def probe_host(name, config, state, runner, timeout, *, persist):
+    """Measure and publish readiness using this host's configured command transport."""
     record = dict(host=name, ok=False, checked_at=None, failures=[], reachable=False,
                   mem_available_mb=None, disk_free_gb=None, checkout_sha=None,
                   main_sha=None, doctor_ok=None, keeper_ok=None,
@@ -465,10 +548,15 @@ def probe_host(name, config, state, runner, timeout, *, persist):
                   sandbox_ok=None, sandbox_error=None)
     deadline = time.monotonic() + timeout
     reachability_failed = False
+    readiness_path = Path(state) / (name + '.json')
 
     def fail(check, reason):
         if check == 'startup-writability':
             record['startup_writability_error'] = clean(reason)
+        elif check == 'served-legs':
+            record['served_legs_error'] = clean(reason)
+        elif check == 'writer_cores':
+            record['writer_cores_error'] = clean(reason)
         else:
             record['failures'].append(clean(f'{check}: {reason}'))
 
@@ -593,8 +681,14 @@ def probe_host(name, config, state, runner, timeout, *, persist):
                 record['python_ok'] = python_test_tools(
                     measure, fail, prefix, config['repo'],
                     session if session.endswith('.service') else None, spawner)
-            record['mem_available_mb'] = measure('memory', 'cat /proc/meminfo',
-                lambda s: int(re.search(r'^MemAvailable:\s+(\d+) kB$', s, re.M)[1]) // 1024)
+            def memory_fields(output):
+                available = re.search(r'^MemAvailable:\s+(\d+) kB$', output, re.M)
+                total = re.search(r'^MemTotal:\s+(\d+) kB$', output, re.M)
+                return int(available[1]) // 1024, int(total[1]) // 1024 if total else None
+            memory = measure('memory', 'cat /proc/meminfo', memory_fields)
+            if memory is not None:
+                record['mem_available_mb'], record['mem_total_mb'] = memory
+            record['writer_cores'] = measure_argv('writer_cores', ['nproc'], lambda s: int(s.strip()))
             record['disk_free_gb'] = measure_argv('disk', ['df', '-Pk', '--', config['repo']],
                 lambda s: int(s.splitlines()[-1].split()[3]) // (1024 * 1024))
             for mount in config.get('work_mounts', []):
@@ -652,17 +746,30 @@ def probe_host(name, config, state, runner, timeout, *, persist):
                         fail('doctor', f'unknown_status {label}')
                         return None
                 return ok, rows
-            doctor = measure('doctor', prefix + 'doctor --json', parse_doctor, **spawner('doctor --json'))
+            def read_doctor():
+                return measure('doctor', prefix + 'doctor --json', parse_doctor, **spawner('doctor --json'))
+
+            doctor = read_doctor()
+            timeout_detail = doctor_timeout(doctor) if doctor is not None else None
+            if timeout_detail:
+                record['doctor_timeouts'] = [timeout_detail]
+                doctor = read_doctor()
+                timeout_detail = doctor_timeout(doctor) if doctor is not None else None
+                if timeout_detail:
+                    record['doctor_timeouts'].append(timeout_detail)
             if doctor is not None:
                 ok, rows = doctor
                 record['doctor_ok'] = ok and not any(r['status'] == 'fail' for r in rows)
                 record['keeper_ok'] = any(r['name'] == 'keeper_whoami' and r['status'] == 'pass' for r in rows)
-                for row in rows:
-                    if row['status'] == 'fail':
-                        label = row['name'] if re.fullmatch(r'[a-z_]+', row['name']) else 'check'
-                        fail('doctor.' + label, 'failed')
-                if not record['doctor_ok']:
-                    fail('doctor', 'failed')
+                if timeout_detail:
+                    fail('doctor.' + timeout_detail['probe'], 'timeout')
+                else:
+                    for row in rows:
+                        if row['status'] == 'fail':
+                            label = row['name'] if re.fullmatch(r'[a-z_]+', row['name']) else 'check'
+                            fail('doctor.' + label, 'failed')
+                    if not record['doctor_ok']:
+                        fail('doctor', 'failed')
                 if not record['keeper_ok']:
                     fail('keeper', 'whoami_failed')
             if config.get('session_unit'):
@@ -679,9 +786,18 @@ def probe_host(name, config, state, runner, timeout, *, persist):
                 runs = json.loads(output)['runs']
                 if not isinstance(runs, list) or any(not isinstance(row['status'], str) for row in runs):
                     raise ValueError()
-                return sum(row['status'] == 'running' for row in runs)
-            record['live_runs'] = measure('runs', prefix + run_probe, count_live_runs,
-                                          **spawner(run_probe))
+                return sum(row['status'] == 'running' for row in runs), live_native_writers(runs)
+            counts = measure('runs', prefix + run_probe, count_live_runs, **spawner(run_probe))
+            if counts is not None:
+                record['live_runs'], record['live_native_writers'] = counts
+            if config.get('sample_served_legs'):
+                record.update(recent_served_legs(Path(state) / (name + '.json'), time.time()))
+                if 'served_legs' not in record:
+                    served = 'host_ready --served-legs'
+                    rows = measure('served-legs', prefix + served, served_leg_rows, **spawner(served))
+                    if rows is not None:
+                        rows, checked = settle_served_legs(Path(state) / (name + '.json'), rows, time.time())
+                        record.update(served_legs=rows, served_legs_checked_at=checked)
             if record['mem_available_mb'] is not None and record['mem_available_mb'] < config['floor_mb']:
                 fail('memory', 'below_floor')
             drives = record.get('work_drives')
@@ -703,7 +819,7 @@ def probe_host(name, config, state, runner, timeout, *, persist):
         fail('unreachable', 'other_checks_unknown')
     record['ok'] = not record['failures']
     try:
-        persist(Path(state) / (name + '.json'), json.dumps(record))
+        persist(readiness_path, json.dumps(record))
     except (MemoryError, RecursionError):
         raise
     except Exception:
@@ -713,8 +829,8 @@ def probe_host(name, config, state, runner, timeout, *, persist):
     return record
 
 
-def _windows_available_memory_mb():
-    """MemAvailable's Windows twin: GlobalMemoryStatusEx ullAvailPhys."""
+def _windows_available_memory_mb(*, total=False):
+    """Read Windows physical memory in MiB, available by default."""
     import ctypes
 
     class MemoryStatus(ctypes.Structure):
@@ -726,7 +842,7 @@ def _windows_available_memory_mb():
     status.dwLength = ctypes.sizeof(status)
     if not ctypes.windll.kernel32.GlobalMemoryStatusEx(ctypes.byref(status)):
         raise OSError('GlobalMemoryStatusEx failed')
-    return status.ullAvailPhys // (1024 * 1024)
+    return (status.ullTotalPhys if total else status.ullAvailPhys) // (1024 * 1024)
 
 
 def available_memory_mb():
@@ -750,9 +866,12 @@ def _seconds(name, default):
         return default
     return value if value >= 0 else default
 
-def admission_window():
+def admission_window(default=120.0):
     """Seconds a spawn without room keeps re-checking admission before it is refused."""
-    return _seconds(ADMISSION_WAIT_ENV, 120.0)
+    return _seconds(ADMISSION_WAIT_ENV, default)
+
+
+def live_native_writers(runs, action='occupancy'): return json.loads(subprocess.run([__import__('plangraph.fleet_snapshot', fromlist=['_projection_binary'])._projection_binary(), 'native-writer-policy', action], input=json.dumps(runs), capture_output=True, text=True, encoding='utf-8', errors='replace', check=True, timeout=30).stdout)
 
 def admission_poll():
     """Seconds between re-checks (at most 60: a queued run is never left unchecked longer)."""

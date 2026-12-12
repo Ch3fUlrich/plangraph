@@ -22,12 +22,18 @@ reports an alarm at 75% used or below 5 GiB available. At 80% used or below
 10 GB available, `--apply`
 reclaims ignored `target/`, `rust/target/`, `node_modules/`, and nested
 `__pycache__/` / `.pytest_cache/` in registered clean worktrees
-idle over 24 hours. It never removes worktrees or tracked source. Git probe
-failures skip that tree. Freed bytes count only removed rebuildable files.
+idle over 24 hours. The timer can also remove clean linked worktrees from
+terminal native runs. Git probe failures keep the affected checkout. Freed
+bytes include caches and eligible worktrees actually removed.
 The main checkout, locked trees, pinned paths, `plangraph-md-sync`, keeper
 `live-*` paths, active runs and process working directories are protected.
 The mandatory pins file is a JSON array of absolute paths exported by md-sync;
 missing or malformed protection data fails closed. Unknown run state fails closed.
+
+An apply pass also resets failed transient user units with generated run-scope or
+watcher-service names after they have stayed failed for over a day. It verifies
+the unit identity and transient property before resetting it. The report lists
+confirmed resets and any reason the cleanup stopped.
 
 The shared cache roots are `PLANGRAPH_CARGO_TARGET_DIR` (default
 `$HOME/.cache/plangraph/cargo-target`, with home expansion and absolute-path
@@ -84,13 +90,18 @@ emits only the resolved paths. It never starts children.
 `PG_PROCESS_CWD_READER` can select an absolute path to an equivalent authoritative
 reader. The legacy modes return `[absolute_cwd_paths, build_running_boolean]`.
 Host release installs stage the same build of `pg-process-cwds` and
-`pg-disk-hygiene` in the user binary directory. Promote the staged helper to
-the root-owned path and verify both legacy modes and the new mode
-before deploying the delivery bridge and per-path hygiene binary. The helper
+`pg-disk-hygiene` in the user binary directory, with both artifact digests in
+the release receipt. The landed deployment for `bin:pg-process-cwds` uses
+the host's approved noninteractive privileged commands to prepare the new
+reader and atomically replace the root-owned copy. Its readback checks the
+artifact, owner, executable mode and capability. Verify both legacy modes
+and the new mode before enabling the updated hygiene service. The helper
 serves as the fallback after denied direct access and is authoritative in
 reader mode. If direct access and the reader fail, hygiene can still use readable
 process evidence for owner-private paths when all unreadable processes lack
-the ability to bypass that privacy. An incomplete inventory that cannot prove
+the ability to bypass that privacy. The fallback counts unreadable processes
+owned by the hygiene user in `skipped`. Cleanup still checks readable
+references, leases, run ownership, and age. An incomplete inventory that cannot prove
 a path idle keeps the path. Apply reports a reader fault as a failed invocation
 and includes the named cause in the report and any associated pressure alert.
 Inspect the dry run after installing the bridge and binary, then enable apply.
@@ -100,6 +111,37 @@ Every invocation with a usable state destination replaces
 Collection failures write `alarm:true` and `error` and exit nonzero, replacing
 stale healthy reports. `--state DIR` overrides the destination. An unwritable
 state directory is a hard error. `--apply --dry-run` is refused.
+The report lists active remote receipts and local runs with no checkout in
+`skipped`. A pathless local run still protects its own run directory.
+An unreadable or malformed local record stops cleanup.
+Per-run Cargo targets inside a pool participate in the existing idle sweep.
+A live run, a lease, readable process references or a young target keeps the
+target. The pool's warm slots keep their existing capacity policy.
+
+### Project protection and removal journal
+
+Add exact repository names and absolute path globs to the JSON array at
+`$XDG_CONFIG_HOME/plangraph/protected-projects.json` (default
+`~/.config/plangraph/protected-projects.json`). This list adds to the built-in
+project protections. An absolute glob covers its resolved directory prefix as
+well as the configured spelling. A protected Git owner keeps linked worktrees
+at other locations. A protected repository in a run record keeps its per-run
+Cargo target after the run ends. Invalid site protection data blocks cleanup.
+
+Dry runs report eligible paths. Actual filesystem removals write to
+`cleanup.ndjson` in Plangraph state. Records contain `path`, `repo` (null
+for unassigned shared caches), `rule`, `time`, and `event`. A
+`removal-started` row is written before the operation, followed by
+`removed` or `removal-failed`. A start row without a result marks an
+interrupted or unconfirmed removal.
+
+The disk hygiene timer checks terminal native worktrees under the run-state
+directory. A checkout must be clean, idle for three days, registered to its
+recorded repository, and contained in that repository's local
+`refs/remotes/origin/main`. Mounts, pins, process references and writer
+locks keep their existing protection. Run records and refs stay available
+for the separate approved reaper. When rolling out this version, retire the
+old site-local scheduled run-worktree reaper after verifying the Rust dry run.
 
 Install the service and 30-minute timer under `~/.config/systemd/user/` and the
 binary under `~/.local/bin`. Set `PG_REPO`, `PG_WORKTREES`, `PG_PINS` in
@@ -186,6 +228,16 @@ Running service WorkingDirectory, ExecStart executable and FragmentPath
 checkouts are also listed as `UNIT` lines; existing live-unit protection still prevents their automatic fast-forward.
 Pinned and excluded checkouts are not inspected for hook targets.
 
+The `preserve` integration target exercises the repair command directly.
+The regular sync target and the repair target share the repository fixture.
+
+During host recovery, run `pg-repo-sync --repo PATH --preserve-tracked` on the
+specific checkout. It prints a `RECOVERY` branch that retains the original HEAD,
+index, and tracked working files before a fast-forward. The command refuses
+divergence, missing recovery evidence, and concurrent tracked changes. Use
+`git show RECOVERY_REF:PATH` to inspect saved working content, or
+`git show RECOVERY_REF^2:PATH` for its staged version.
+
 Pre-push prints its own checkout HEAD before evaluating pushed refs. If its
 locally fetched `origin/main` contains a missing commit older than 24 hours,
 it refuses with a stale-checkout diagnostic and the `pg-repo-sync --repo PATH`
@@ -225,8 +277,13 @@ checks configuration trust, login, CLI version, and sandbox startup in a
 temporary directory. After startup succeeds, it checks commit access in a
 temporary linked Git worktree with both Git directories named as writable
 roots. The probes make no model call. Use `--scratch-root` for a
-filesystem matching the intended worktree. Hooks and plugins whose trust cannot
-be established cause a failed check.
+filesystem matching the intended worktree. Readiness accepts configured hooks
+with an entry in the user's Codex `[hooks.state]` for the existing source file
+and handler. On Windows, either the native or verbatim path spelling can
+identify that source file. Codex checks the stored hash at execution. Operators
+can also list exact hook commands in `$XDG_CONFIG_HOME/plangraph/codex-hook-allowlist.json`
+(default config root `~/.config`). The file is a JSON array of strings. Unknown
+hooks and plugin configuration cause a failed check.
 
 In text mode the tool prints `READY` on success and `MISSING` with the check failure on exit
 1. It writes both results to
@@ -342,17 +399,54 @@ acknowledges a known recurrence. CI Watch's open fix items also cover their
 matching jobs. Use `plangraph oversight ack ID --item KEY` to acknowledge a
 finding in the local inbox.
 
+Train failure attribution can also use named failures in the local CI Watch
+ledger that match a train part's frozen PR and head.
+
 Resume digests can call `plangraph oversight inbox --role overseer --open`.
+CI Watch sends same-attempt Rust timeout advisories to this inbox after a
+successful CI run. The finding includes the run, attempt and test timings.
 Handoff checks can call `plangraph oversight handoff-check`, which exits 2 and
 prints unresolved findings when friction is unacknowledged or coverage is incomplete.
 
-The same inbox reports `READY <pr> <head> since <time>: merge?` for open,
-non-draft PRs into main that have required checks green and a review acceptance
-receipt on that exact head for over an hour. The check clears when the head
-is folded, moves, or loses a required green result.
+For a green PR into main, the inbox and resume digest print
+`READY <pr> <head> since <time>: merge?` after an hour with both exact-head
+acceptance and green required checks. This includes the train PR itself.
+Run `plangraph land-train waiting --repo DIR` to see the
+current state and age of the repository’s accepted heads, including those with
+draft, red, conflicting, or missing pull requests. An acceptance voided by
+policy is queued for native recheck on its owning worker. Without a local
+owner, the finding links to a durable review request for manual dispatch.
+A green PR remains pending while the forge computes mergeability.
 
-Fast checks acquire a dedicated Cargo pool slot. When every check slot is
-leased, the admission record names the lock, holder PID, and run while the
-check waits. The final record includes waited milliseconds. The
-`cargo.queue` oversight check reports a host when a wait exceeds ten minutes
-or the last hour's wait time exceeds observed build time.
+`alpha.intake` reports writer heads that have waited 15 minutes outside alpha,
+merge conflicts, and red joined checks. The feeder check reports writer places
+that have sat idle alongside ready work for 15 minutes.
+
+Fast checks use a warm check slot or a private temporary target. When a caller
+opts into waiting for a warm slot, the admission record names the lock, holder
+PID and run. The final record includes waited milliseconds. The `cargo.queue`
+oversight check reports a host when an active wait exceeds five minutes, a
+finished wait exceeds ten minutes, or the last hour's wait time exceeds build
+time. For long active waits it includes the waiting runs, lock holders and
+available local CPU, RAM and disk readings. Queue reads expire inactive
+records after seven days and preserve usable samples alongside unreadable rows.
+
+The scheduled oversight observer runs independently of the Keeper service
+check. Friction sources have independent deadlines and an unreadable source
+adds a blind report alongside the available evidence. A missing tracking
+source labels observed failures with unknown link status.
+
+The feeder's `codex-pool-underuse` oversight finding reports a Codex window
+below 70% of its observed usage pace when implementation or review work is
+ready. Its evidence includes the window and the tick's admission count.
+
+### Overdue retirement and operator work
+
+The keeper host sends `retirement.overdue` findings to
+`plangraph oversight inbox --role attended-impl --open`. Give oversight
+`PG_OVERSIGHT_DECISIONS_LOG` pointing to the authoritative decisions table with
+a `By` column, and the same `PG_URL` and `PG_TOKEN_FILE` used for keeper reads.
+`PG_ALPHA_REPO` selects the checkout whose committed `configuration/retired.toml`
+and source are inspected. The check reports remaining matches after seven UTC
+days and items with a verified operator decision and no recorded start after
+48 hours.

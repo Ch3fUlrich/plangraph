@@ -1,8 +1,10 @@
 //! Shared cache paths and the host_ready.py cargo_lease contract.
+#[cfg(unix)]
+use std::fs::OpenOptions;
 use std::{
     env,
     ffi::OsStr,
-    fs::{File, OpenOptions},
+    fs::File,
     io,
     path::{Path, PathBuf},
 };
@@ -235,13 +237,14 @@ fn user_home(_: &str) -> io::Result<PathBuf> {
 #[cfg(unix)]
 #[derive(Debug)]
 pub struct CacheLease(File);
-#[cfg(target_os = "linux")]
+#[cfg(unix)]
 impl CacheLease {
-    /// Lock a validated lease file until the caller has finished reclaiming.
+    /// Lock an already opened file without waiting.
     pub(crate) fn try_exclusive_file(file: File) -> io::Result<Option<Self>> {
         try_lock_file(file, libc::LOCK_EX)
     }
 
+    #[cfg(target_os = "linux")]
     pub(crate) fn file(&self) -> &File {
         &self.0
     }
@@ -261,6 +264,11 @@ impl Drop for CacheLease {
 pub type ExclusiveLease = CacheLease;
 #[cfg(not(unix))]
 pub type ExclusiveLease = File;
+#[cfg(windows)]
+#[path = "cargo_cache_windows.rs"]
+mod windows;
+#[cfg(windows)]
+pub use windows::{try_exclusive_lease, try_shared_lease};
 
 /// Nonblocking exclusive flock on <target>.plangraph-lock, also used by Python.
 /// Keep the returned guard alive for the entire reclaim; never unlink the lock.
@@ -284,6 +292,18 @@ pub fn reclaim_finished_review_target(
     target: &Path,
     original: &std::fs::Metadata,
 ) -> io::Result<bool> {
+    reclaim_finished_review_target_for(boundary, target, original, None, None)
+}
+
+/// Reclaim a review target with the review's recorded repository and state root.
+#[cfg(unix)]
+pub fn reclaim_finished_review_target_for(
+    boundary: &Path,
+    target: &Path,
+    original: &std::fs::Metadata,
+    repo: Option<&Path>,
+    state: Option<&Path>,
+) -> io::Result<bool> {
     use std::os::unix::fs::MetadataExt;
 
     match target.canonicalize() {
@@ -295,11 +315,18 @@ pub fn reclaim_finished_review_target(
     let Some(_lease) = try_exclusive_lease(target)? else {
         return Ok(false);
     };
-    crate::cargo_pool_trim::remove_guarded_if(boundary, target, true, |path| {
-        path.symlink_metadata().is_ok_and(|current| {
-            current.is_dir() && (current.dev(), current.ino()) == (original.dev(), original.ino())
-        })
-    })
+    crate::cargo_pool_trim::remove_guarded_if(
+        boundary,
+        target,
+        true,
+        (repo, state, "finished-review-cargo-target"),
+        |path| {
+            path.symlink_metadata().is_ok_and(|current| {
+                current.is_dir()
+                    && (current.dev(), current.ino()) == (original.dev(), original.ino())
+            })
+        },
+    )
 }
 
 /// Guard a writer from start through child exit using the same lease as preflight.
@@ -389,11 +416,11 @@ fn try_lock_file(lease: File, mode: libc::c_int) -> io::Result<Option<CacheLease
         Err(error)
     }
 }
-#[cfg(not(unix))]
+#[cfg(not(any(unix, windows)))]
 pub fn try_exclusive_lease(_: &Path) -> io::Result<Option<ExclusiveLease>> {
     Err(io::Error::other("disk hygiene requires a Unix host"))
 }
-#[cfg(not(unix))]
+#[cfg(not(any(unix, windows)))]
 pub fn try_shared_lease(_: &Path) -> io::Result<Option<ExclusiveLease>> {
     Err(io::Error::other("cargo pool leases require a Unix host"))
 }

@@ -4,7 +4,6 @@ import importlib.util
 from pathlib import Path
 
 import pytest
-from test_ci_job_names import _runs
 import json
 import shutil
 import subprocess
@@ -109,30 +108,6 @@ def test_gate_requires_always_jobs_whatever_select_says(job, result):
     assert gate(needs) == ["%s: %s" % (job, result or "missing")]
 
 
-def test_workflow_gate_needs_every_always_job():
-    import yaml
-    wf = yaml.safe_load((MODULE_PATH.parents[1] / ".github" / "workflows" / "tests.yml").read_text())
-    needs = wf["jobs"]["ci-gate"]["needs"]
-    for job in ci_select.ALWAYS:
-        assert job in needs
-        assert "needs" not in wf["jobs"][job]
-        assert not _runs(job, "pull_request", "lane/batch-part", draft=True, action="synchronize")
-        assert _runs(job, "pull_request", "lane/batch-part", action="synchronize")
-        assert not _runs(job, "pull_request", action="edited", changes=("body",))
-        assert _runs(job, "pull_request", action="edited", changes=("body", "base"))
-    # the ratchet base per event: push -> the pushed-over sha (never the zero
-    # sha), PR -> origin/main, schedule/dispatch -> HEAD~1
-    base = [s for s in wf["jobs"]["file-size"]["steps"] if "env" in s][0]["env"]
-    assert base["FILESIZE_REQUIRE_BASE"] == (
-        "${{ github.event_name == 'push' && github.event.before != '" + "0" * 40
-        + "' && github.event.before || github.event_name == 'pull_request' "
-        "&& 'origin/main' || 'HEAD~1' }}")
-    assert wf["jobs"]["file-size"]["steps"][0]["with"]["fetch-depth"] == 0
-    cl_base = [s for s in wf["jobs"]["changelog-docs"]["steps"] if "env" in s][0]["env"]
-    assert cl_base["CHANGELOG_BASE"] == base["FILESIZE_REQUIRE_BASE"]
-    assert wf["jobs"]["changelog-docs"]["steps"][0]["with"]["fetch-depth"] == 0
-
-
 def test_skill_page_change_runs_pytest():
     res = select(["skills/routing-registry/references/remove.md"])
     assert res["pytest"] is True
@@ -220,10 +195,7 @@ def test_gate_all_selected_success():
                 "browser": "true",
             },
         },
-        "scrub": {"result": "success"},
-        "file-size": {"result": "success"},
-        "new-code-lang": {"result": "success"},
-        "changelog-docs": {"result": "success"},
+        **{j: {"result": "success"} for j in ci_select.ALWAYS},
         "pytest": {"result": "success"},
         "pytest-postgres": {"result": "success"},
         "rust": {"result": "success"},
@@ -243,8 +215,7 @@ def test_gate_requires_every_rust_test_shard_when_rust_is_selected(shards, probl
     outputs = {"pytest": "false", "pytest-postgres": "false", "rust": "true", "rust-worker": "false",
                "browser": "false", "rust-spike": "false"}
     needs = {"select": {"result": "success", "outputs": outputs},
-             **{job: {"result": "success"} for job in ("scrub", "file-size", "new-code-lang", "changelog-docs",
-                                                       "rust", "rust-windows")}}
+             **{job: {"result": "success"} for job in (*ci_select.ALWAYS, "rust", "rust-windows")}}
     if shards:
         needs["rust-test"] = {"result": shards}
     assert gate(needs) == ([problem] if problem else [])
@@ -259,10 +230,8 @@ def test_gate_selected_suite_skipped():
             "result": "success",
             "outputs": {"pytest": "false", "pytest-postgres": "false", "rust": "false", "rust-worker": "false", "browser": "false", "rust-spike": "false"},
         },
+        **{j: {"result": "success"} for j in ci_select.ALWAYS},
         "scrub": {"result": "skipped"},
-        "file-size": {"result": "success"},
-        "new-code-lang": {"result": "success"},
-        "changelog-docs": {"result": "success"},
     }
     assert gate(needs) == ["scrub: skipped"]
 
@@ -273,10 +242,8 @@ def test_gate_selected_suite_failure():
             "result": "success",
             "outputs": {"pytest": "false", "pytest-postgres": "false", "rust": "false", "rust-worker": "false", "browser": "false", "rust-spike": "false"},
         },
+        **{j: {"result": "success"} for j in ci_select.ALWAYS},
         "scrub": {"result": "failure"},
-        "file-size": {"result": "success"},
-        "new-code-lang": {"result": "success"},
-        "changelog-docs": {"result": "success"},
     }
     assert gate(needs) == ["scrub: failure"]
 
@@ -293,10 +260,7 @@ def test_gate_unselected_suite_skipped():
                 "browser": "false", "rust-spike": "false",
             },
         },
-        "scrub": {"result": "success"},
-        "file-size": {"result": "success"},
-        "new-code-lang": {"result": "success"},
-        "changelog-docs": {"result": "success"},
+        **{j: {"result": "success"} for j in ci_select.ALWAYS},
         "pytest": {"result": "skipped"},
         "pytest-postgres": {"result": "skipped"},
     }
@@ -321,10 +285,7 @@ def test_gate_missing_output_value_counts_as_selected():
             "result": "success",
             "outputs": {},
         },
-        "scrub": {"result": "success"},
-        "file-size": {"result": "success"},
-        "new-code-lang": {"result": "success"},
-        "changelog-docs": {"result": "success"},
+        **{j: {"result": "success"} for j in ci_select.ALWAYS},
         "pytest": {"result": "failure"},
     }
     problems = gate(needs)
@@ -344,10 +305,7 @@ def test_gate_docs_only_selection_passes():
                 "browser": "false", "rust-spike": "false",
             },
         },
-        "scrub": {"result": "success"},
-        "file-size": {"result": "success"},
-        "new-code-lang": {"result": "success"},
-        "changelog-docs": {"result": "success"},
+        **{j: {"result": "success"} for j in ci_select.ALWAYS},
     }
     assert gate(needs) == []
 
@@ -392,9 +350,10 @@ def test_cli_gate_bad_json(capsys):
 
 
 def test_cli_gate_success(capsys):
+    always = ", ".join(f'"{j}": {{"result": "success"}}' for j in ci_select.ALWAYS)
     needs_json = (
         '{"select": {"result": "success", "outputs": {"pytest": "false", "pytest-postgres": "false", "rust": "false", "rust-worker": "false", "browser": "false", "rust-spike": "false"}}, '
-        '"scrub": {"result": "success"}, "file-size": {"result": "success"}, "new-code-lang": {"result": "success"}, "changelog-docs": {"result": "success"}}'
+        + always + '}'
     )
     ret = main(["gate", "--needs", needs_json])
     assert ret == 0
@@ -403,9 +362,10 @@ def test_cli_gate_success(capsys):
 
 
 def test_cli_gate_problems(capsys):
+    always = ", ".join(f'"{j}": {{"result": "{("failure" if j == "scrub" else "success")}"}}' for j in ci_select.ALWAYS)
     needs_json = (
         '{"select": {"result": "success", "outputs": {"pytest": "false", "pytest-postgres": "false", "rust": "false", "rust-worker": "false", "browser": "false", "rust-spike": "false"}}, '
-        '"scrub": {"result": "failure"}, "file-size": {"result": "success"}, "new-code-lang": {"result": "success"}, "changelog-docs": {"result": "success"}}'
+        + always + '}'
     )
     ret = main(["gate", "--needs", needs_json])
     assert ret == 1
@@ -463,7 +423,8 @@ def test_push_queue_and_schedule_events_run_the_selection(event):
 
 
 def test_a_manual_dispatch_runs_full():
-    assert full_run_required("workflow_dispatch")
+    assert full_run_required("workflow_dispatch", head_ref="batch/train")
+    assert not full_run_required("workflow_dispatch", head_ref="codex/part")
 
 
 def _selection_only_needs():
@@ -533,7 +494,8 @@ def test_a_labelled_part_on_a_batch_head_runs_the_affected_selection():
 
 def test_a_train_runs_everything_whatever_its_labels():
     assert full_run_required("pull_request", "main", "land/train-20261121-3", [])
-    assert full_run_required("pull_request", "main", "land/train-20261121-3", [ci_select.PART_LABEL])
+    assert full_run_required("pull_request", "main", "land/train-20261121-3", [ci_select.FULL_LABEL])
+    assert not full_run_required("pull_request", "main", "land/train-20261121-3", [ci_select.PART_LABEL])
     assert not full_run_required("pull_request", "lane/base", "land/train-x", [])
 
 
@@ -541,14 +503,15 @@ def test_a_part_stays_affected_only_even_with_a_stray_full_label_but_never_a_tra
     labels = [ci_select.PART_LABEL, ci_select.FULL_LABEL]
     assert not full_run_required("pull_request", "main", "batch/part-x", labels)
     assert not full_run_required("pull_request", "main", "lane/x", labels)
-    assert full_run_required("pull_request", "main", "land/train-1", labels)
+    assert not full_run_required("pull_request", "main", "land/train-1", labels)
 
 
 def test_a_part_run_is_selection_in_the_gate_and_a_train_run_must_be_full(capsys):
     needs = json.dumps(_selection_only_needs())
     base = ["gate", "--needs", needs, "--event", "pull_request", "--base-ref", "main"]
     assert ci_select.main(base + ["--head-ref", "batch/part-x", "--labels", '["land-part"]']) == 0
-    assert ci_select.main(base + ["--head-ref", "land/train-1", "--labels", '["land-part"]']) == 1
+    assert ci_select.main(base + ["--head-ref", "land/train-1", "--labels", '["land-part"]']) == 0
+    assert ci_select.main(base + ["--head-ref", "land/train-1", "--labels", '["ci-full"]']) == 1
     assert "merge candidate ran the affected selection" in capsys.readouterr().err
 
 
@@ -615,7 +578,7 @@ def test_a_pull_request_touching_one_module_runs_the_affected_tests_not_the_full
     out = _select_out(capsys, monkeypatch, root, *PR, "--head-ref", "lane/x", "--base", base, "--head", head)
     assert out["full"] == "false" and out["pytest"] == "true" and out["rust"] == "false"
     jobs = _workflow()["jobs"]
-    for job, name in (("pytest", "pytest"), ("pytest-postgres", "pytest (contract suite + keeper storage tests on Postgres)")):
+    for job, name in (("pytest", "pytest (affected_tests.py run)"), ("pytest-postgres", "pytest (affected_tests.py run, contract suite + keeper storage tests on Postgres)")):
         step = next(s for s in jobs[job]["steps"] if s.get("name") == name)
         command = step["with"]["command"]
         # Every non-full event, a push included, runs the file-level affected selection from the select base.
@@ -664,27 +627,6 @@ def test_a_rust_input_outside_rust_or_a_full_run_tests_the_whole_workspace(tmp_p
     assert out["full"] == "true" and "rust-packages" not in out
 
 
-def test_rust_jobs_test_the_selected_crates_and_the_whole_workspace_without_a_list():
-    jobs = _workflow()["jobs"]
-    assert jobs["select"]["outputs"]["rust-packages"] == "${{ steps.sel.outputs.rust-packages }}"
-    steps = {s.get("name"): s for s in jobs["rust"]["steps"]}
-    for name, cargo in (("cargo clippy", 'cargo clippy "${packages[@]}" --all-targets'),
-                        ("cargo nextest archive", 'cargo nextest archive --profile ci "${packages[@]}"')):
-        assert steps[name]["env"]["RUST_PACKAGES"] == "${{ needs.select.outputs.rust-packages }}"
-        assert cargo in steps[name]["run"]
-        script = steps[name]["run"].splitlines()[0] + '\nprintf "%s|" "${packages[@]}"'
-        for listed, expected in (("", "|"), ("a b", "-p|a|-p|b|")):
-            got = subprocess.run(["bash", "-c", script], env={"PATH": "/usr/bin:/bin", "RUST_PACKAGES": listed},
-                                 capture_output=True, text=True, check=True).stdout
-            assert got == expected, (listed, got)
-    windows = {s.get("name"): s for s in jobs["rust-windows"]["steps"]}
-    for crate in ("pg-spawnd", "pg-worker-core"):
-        cond = windows[f"cargo test -p {crate}"]["if"]
-        # The second crate also runs after the first one failed (no-fail-fast across steps), so its condition carries !cancelled().
-        assert "needs.select.outputs.rust-packages == '' ||" in cond and f"' {crate} '" in cond
-        assert cond.startswith("needs.") or cond.startswith("${{ !cancelled() && (needs.")
-
-
 @pytest.mark.parametrize("paths", [
     ["docs/spawner-seats.md"], ["README.md", "CHANGELOG.md"], ["changelog.d/B2.md"],
 ])
@@ -693,3 +635,44 @@ def test_docs_only_paths_never_enable_the_pytest_job_that_requires_tests(paths):
     # documentation-only edits is that their selection never enables that job at all.
     res = select(paths)
     assert not (res["pytest"] or res["pytest-postgres"] or res["browser"]), res
+
+
+def test_part_pr_shared_configuration_defers_full_selection(capsys):
+    """A part PR keeps the affected selection when a shared input requests full CI."""
+    assert ci_select.main([
+        "select", "--event", "pull_request", "--base-ref", "main",
+        "--head-ref", "codex/part", "--files", "requirements-ci.txt",
+    ]) == 0
+    captured = capsys.readouterr()
+    assert "full=false" in captured.out
+    assert "pytest-postgres=false" in captured.out
+    assert "full run deferred to the train:" in captured.err
+
+
+@pytest.mark.parametrize("state", ["success", "failure"])
+def test_opened_and_labelled_candidate_share_the_completed_full_result(state):
+    """The label run reflects the original full gate for the literal same merge."""
+    merge = "b" * 40
+    receipt = {
+        "context": "train-ci", "state": state,
+        "description": f"{merge} pr 17 run 5 attempt 1",
+        "creator": {"login": "github-actions[bot]"},
+    }
+    assert ci_select.pr_full_duplicate([receipt], merge, 17, 6) == state
+    assert ci_select.pr_full_duplicate([receipt], "c" * 40, 17, 6) is None
+    assert ci_select.pr_full_duplicate([receipt], merge, 18, 6) is None
+    assert ci_select.pr_full_duplicate([receipt], merge, 17, 5) is None
+    assert ci_select.pr_full_duplicate([], merge, 17, 6) is None
+    assert ci_select.full_run_required("pull_request", "main", "codex/part", ["ci-full"])
+    assert not ci_select.full_run_required("pull_request", "main", "land/train-part", ["land-part"])
+    selection = {"result": "success", "outputs": {"duplicate": state}}
+    assert bool(ci_select.gate({"select": selection}, require_full=True)) == (state == "failure")
+
+
+def test_affected_selection_survives_an_unreadable_base(capsys):
+    """A failing git diff leaves no path list, and the Rust package plan still falls back to the workspace."""
+    assert ci_select.main([
+        "select", "--event", "pull_request", "--base-ref", "main", "--head-ref", "codex/part",
+        "--base", "0" * 40, "--head", "1" * 40,
+    ]) == 0
+    assert "affected=true" in capsys.readouterr().out

@@ -88,6 +88,8 @@ pub(crate) fn route_args(args: &Args) -> Result<Vec<String>, ToolError> {
         .get("card")
         .ok_or_else(|| ToolError::Key("card".into()))?
         .clone();
+    let lab = crate::lab::Lab::load_or_warn();
+    crate::lab::protect_card(&mut card, &lab)?;
     let reference = &card["diff_ref"];
     if reference.get("repo_id").is_some() {
         let diff = serde_json::from_value::<pg_worker_core::workspace::DiffRef>(reference.clone())
@@ -172,6 +174,16 @@ pub(crate) fn route(state: &Path, args: &Args) -> Result<String, ToolError> {
             .unwrap_or("implement"),
     );
     let text = crate::cli_review::select(args, run(state, argv, Duration::from_secs(30), false)?)?;
+    let lab = crate::lab::Lab::load().map_err(parameter)?;
+    let text = if lab.enabled {
+        let repos = crate::prompt::repos();
+        let mut route: Value = serde_json::from_str(&text)
+            .map_err(|_| ToolError::Internal("invalid route plan".into()))?;
+        crate::lab::guard_route(&lab, crate::lab::repo(&args["card"], &repos), &mut route)?;
+        route.to_string()
+    } else {
+        text
+    };
     let text = resolve_work_mode(mode, &text)?;
     if args.get("role").and_then(Value::as_str) != Some("review") || args.contains_key("leg") {
         return Ok(text);
@@ -249,12 +261,45 @@ pub(crate) fn native_spawn(state: &Path, args: &Args) -> Result<Value, ToolError
         return Err(parameter("native-codex requires implement role"));
     }
     crate::native_writer_host::check_launch_card(&args["card"]).map_err(parameter)?;
+    spawn_adapter(state, args, Vec::new())
+}
+
+/// Explicit writer checkouts use the same admission and SSH transfer as the spawn CLI.
+pub(crate) fn checkout_spawn(state: &Path, args: &Args) -> Result<Value, ToolError> {
+    crate::card_sandbox::check(args)?;
+    let args = crate::leg_ref::admit(&crate::leg_ref::AdapterCatalog::new(state), args)?;
+    crate::spawn::validate(&args)?;
+    let mut flags = Vec::new();
+    if let Some(cwd) = args.get("cwd").filter(|cwd| !cwd.is_null()) {
+        flags.extend([
+            "--cwd".into(),
+            cwd.as_str()
+                .ok_or_else(|| parameter("cwd must be a string"))?
+                .into(),
+        ]);
+    }
+    if let Some(leg) = args.get("leg").and_then(Value::as_str) {
+        flags.extend(["--leg".into(), leg.into()]);
+    }
+    for (key, flag) in [
+        ("dry_run", "--dry-run"),
+        ("run_worktree", "--run-worktree"),
+        ("no_fallthrough", "--no-fallthrough"),
+    ] {
+        boolean(&args, key, flag, &mut flags)?;
+    }
+    spawn_adapter(state, &args, flags)
+}
+
+/// Forward the validated spawn arguments to the Python admission owner.
+fn spawn_adapter(state: &Path, args: &Args, flags: Vec<String>) -> Result<Value, ToolError> {
     let prompt = args
         .get("prompt")
         .and_then(Value::as_str)
         .ok_or_else(|| parameter("prompt must be a string"))?;
     let mut argv = route_args(args)?;
     argv[0] = "spawn".into();
+    argv.extend(flags);
     let wait = args
         .get("wait_seconds")
         .map(|wait| {
@@ -264,7 +309,8 @@ pub(crate) fn native_spawn(state: &Path, args: &Args) -> Result<Value, ToolError
         })
         .transpose()?
         .unwrap_or(0.0);
-    let timeout = Duration::try_from_secs_f64(200.0 + wait)
+    // The Python origin may wait five minutes for a worker before returning a receipt.
+    let timeout = Duration::try_from_secs_f64(380.0 + wait)
         .map_err(|_| parameter("wait_seconds exceeds the supported adapter duration"))?;
     if wait > 0.0 {
         argv.extend(["--wait".into(), wait.to_string()]);
@@ -296,18 +342,18 @@ fn native_call(state: &Path, argv: &[String], timeout: Duration) -> Result<Value
         })
 }
 /// The Python owner already handles target-host refresh and proven cancellation.
-pub(crate) fn native_control(state: &Path, record: &Value, verb: &str) -> Result<Value, ToolError> {
+pub(crate) fn owner_control(state: &Path, record: &Value, verb: &str) -> Result<Value, ToolError> {
     if !["result", "cancel"].contains(&verb) {
-        return Err(parameter("invalid native control verb"));
+        return Err(parameter("invalid run control verb"));
     }
     let id = record["run_id"]
         .as_str()
         .filter(|id| pg_worker_core::run::record::valid_run_id(id))
-        .ok_or_else(|| parameter("invalid native run id"))?;
+        .ok_or_else(|| parameter("invalid run id"))?;
     let result = native_call(state, &[verb.into(), id.into()], Duration::from_secs(30))?;
-    if result["run_id"] != id || result["run_kind"] != "native-codex" {
+    if result["run_id"] != id || result["run_kind"] != record["run_kind"] {
         return Err(ToolError::Internal(
-            "native owner returned a different run".into(),
+            "spawn owner returned a different run".into(),
         ));
     }
     Ok(result)

@@ -85,6 +85,15 @@ impl FileKeeper {
         Self { root, rows }
     }
 
+    /// Retain mutations across fixture CLI invocations.
+    fn persist(&self) {
+        fs::write(
+            self.root.join("slice-items.json"),
+            serde_json::to_vec(&self.rows).unwrap(),
+        )
+        .unwrap();
+    }
+
     fn trace(&self, operation: &str) {
         let mut file = fs::OpenOptions::new()
             .create(true)
@@ -104,11 +113,19 @@ impl SliceKeeper for FileKeeper {
     fn create_items(&mut self, items: Vec<Value>) -> Result<(), String> {
         self.trace("create_items");
         insert_items(&items, &mut self.rows);
-        fs::write(
-            self.root.join("slice-items.json"),
-            serde_json::to_vec(&self.rows).unwrap(),
-        )
-        .unwrap();
+        self.persist();
+        Ok(())
+    }
+
+    fn edit_definition(&mut self, key: &str, fields: Value) -> Result<(), String> {
+        self.trace("edit_definition");
+        self.rows
+            .get_mut(key)
+            .unwrap()
+            .as_object_mut()
+            .unwrap()
+            .extend(fields.as_object().unwrap().clone());
+        self.persist();
         Ok(())
     }
 }
@@ -175,7 +192,9 @@ impl KeeperStub {
     }
 
     pub(super) fn verify(mut self) {
-        verify_requests(&self.stop().unwrap().unwrap());
+        let requests = self.stop().unwrap().unwrap();
+        assert_eq!(&requests[..2], ["lane admission", "lane admission"]);
+        verify_requests(&requests[2..]);
     }
 
     fn stop(&mut self) -> Option<thread::Result<Vec<String>>> {
@@ -229,11 +248,24 @@ fn serve(listener: TcpListener) -> Vec<String> {
         reader.read_exact(&mut body).unwrap();
 
         let (status, reply) = match request.split_whitespace().collect::<Vec<_>>().as_slice() {
+            ["GET", path, _]
+                if path.eq_ignore_ascii_case("/v1/show?key=demo%3aFIXTURE&fmt=json") =>
+            {
+                requests.push("lane admission".to_owned());
+                ("200 OK", json!({"work_exists": {"lanes": []}}))
+            }
             ["GET", path, _] => {
-                let key = path.strip_prefix("/v1/show?fmt=json&key=").unwrap();
-                assert!(matches!(key, FIRST | SECOND), "unexpected lookup {key}");
-                requests.push(key.to_owned());
-                match rows.get(key) {
+                let key = path
+                    .strip_prefix("/v1/show?fmt=json&key=")
+                    .unwrap()
+                    .replace("%3A", ":")
+                    .replace("%3a", ":");
+                assert!(
+                    matches!(key.as_str(), FIRST | SECOND),
+                    "unexpected lookup {key}"
+                );
+                requests.push(key.clone());
+                match rows.get(&key) {
                     Some(row) => ("200 OK", row.clone()),
                     None => ("404 Not Found", json!({"error":"not_found"})),
                 }

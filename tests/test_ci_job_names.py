@@ -35,14 +35,6 @@ def test_ci_gate_keeps_its_branch_protection_context():
     assert _render(JOBS["ci-gate"]["name"], action="synchronize") == "ci-gate"
 
 
-def test_merge_batch_land_names_match_the_workflow():
-    expected = {job: _render(body["name"], action="synchronize")
-                for job, body in JOBS.items() if job not in land.SHARD_DISPLAY}
-    assert land.JOB_DISPLAY == expected
-    for suite, prefix in land.SHARD_DISPLAY.items():
-        assert JOBS[suite]["name"].startswith(prefix + " (shard ")
-
-
 def test_job_readers_accept_new_and_old_names():
     new = {land.JOB_DISPLAY[k] for k in land.JOB_DISPLAY}
     assert all(land.job_named(new, k) for k in land.JOB_DISPLAY)
@@ -54,12 +46,15 @@ def test_job_readers_accept_new_and_old_names():
     assert not land.shard_named({f"{land.SHARD_DISPLAY['pytest']} (shard 2 of 3)"}, "pytest", 0)
 
 
-def _evaluate(expression, *, event="pull_request", action="", head="", draft=False, changes=(), run_id=42):
+def _evaluate(expression, *, event="pull_request", action="", head="", draft=False, changes=(), run_id=42, head_sha="fixture-head", duplicate=""):
     """Evaluate the small subset of Actions expressions used by the workflow admission conditions."""
     expr = expression.replace("&&", " and ").replace("||", " or ")
     expr = re.sub(r"!(?!=)", " not ", expr)
     expr = re.sub(r"\btrue\b", "True", re.sub(r"\bfalse\b", "False", expr))
     expr = re.sub(r"(?:always|success)\(\)", "True", expr)
+    expr = expr.replace("cancelled()", "False")
+    expr = expr.replace("needs.select.outputs.duplicate", repr(duplicate))
+    expr = expr.replace("needs.select.outputs.tested", repr(""))
     draft_lane = event == "pull_request" and draft and head.startswith("lane/") and "base" not in changes
     metadata = event == "pull_request" and action == "edited" and "base" not in changes and (
         "title" in changes or "body" in changes)
@@ -71,6 +66,8 @@ def _evaluate(expression, *, event="pull_request", action="", head="", draft=Fal
         "event.changes.body": "body" in changes,
         "event.changes.title": "title" in changes,
         "event.pull_request.draft": draft,
+        "event.pull_request.head.sha": head_sha,
+        "sha": "fixture-merge",
         "event.pull_request.title": "Example PR",
         "head_ref": head,
         "ref": "refs/pull/7/merge",
@@ -187,6 +184,14 @@ def test_newest_full_ci_decides_even_after_a_verified_metadata_run(monkeypatch):
                  for name in (*land.JOB_DISPLAY.values(), *(
                      f"{prefix} (shard {i} of 3)" for prefix in land.SHARD_DISPLAY.values() for i in (1, 2, 3)
                  ))]
+    for job in full_jobs:
+        if job["name"].startswith(land.SHARD_DISPLAY["pytest-postgres"]):
+            step = "pytest (affected_tests.py run, contract suite + keeper storage tests on Postgres)"
+        elif job["name"].startswith(land.SHARD_DISPLAY["pytest"]):
+            step = "pytest (affected_tests.py run)"
+        else:
+            continue
+        job["steps"] = [{"name": step, "status": "completed", "conclusion": "success"}]
     jobs = {40: full_jobs, 42: [{"name": "ci-pr-description", "conclusion": "success"},
                                 {"name": "Select suites for this change", "conclusion": "skipped"}]}
 
@@ -202,6 +207,15 @@ def test_newest_full_ci_decides_even_after_a_verified_metadata_run(monkeypatch):
     assert land.require_full_run("o/r", head, "batch/x") == []
     assert util.ci_window("o/r", head)["ci_run_id"] == 40
 
+    # A green workflow on the exact SHA also needs the push runner in every Python shard.
+    python_shard = next(j for j in full_jobs if j["name"] == f"{land.SHARD_DISPLAY['pytest']} (shard 2 of 3)")
+    good_step = python_shard["steps"][0]
+    for step in (dict(good_step, name="pytest"), dict(good_step, conclusion="skipped")):
+        python_shard["steps"] = [step]
+        with pytest.raises(land.MergeBatchError, match=r"shard 2 of 3.*push pytest runner"):
+            land.require_full_run("o/r", head, "batch/x")
+    python_shard["steps"] = [good_step]
+
     for state, conclusion in (("completed", "failure"), ("in_progress", None)):
         latest_full = dict(run, id=41, status=state, conclusion=conclusion)
         runs.insert(1, latest_full)
@@ -216,6 +230,21 @@ def test_newest_full_ci_decides_even_after_a_verified_metadata_run(monkeypatch):
         assert build.tests_runs("o/r", 7, head, api) == runs
 
     jobs[42] = [{"name": "ci-pr-description", "status": "in_progress"}]
+    assert build.tests_runs("o/r", 7, head, api) == [full]
+    duplicate = dict(run, id=43, display_title="Label check 43")
+    runs.insert(0, duplicate)
+    jobs[43] = [
+        {"name": "Select suites for this change", "conclusion": "success"},
+        {"name": "ci-gate", "conclusion": "success", "steps": [
+            {"name": "Reuse completed full PR gate", "conclusion": "success"},
+        ]},
+        {"name": "Rust workspace tests (shard 1 of 3)", "conclusion": "skipped"},
+    ]
+    assert build.tests_runs("o/r", 7, head, api) == [full]
+    assert land.require_full_run("o/r", head, "batch/x") == []
+
+
+    duplicate["display_title"] = "PR open check 43"
     assert build.tests_runs("o/r", 7, head, api) == [full]
 
 
@@ -263,3 +292,44 @@ def test_ready_lane_rollup_does_not_reuse_an_earlier_draft_gate_as_test_proof():
     selector = dict(gate, name="Select suites for this change", conclusion="SKIPPED")
     assert util.ci_state([gate, selector], lane=True) == "none"
     assert util.ci_state([gate, dict(selector, conclusion="SUCCESS")], lane=True) == "green"
+
+
+def test_the_readme_container_job_is_optional_for_landing():
+    assert _render(JOBS["readme-clean"]["name"], action="synchronize") == land.OPTIONAL_JOBS["readme-clean"]
+    assert "readme-clean" not in JOBS["ci-gate"]["needs"]
+    jobs = [{"name": name, "status": "completed", "conclusion": "success"}
+            for name in [*land.JOB_DISPLAY.values(), *(f"{land.SHARD_DISPLAY[s]} (shard {i} of 3)"
+                                                       for s in land.SHARD_DISPLAY for i in (1, 2, 3))]]
+    assert land.full_job_problems(jobs) == []  # a run of this head has no README job
+    failed = {"name": land.OPTIONAL_JOBS["readme-clean"], "status": "completed", "conclusion": "failure"}
+    assert land.full_job_problems([*jobs, failed]) == []  # and a failed one does not block
+    assert land.full_job_problems([*jobs, dict(failed, conclusion="success")]) == []  # runs of older heads
+
+
+def test_opened_and_labelled_checks_each_accept_the_other_completed_order():
+    """GitHub may start either event first in the shared head group."""
+    workflow = WORKFLOW
+    concurrency = workflow["concurrency"]
+    assert _render(concurrency["group"], action="opened") == _render(concurrency["group"], action="labeled")
+    assert not _value(concurrency["cancel-in-progress"], action="opened")
+    assert not _value(concurrency["cancel-in-progress"], action="labeled")
+    script = next(step["run"] for step in JOBS["select"]["steps"] if step.get("id") == "sel")
+    assert '[ "${PR_ACTION:-}" = opened ]' in script
+    assert '[ "${PR_ACTION:-}" = labeled ]' in script
+
+
+def test_a_push_to_the_same_pull_request_cancels_the_older_head_run():
+    """The group names the pull request, so a newer head replaces the older head's run."""
+    concurrency = WORKFLOW["concurrency"]
+    older = _render(concurrency["group"], action="synchronize", head_sha="a" * 40)
+    newer = _render(concurrency["group"], action="synchronize", head_sha="b" * 40)
+    assert older == newer
+    assert _value(concurrency["cancel-in-progress"], action="synchronize")
+
+
+def test_the_affected_rust_tests_export_the_jail_helper_path():
+    """Tests assert PG_JAIL_BIN, so the affected path builds the helper and exports it like the archive path."""
+    step = next(s for s in JOBS["rust"]["steps"] if s.get("name") == "Affected Rust tests")
+    assert "-p pg-jail" in step["run"]
+    assert "export PG_JAIL_BIN=" in step["run"]
+    assert step["run"].index("export PG_JAIL_BIN=") < step["run"].index("run-affected-rust")

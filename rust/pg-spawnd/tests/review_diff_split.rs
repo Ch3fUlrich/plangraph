@@ -167,7 +167,8 @@ impl ReviewFixture {
                     "role": "review",
                     "prompt": "review",
                     "card": {"diff_ref": diff_ref},
-                    "wait_seconds": 5
+                    "wait_seconds": 5,
+                    "verbose": true
                 }
             }),
         )
@@ -315,14 +316,16 @@ fn oversize_diff_splits_into_group_seats_covering_full_diff_and_fitting_limit() 
     }));
     let row = payload(reply);
     assert_eq!(row["status"], "completed", "{row}");
-    assert_eq!(row["verdict"], "PASS", "{row}");
-    assert_eq!(row["passed"], true, "{row}");
+    assert_eq!(row["verdict"], "FAIL", "{row}");
+    assert_eq!(row["passed"], false, "{row}");
+    assert_eq!(row["reason"], "review_parts_need_family_join", "{row}");
     let seats = row["seats"].as_array().expect("seats array");
     assert_eq!(seats.len(), 3, "expected 3 packed groups: {row}");
 
     let mut seen_paths = std::collections::BTreeSet::new();
     let mut combined_diff = String::new();
     for (idx, seat) in seats.iter().enumerate() {
+        assert_eq!(seat["status"], "completed", "{seat}");
         let run_id = seat["run_id"].as_str().unwrap();
         let prompt =
             std::fs::read_to_string(f.state.path().join("runs").join(run_id).join("prompt.txt"))

@@ -27,8 +27,9 @@ import re
 
 from . import auth, context_sources, timing
 from .coverage import writer_families
+from .evidence import deploy_targets, host_sync_deploy_ref
 from .errors import Refused
-from .evidence_types import Result, as_epoch, no_runtime_change, valid_commit_ref
+from .evidence_types import Result, as_epoch, has_live_clause, no_runtime_change, valid_commit_ref
 from .store_runs import go_key_scope
 from .schema import RISK_TAGS
 from ..review.family import FAMILIES, model_family
@@ -660,11 +661,16 @@ class WaiverMixin:
         token, changes = self._auto_deploy_scan(item)
         pinned = dict(item, _close_head=token[0], _no_runtime=no_runtime_change(changes))
         proofs = self._merged_auto_proofs(pinned)
-        pending = self._deploy_pending(pinned, changes, token)
-        missing = list(pending)
         # One floor for the preview and the transaction: the latest landing of the item's work.
         floor = self._landing_floor(pinned, proofs=proofs)
-        if code := self._live_status(pinned, floor):
+        code = self._live_status(pinned, floor)
+        release = None
+        if item["state"] == "open" and (floor is None or floor <= now):
+            release = host_sync_deploy_ref(item, self._frozen_release_coverage(item),
+                                           {proof["merge_sha"] for proof in proofs}, deploy_targets(changes))
+        pending = self._deploy_pending(pinned, changes, token, release)
+        missing = list(pending)
+        if code and release is None:
             missing.append(code)
         result = {}
         if missing:
@@ -704,11 +710,29 @@ class WaiverMixin:
             if not self._deploy_scan_current(fresh, token):
                 raise Refused("conflict", "merged_on_default_changed")
             timing.check_io_deadline("merge close evidence")
+            if release and (code or pending != self._deploy_pending(pinned, changes, token)):
+                self._record_evidence(principal, fresh, "deploy", release, now,
+                                      Result(True, "verified host-sync release receipts"))
+                if code and has_live_clause(fresh):
+                    self._note_live_probe_pending(principal, fresh, now)
             done = self._land_merged(principal, fresh, head, seats, witnessed, f"auto-{head[:12]}",
                                      fresh["state"] != "in_review", ("commit", ref, Result(True, "merged on default")),
                                      f"merge close: merged {head}", now, release=True, flags=flags)
             return {**result, "key": key, "state": done["state"], "prs": proofs, "seats": seats,
                     **self._flags_of(flags), **gaps}
+
+    def _note_live_probe_pending(self, principal, item, now):
+        """Record that release evidence arrived before the item's separate live check."""
+        note = item.get("note") or ""
+        marker = "live-probe: pending"
+        if marker not in note.splitlines():
+            note = "\n".join(filter(None, (note.rstrip(), marker)))
+            cursor = self.conn.execute(
+                "UPDATE items SET note=? WHERE key=? AND state='open' AND epoch=?",
+                (note, item["key"], item["epoch"]))
+            self._race_guard(cursor, item["key"], "open", item["epoch"])
+            self._append(principal, item["key"], "item_defined", {"note": note}, now)
+            item["note"] = note
 
     def _commit_landing(self, project, commit):
         """``(pr, head, date, merge sha)`` of one Plan-Item commit on the default ref.

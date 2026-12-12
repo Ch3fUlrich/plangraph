@@ -87,7 +87,8 @@ def test_guard_leg_catalog_and_configuration_data():
 
 def test_hydrogen_replaces_writer_position_without_inventing_admission():
     # D-5903/D-6310: Hydrogen high follows Sol/Astra; telemetry remains unwitnessed.
-    assert WRITER_ORDER[:3] == ('cx-gpt-6.2-sol-medium', 'cx-gpt-6.2-astra', 'agy-gemini-4-hydrogen-high')
+    ordinary = [leg_id for leg_id in WRITER_ORDER if 'claude-' not in leg_id]
+    assert ordinary[:3] == ['cx-gpt-6.2-sol-medium', 'cx-gpt-6.2-astra', 'agy-gemini-4-hydrogen-high']
     for effort, role in (('high', 'implement'), ('medium', 'review')):
         leg = next(l for l in DEFAULT_LEGS if l.id == 'agy-gemini-4-hydrogen-' + effort)
         expected_roles = ("implement", "review") if effort == "high" else (role,)
@@ -124,7 +125,9 @@ def test_spawner_review_routes_hydrogen_in_retired_flash_position(tmp_path, monk
         assert fixed[0].id == first
     assert not any(re.search('gemini.*flash', leg.id + leg.model, re.I) for leg in plan.legs)
     implement = service.route(dict(estimate_tokens=1000), role='implement')
-    assert [leg.id for leg in implement.legs[:6]] == list(WRITER_ORDER)
+    assert not any(leg.claude_family for leg in implement.legs)
+    ordinary = [leg_id for leg_id in WRITER_ORDER if 'claude-' not in leg_id]
+    assert [leg.id for leg in implement.legs[:len(ordinary)]] == ordinary
 
 
 def test_hydrogen_prompt_uses_stdin_and_seat_stays_unwitnessed():

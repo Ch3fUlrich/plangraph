@@ -274,7 +274,9 @@ def test_known_item_fields_cover_every_items_column(w):
                  "updated_at", "writer_model", "seat_models", "run_ids",
                  "exec_workflow_id", "exec_run_id", "exec_attempt",
                  "exec_principal", "exec_retired_runs"}
-    columns = {row[1] for row in w.conn.execute("PRAGMA table_info(items)")}
+    columns = {row[0] for row in w.conn.execute(
+        "SELECT column_name FROM information_schema.columns"
+        " WHERE table_schema=current_schema() AND table_name='items'")}
     assert columns - lifecycle <= KNOWN_ITEM_FIELDS, (
         "a new items column must be a known create field or a lifecycle column")
     assert {"depends_on", "owner_family"} <= KNOWN_ITEM_FIELDS
@@ -287,23 +289,6 @@ def test_importer_refuses_an_oversize_fold_like_the_api(tmp_path):
     with pytest.raises(Refused) as exc:
         importer.load_dir(tmp_path)
     assert exc.value.code == "validation" and "description" in exc.value.msg
-
-
-def test_runbook_backup_is_a_working_python_one_liner(w, tmp_path):
-    text = (DOCS / "RUNBOOK.md").read_text(encoding="utf-8")
-    assert 'sqlite3 "$KEEPER' not in text
-    line = next(ln.strip() for ln in text.splitlines()
-                if ln.strip().startswith("python3 -c 'import sqlite3"))
-    keeper = tmp_path / "k"
-    keeper.mkdir()
-    import shutil
-    shutil.copy(w.path, keeper / "keeper.db")
-    cmd = line.replace("python3", sys.executable, 1)
-    done = subprocess.run(["bash", "-c", cmd], env={"KEEPER": str(keeper),
-                                                    "PATH": "/usr/bin:/bin"},
-                          capture_output=True, text=True)
-    assert done.returncode == 0, done.stderr
-    assert (keeper / "backup.db").stat().st_size > 0
 
 
 # --------------------------------- mis-cased Closes:/Waives: keywords (rework)

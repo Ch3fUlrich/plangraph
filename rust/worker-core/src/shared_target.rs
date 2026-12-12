@@ -25,8 +25,8 @@ fn directories(path: &Path) -> io::Result<Vec<PathBuf>> {
 /// First bytes of the `CACHEDIR.TAG` cargo writes at the root of every target directory.
 pub(crate) const CACHEDIR_SIGNATURE: &[u8] = b"Signature: 8a477f597d28d172789f06886806bc55";
 
-#[cfg(target_os = "linux")]
-fn cargo_output(root: &Path) -> bool {
+/// Recognize Cargo's own top-level cache markers.
+pub(crate) fn cargo_output(root: &Path) -> bool {
     let marker = |name| {
         let path = root.join(name);
         let meta = fs::symlink_metadata(&path).ok()?;
@@ -66,6 +66,7 @@ pub(crate) fn debug_artifacts(root: &Path) -> io::Result<Vec<PathBuf>> {
     let mut candidates = vec![];
     let triples = directories(root)?.into_iter().filter(|path| {
         path.file_name()
+            .filter(|name| !crate::cargo_run_target::is_run_target_name(name))
             .and_then(|name| name.to_str())
             .is_some_and(|name| name.split('-').count() >= 3)
     });
@@ -140,6 +141,11 @@ pub(crate) fn candidates_until(
 ) -> io::Result<Vec<(PathBuf, u64)>> {
     let scan = |path: &Path| crate::disk_hygiene::scan_until(path, &mut |_| room());
     let mut profiles = directories(root)?;
+    profiles.retain(|path| {
+        !path
+            .file_name()
+            .is_some_and(crate::cargo_run_target::is_run_target_name)
+    });
     for child in profiles.clone() {
         profiles.extend(directories(&child)?.into_iter().filter(|p| {
             matches!(
@@ -197,6 +203,8 @@ pub struct Candidate {
     pub(crate) identity: (u64, u64),
     pub(crate) maintenance: bool,
     pub(crate) selector_scratch: bool,
+    /// A whole Cargo target named for a native run.
+    pub(crate) run_target: bool,
     /// Pytest run scratch: a repository inside is a test fixture, not a source tree.
     pub(crate) fixtures: bool,
     /// Targets nested in the scope: a process reference inside one does not hold this one.
@@ -224,6 +232,7 @@ impl Candidate {
             identity,
             maintenance: false,
             selector_scratch: false,
+            run_target: false,
             fixtures: false,
             nested: Vec::new().into(),
             variant: false,

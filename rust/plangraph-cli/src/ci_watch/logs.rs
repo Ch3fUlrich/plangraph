@@ -1,7 +1,63 @@
+use super::fix_key::{JOB_FAILURE, WORKFLOW_JOB};
+use super::github::Github;
+use super::main_freeze::Diagnosis;
 use regex::Regex;
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 pub const LOG_CAP: usize = 1024 * 1024;
+
+/// Diagnose a completed attempt, preserving job identities when their logs lack test names.
+pub(super) fn diagnose_attempt(gh: &mut impl Github, run: u64, attempt: u32) -> Diagnosis {
+    let jobs = gh
+        .pages(
+            &format!("actions/runs/{run}/attempts/{attempt}/jobs?per_page=100"),
+            Some("jobs"),
+        )
+        .unwrap_or_default();
+    let mut found = Diagnosis::default();
+    for job in jobs.iter().filter(|job| job["conclusion"] == "failure") {
+        if let Some(log) = job["id"].as_u64().and_then(|id| gh.log(id).ok()) {
+            found.incomplete |= log.contains("[log truncated");
+            let previous = found.tests.len();
+            found.tests.extend(
+                failures(&log)
+                    .into_keys()
+                    .filter(|test| test != JOB_FAILURE)
+                    .map(|test| scrub(&test)),
+            );
+            if found.tests.len() != previous {
+                continue;
+            }
+        }
+        let name = scrub(job["name"].as_str().unwrap_or(WORKFLOW_JOB));
+        found.jobs_without_tests.push(name);
+    }
+    found.incomplete |= found.tests.is_empty() || !found.jobs_without_tests.is_empty();
+    found
+}
+
+/// Collect named failure evidence without the placeholder for an unnamed job failure.
+pub(crate) fn named_failures(log: &str) -> BTreeSet<String> {
+    nextest_failures(log)
+        .into_iter()
+        .chain(failures(log).into_keys().filter(|test| test != JOB_FAILURE))
+        .collect()
+}
+
+/// Extract fully qualified nextest failures for replay without changing the keeper failure IDs.
+pub(super) fn nextest_failures(log: &str) -> BTreeSet<String> {
+    let line = Regex::new(concat!(
+        r"^(?:\d{4}-\d{2}-\d{2}T[\d:.]+Z)?[ \t]*FAIL[ \t]+",
+        r"\[[ \t]*\d+(?:\.\d+)?s\][ \t]+(?:\([ \t]*\d+/[ \t]*\d+\)[ \t]+)?",
+        r"(\S+)[ \t]+(\S+)[ \t]*$",
+    ))
+    .unwrap();
+    log.lines()
+        .filter_map(|row| line.captures(row))
+        .map(|fields| scrub(&format!("{} {}", &fields[1], &fields[2])))
+        .filter(|case| super::train_reds::rust_case(case).is_some())
+        .collect()
+}
 
 pub fn scrub(text: &str) -> String {
     let mut text = text.to_owned();
@@ -63,7 +119,7 @@ pub fn failures(log: &str) -> BTreeMap<String, String> {
     }
     if found.is_empty() {
         let start = lines.len().saturating_sub(40);
-        found.insert("<job-failure>".into(), scrub(&lines[start..].join("\n")));
+        found.insert(JOB_FAILURE.into(), scrub(&lines[start..].join("\n")));
     }
     found
 }
@@ -97,7 +153,20 @@ pub(super) fn pytest_id(rest: &str) -> &str {
 
 #[cfg(test)]
 mod tests {
-    use super::failures;
+    use super::{failures, nextest_failures};
+
+    #[test]
+    fn nextest_failures_keep_the_original_binary_and_reject_control_arguments() {
+        let log = "2026-01-02T03:04:05.1234567Z      FAIL [ 0.002s] ( 1/10) example::alpha tests::fails\n\
+                   FAIL [ 0.002s] example::alpha tests::fails\n\
+                   FAIL [ 0.002s] --workspace tests::fails\n\
+                   FAIL [ 0.002s] example tests::fails --ignored\n\
+                   example test wrote FAIL [ 0.002s] example::alpha tests::false_positive\n";
+        assert_eq!(
+            nextest_failures(log).into_iter().collect::<Vec<_>>(),
+            ["example::alpha tests::fails"]
+        );
+    }
 
     #[test]
     fn nextest_timeouts_keep_the_binary_and_test_in_the_failure_id() {

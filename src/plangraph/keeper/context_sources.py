@@ -306,23 +306,13 @@ def work_index(git, project, *, fresh=False, incremental=False):
             partial[sha] = parts
         records[sha] = (parents, {"sha": sha, "date": date, "subject": subject}, trailers)
 
-    def ancestors(head):
-        seen, todo = set(), [head]
-        while todo:
-            sha = todo.pop()
-            if sha in seen:
-                continue
-            seen.add(sha)
-            todo.extend(records.get(sha, ([],))[0])
-        return seen
-
     if prs is not None and any(
             p["headRefOid"] not in records
             or (incremental and (refs or {}).get(f"refs/keeper/pull/{p['number']}/head") != p["headRefOid"])
             for p in prs):
         prs = None
         problems.append("PR head commit unavailable")
-    merged = ancestors((target or "").strip())
+    merged = commit_ancestors(records, target)
     # Annotate introducing merges once from the same refreshed target topology.
     chain, cursor = [], (target or "").strip()
     while cursor in records:
@@ -359,7 +349,7 @@ def work_index(git, project, *, fresh=False, incremental=False):
                 for name in partial.get(sha, ()):
                     parts.setdefault(name.strip(), []).append(commit["merge"])
     for pr in prs or []:
-        for sha in ancestors(pr["headRefOid"]) - merged:
+        for sha in commit_ancestors(records, pr["headRefOid"]) - merged:
             for name in records.get(sha, ([], {}, []))[2]:
                 pulls.setdefault(name.strip(), []).append(pr["number"])
     branches = []
@@ -453,6 +443,18 @@ def indexed_open_pulls(indexes, key, project, *, cached=False):
         if name == project:
             pulls.update(prs.get(bare, ()))
     return sorted(pulls)
+
+
+def commit_ancestors(history, head):
+    """Walk included commit parents, stopping when the index has no record."""
+    seen, todo = set(), [head]
+    while todo:
+        sha = todo.pop()
+        if sha in seen:
+            continue
+        seen.add(sha)
+        todo.extend(history.get(sha, ((),))[0])
+    return seen
 
 
 def indexed_parts(index, key):

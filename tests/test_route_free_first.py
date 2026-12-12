@@ -8,7 +8,7 @@ from pathlib import Path
 
 import pytest
 
-from plangraph.planner.legs import (DEFAULT_LEGS, REVIEW_AGY_SONNET, REVIEW_ORDER, REVIEW_MIMO_PRO, REVIEW_MIMO_FLASH,
+from plangraph.planner.legs import (CLAUDE_FALLBACKS, DEFAULT_LEGS, REVIEW_ORDER, REVIEW_MIMO_PRO, REVIEW_MIMO_FLASH,
                                     REVIEW_HYDROGEN, REVIEW_NEON, REVIEW_BEAM, REVIEW_REQUIRED)
 from plangraph.planner.routing import plan_spawn
 from plangraph.spawner.cli import main
@@ -23,7 +23,6 @@ FREE = ["opencode-deepseek-v4.1-flash-free", "opencode-glm-5.3-flash-free", "ope
 DISABLED_FREE = {"opencode-glm-5.3-flash-free"}
 ACTIVE_FREE = ["opencode-deepseek-v4.1-flash-free", "openrouter-free"]
 SUBS = ["cx-gpt-6.2-sol-medium", "agy-gemini-4-hydrogen-high", "mimo-v2.6-pro", "mimo-v2.6-flash"]
-SONNET = "claude-sonnet-5-5-high"   # D-6652: implement only while Codex is limited
 WRITERS = [SUBS[0], "cx-gpt-6.2-astra", "agy-gemini-4-hydrogen-high",
            "opencode-deepseek-v4.1-flash-free", "opencode-go-deepseek-v4-flash",
            "opencode-go-muse-ember", "openrouter-free",
@@ -182,8 +181,7 @@ def test_review_order_rule_350_mimo_pro_then_flash_then_326():
         "mimo-v2.6-pro",
         "opencode-deepseek-v4.1-flash-free",
         "agy-gemini-4-neon-medium",
-        "agy-claude-sonnet-5-5-high",
-        "claude-sonnet-5-5-high",
+        *CLAUDE_FALLBACKS,
         "mimo-v2.6-flash",
         "agy-gemini-4-argon-low",
         "agy-gemini-4-argon-medium",
@@ -193,15 +191,14 @@ def test_review_order_rule_350_mimo_pro_then_flash_then_326():
     # An OpenAI writer gets the operator order without the gpt leg (rule 3.61) and without unconfigured meta key.
     assert [leg.id for leg in plan.legs] == [id for id in REVIEW_ORDER
                                             if id not in ("opencode-meta-muse-ember", "gpt-6.2-sol-medium",
-                                                          REVIEW_NEON, REVIEW_AGY_SONNET, SONNET)]
+                                                          REVIEW_NEON, *CLAUDE_FALLBACKS)]
     argon = next(leg for leg in plan.legs if leg.id == "agy-gemini-4-argon-low")
     assert argon.model == "gemini-4-argon-low"
     assert argon.family == "gemini" and argon.effort == "low"
-    # A Gemini writer skips its own family and selects the independent Sonnet seat.
+    # A Gemini writer skips its own family; Sol serving keeps Claude out of the route.
     gem_plan = plan_spawn(CARD, role="review", writer_families=("gemini",),
                           leg_reader=lambda model, **kwargs: {"state": "available", "evidence": None})
     assert [leg.id for leg in gem_plan.legs] == [
-        SONNET,
         "opencode-go-muse-ember",
         "opencode-go-subq-savant",
         "opencode-go-deepseek-v4-flash",
@@ -220,7 +217,7 @@ def test_review_mimo_first():
     argon = ["agy-gemini-4-argon-low", "agy-gemini-4-argon-medium"]
     smart = [REVIEW_HYDROGEN, "opencode-go-muse-ember", *reversed(argon)]  # D-7192: Muse joins the smart seat
     assert ids == [*smart, *[id for id in REVIEW_ORDER
-                             if id not in (*smart, "opencode-meta-muse-ember", REVIEW_NEON, REVIEW_AGY_SONNET, SONNET)],
+                             if id not in (*smart, "opencode-meta-muse-ember", REVIEW_NEON, *CLAUDE_FALLBACKS)],
                    "cx-gpt-6-luna", "agy-gpt-oss-120b"]
     assert DISABLED_FREE.isdisjoint(ids)
     assert ACTIVE_FREE == [leg.id for leg in DEFAULT_LEGS if leg.id in FREE and not leg.disabled]
@@ -272,7 +269,7 @@ def test_cli_route_review_mimo_first(tmp_path, capsys, monkeypatch):
     ids = [leg["id"] for leg in json.loads(capsys.readouterr().out)["legs"]]
     argon = ["agy-gemini-4-argon-low", "agy-gemini-4-argon-medium"]
     expected = [*[id for id in REVIEW_ORDER
-                  if id not in ("opencode-meta-muse-ember", REVIEW_NEON, REVIEW_AGY_SONNET, SONNET, *argon)],
+                  if id not in ("opencode-meta-muse-ember", REVIEW_NEON, *CLAUDE_FALLBACKS, *argon)],
                 "cx-gpt-6-luna", "agy-gpt-oss-120b", *argon]
     assert len(ids) == len(expected) and set(ids) == set(expected)
     assert DISABLED_FREE.isdisjoint(ids)
@@ -445,7 +442,7 @@ def test_main_policy_gpt_first_and_retained_routes():
                             policy=policy, leg_reader=clear)
         assert not {leg.family for leg in review.legs} & set(writers)
         assert not {leg.family for leg in review.review_seats} & set(writers)
-        expected = REVIEW_HYDROGEN if "claude" in writers else REVIEW_REQUIRED[0] if "gpt" in writers else SONNET
+        expected = REVIEW_HYDROGEN if "claude" in writers else REVIEW_REQUIRED[0]
         assert review.first_leg.id == expected
         assert "deepseek" in {leg.family for leg in review.legs}
         assert "muse" in {leg.family for leg in review.legs}
@@ -469,7 +466,7 @@ def test_codex_writer_aliases_and_cross_family_review_routes():
     assert 'omniroute-deepseek-flash' not in ids
     assert [l.id for l in plans[0].legs] == [id for id in REVIEW_ORDER
                                              if id not in ('opencode-meta-muse-ember', 'gpt-6.2-sol-medium',
-                                                           REVIEW_NEON, REVIEW_AGY_SONNET, SONNET)]
+                                                           REVIEW_NEON, *CLAUDE_FALLBACKS)]
     assert any(l.family == 'gemini' for l in plans[0].legs)
     assert any(l.family == 'deepseek' for l in plans[0].legs)
     assert any(l.family == 'muse' for l in plans[0].legs)
@@ -525,7 +522,6 @@ def test_d6310_route_orders_low_risk_and_families():
     ]
     rev_diff = plan_spawn(CARD, role='review', writer_families=('gemini',))
     assert [(l.id, l.effort) for l in rev_diff.legs] == [
-        (SONNET, 'high'),
         ('opencode-go-muse-ember', None),
         ('opencode-go-subq-savant', None),
         ('opencode-go-deepseek-v4-flash', None),
@@ -578,7 +574,7 @@ def test_claude_writer_fallback_only_while_every_codex_leg_unavailable():
         plan = plan_spawn(CARD, role="implement", leg_reader=reader)
         reasons = {s["leg"]: s["reason"] for s in plan.skipped}
         if limits == sol | hydrogen:
-            assert plan.first_leg.id == SONNET   # D-6652: native Sonnet serves while Codex is limited
+            assert plan.first_leg.id == fallback
             assert fallback in {leg.id for leg in plan.legs} and fallback not in reasons
         else:
             assert fallback not in {leg.id for leg in plan.legs}

@@ -2,6 +2,9 @@
 use super::*;
 use std::fs;
 
+#[path = "finish_trailer_tests.rs"]
+mod trailer_tests;
+
 const HEAD: &str = "e4349e064cddfff602de2faa35210964061dee03";
 const MERGE: &str = "2b6e677d927e33a0ad7217ea73e216fa9d09f46e";
 const PREVIOUS: &str = "12300331d1b52f27eb96895a15eb1177c289b2bd";
@@ -94,8 +97,8 @@ struct Fake {
     open_pr: Option<(&'static str, u64)>,
     /// Keys the keeper shows done.
     done: Vec<&'static str>,
-    /// A key whose close-merged fails.
-    close_fails: Option<&'static str>,
+    /// Whether the automatic merge-close pass fails.
+    close_fails: bool,
     /// Raised keeper Postgres schema version returned by `train_migration_rise`.
     migration: Option<u32>,
 }
@@ -118,7 +121,7 @@ impl Fake {
             },
             open_pr: None,
             done: Vec::new(),
-            close_fails: None,
+            close_fails: false,
             migration: None,
         }
     }
@@ -155,7 +158,7 @@ impl Host for Fake {
             "gh" if has("PATCH") => Ok("{}".into()),
             "gh" if has("PUT") => Ok(r#"{"merged":true,"sha":"x"}"#.into()),
             "keeper-router" if has("go-row") => self.check.clone(),
-            "keeper-router" if has("show") => {
+            "keeper-l1" if has("show") => {
                 let state = if self.done.iter().any(|k| has(k)) {
                     "done"
                 } else {
@@ -163,11 +166,9 @@ impl Host for Fake {
                 };
                 Ok(format!("{} | title\nstate {state} | kind lane\n", call[2]))
             }
-            "keeper-router" if has("close-merged") && self.close_fails.is_some_and(&has) => {
-                Err("refused: keeper unavailable".into())
-            }
-            "keeper-router" if has("close-merged") => Ok("closed: merged on main\n".into()),
             "keeper-l1" if has("evidence") => Ok("evidence recorded\n".into()),
+            _ if has("merge-close") && self.close_fails => Err("keeper unavailable".into()),
+            _ if has("merge-close") => Ok("merged-not-done=0\n".into()),
             _ if has("-c") && call.iter().any(|a| a.contains("train_migration_rise")) => {
                 Ok(serde_json::to_string(&self.migration).unwrap())
             }
@@ -238,7 +239,7 @@ fn a_dry_run_reads_and_checks_the_row_but_writes_nothing() {
          [plangraph:CI-WAIT-RETURNS-WHEN-CI-ENDS,plangraph:B] written by plangraph land-train finish. |"
     )), "{text}");
     assert!(
-        text.contains("would close plangraph:B with D-7171 unless it is done"),
+        text.contains("would run merge-close for plangraph"),
         "{text}"
     );
     assert!(host.called(&["go-row", "check", "--head", HEAD, "--exclude", PREVIOUS]));
@@ -248,6 +249,7 @@ fn a_dry_run_reads_and_checks_the_row_but_writes_nothing() {
         &["POST"],
         &["evidence"],
         &["close-merged"],
+        &["merge-close"],
     ] {
         assert!(
             !host.called(write),
@@ -316,13 +318,15 @@ fn apply_lands_the_row_through_a_data_pr_then_writes_evidence_and_closes_every_k
             serde_json::from_str::<Value>(&evidence[6]).unwrap(),
             serde_json::json!({"host": "build-1", "unit": "plangraph-keeper.service", "is_active": "active"})
         );
-        assert!(host.called(&["keeper-router", "close-merged", key, "D-7171", "--apply"]));
-        assert!(
-            text.contains(&format!("closed {key}: closed: merged on main")),
-            "{text}"
-        );
     }
-    // The temporary worktree and the local branch are gone; the data checkout stays on main.
+    assert!(!host.called(&["close-merged"]));
+    let passes = host.calls.iter().filter(|call| call[1] == "merge-close");
+    assert_eq!(passes.count(), 1);
+    assert_eq!(
+        host.calls.last().unwrap()[1..],
+        ["merge-close", "--project", "plangraph"]
+    );
+    assert!(text.contains("merged-not-done=0"), "{text}");
     assert_eq!(
         sh_git(&fx.data, &["worktree", "list"]).lines().count(),
         1,
@@ -346,7 +350,7 @@ fn a_refused_go_row_or_unready_train_writes_nothing() {
         error.contains("go-row check refused D-7171: refuse: go_row_keys_missing"),
         "{error}"
     );
-    assert!(!refused.called(&["worktree"]) && !refused.called(&["close-merged"]));
+    assert!(!refused.called(&["worktree"]) && !refused.called(&["merge-close"]));
 
     let mut open = Fake::new();
     open.pr_state = "OPEN";
@@ -379,7 +383,7 @@ fn red_data_checks_leave_the_data_pr_open_and_close_nothing() {
         "{error}"
     );
     assert!(
-        !host.called(&["PUT"]) && !host.called(&["evidence"]) && !host.called(&["close-merged"])
+        !host.called(&["PUT"]) && !host.called(&["evidence"]) && !host.called(&["merge-close"])
     );
     assert!(
         origin_branches(&fx).contains("land/d7171-go-1347"),

@@ -5,7 +5,8 @@ use std::path::Path;
 pub(super) fn field<'a>(r: &'a Value, names: &[&str]) -> Option<&'a Value> {
     names.iter().find_map(|n| r.get(n).filter(|v| !v.is_null()))
 }
-pub(super) fn identity(row: &Value) -> Option<(&str, &str)> {
+/// Read the provider and account from a quota snapshot row.
+pub(crate) fn identity(row: &Value) -> Option<(&str, &str)> {
     identity_with(row, false)
 }
 /// The pool readout's identity: an empty connection id names no account, the provider suffix
@@ -198,6 +199,60 @@ pub(crate) fn remaining_for(rows: &Value, target: &str, now: i64, max_age: i64) 
         .filter(|(a, _)| !invalid.contains(a))
         .filter_map(|(_, q)| q)
         .reduce(f64::max)
+}
+
+/// Latest snapshot of one provider, account and window, with the reset the snapshot names.
+pub(crate) struct Window {
+    pub provider: String,
+    pub account: String,
+    pub window: String,
+    /// Unix seconds of `next_reset_at`, unknown when the snapshot names none.
+    pub reset: Option<i64>,
+    /// Remaining percent; `None` when the snapshot is stale at `now` or carries no percentage.
+    pub remaining: Option<f64>,
+}
+
+/// One row per provider, account and window: the newest snapshot observed no later than `now`.
+pub(crate) fn windows(rows: &Value, now: i64, max_age: i64) -> Vec<Window> {
+    let mut latest: BTreeMap<(String, String, String), (i64, &Value)> = BTreeMap::new();
+    for row in rows.as_array().into_iter().flatten() {
+        let (Some((provider, account)), Some(window)) = (identity(row), window(row)) else {
+            continue;
+        };
+        let Some(at) = observed(row).and_then(stamp).filter(|at| *at <= now) else {
+            continue;
+        };
+        let key = (provider.to_owned(), account.to_owned(), window.to_owned());
+        let entry = latest.entry(key).or_insert((at, row));
+        if at >= entry.0 {
+            *entry = (at, row);
+        }
+    }
+    latest
+        .into_iter()
+        .map(|((provider, account, window), (at, row))| Window {
+            provider,
+            account,
+            window,
+            reset: field(row, &["next_reset_at", "nextResetAt", "resetAt"]).and_then(stamp),
+            remaining: remaining_percent(row).filter(|_| now.saturating_sub(at) <= max_age),
+        })
+        .collect()
+}
+
+/// Read the live quota snapshots under the collector's deadline.
+pub(crate) fn shadow_rows(
+    env: &Env,
+    repo: &Path,
+    end: std::time::Instant,
+) -> Result<Value, String> {
+    let _deadline = super::deadline::Deadlines {
+        work: end,
+        launch: end,
+        hard: end,
+    }
+    .install();
+    quota_snapshots(env, repo)
 }
 
 fn has_codex_rows(rows: &Value) -> bool {

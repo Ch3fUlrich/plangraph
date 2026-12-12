@@ -252,25 +252,30 @@ explicit variants), `cx-gpt-6.2-astra`, and `agy-gemini-4-hydrogen-high`, with
 `opencode/deepseek-v4.1-flash-free` (200k) > `opencode-go/deepseek-v4.1-flash` (1M) >
 `opencode-go/muse-ember-1.1-free` (1M) on `opencode` as implementation fallback (`opencode-go-glm-5.3-flash`
 is disabled under D-7190 / D-3828 and retired from all routes and catalog rows).
+OmniRoute's `class-256k` and `class-1m` use OpenCode Go Muse Ember and keep their strict context
+floors. The retired GLM combo is listed as omitted so the OmniRoute apply step prunes it.
+The legacy OpenCode gateway alias remains in the shipped provider contract. It refers to the omitted
+combo and can still appear in that client's model list.
 D-6550 (rule 3.66) uses native Codex for GPT legs. GPT falls back to the OpenCode
-gateway model when the Codex client is missing on the selected host. D-6652 below
-defines when native Sonnet can serve as a writer or reviewer.
+gateway model when the Codex client is missing on the selected host.
 D-6667 retires the GPT-6.1 family from leg selection and explicit model launches.
 Use `gpt-6.2-sol` for direct Codex launches. The default writer in `WRITER_ORDER`
 is `cx-gpt-6.2-sol-medium`.
 For native Codex, routing and launch admission check quota and availability independently
 of the OpenCode model listing.
+A Codex writer leg can set `minimum_client_version` as a `major.minor.patch`
+version. Startup checks the resolved client before sending the first prompt.
 Missing models and inactive or unreachable providers keep their own skip reasons
 and cannot satisfy the quota fallback.
-D-6952 pools the Antigravity Argon and Hydrogen quota across effort variants in
-review and research routes. Account-scoped bookings limit that account's use of
-both models. Neon and Antigravity Sonnet each have their own quota. The Argon and
-Hydrogen route quota entries show the same status and latest probe time.
-D-6652 (rule 3.66 (f), corrected 2026-11-23) changes the review order above and the Claude writer
-rule. Implement keeps the Codex lead first; `claude-sonnet-5-5-high` (`claude-sonnet-5-5-xhigh`
-for a card with `hard: true`) is routed only while the Codex lead is limited (429 or quota),
-with reason `codex_limited` in the plan and `route_reason` in the run record, and the route
-returns to Codex when it serves again. The D-6652 / D-7190 review path serves the two
+D-6952 pools the Antigravity Argon and Hydrogen quota across effort variants.
+Neon, Antigravity Sonnet, and Antigravity Opus each have a separate quota pool.
+D-7209 makes Claude a fallback for implementation, research, review, and orchestration.
+While GPT Sol or Gemini Hydrogen is available, the default route skips Claude.
+When both are unavailable, Antigravity Sonnet and Opus precede the direct Claude
+subscription. For hard implementation cards, the direct subscription tries
+Sonnet xhigh before Sonnet high. A booked Codex quota remains visible as
+`codex_limited` when a Claude writer enters the plan. Reviews exclude every
+writer family regardless of the serving subscription. The D-6652 / D-7190 review path serves the two
 required OpenCode seats (`opencode-go-muse-ember`, `opencode-go-deepseek-v4-flash`,
 with checkout reads) outside every writer family, with `opencode-meta-muse-ember`
 (`meta/muse-ember-1.1`) ranked directly after as the Meta API fallback (skipped with
@@ -278,15 +283,12 @@ with checkout reads) outside every writer family, with `opencode-meta-muse-ember
 (`opencode-go/subq-savant-1.4-free`, family `subq`, 4,194,304-token window, `benchmark_optional=True`)
 routes `research` and `review` only (never `implement` or `REVIEW_REQUIRED`); cards whose
 estimate exceeds the `1m` window class prefer it first while smaller cards do not. Rule 3.66(f10), D-6738 and D-6787,
-route ordinary Claude heads to Hydrogen-high and other eligible heads to Sonnet-high.
+route ordinary Claude heads to Hydrogen-high and use eligible smart legs for other heads.
 When the preferred smart seat is limited or its native admission slots are full, the
 two weak seats launch as a group. A smart run with no verdict tries eligible smart
 alternates first. The protected credential, train, and separate GPT-head policies keep their own routes.
-For an exact GPT-head diff, Hydrogen-high and MiMo Pro (bounded repository tools) precede
-Sonnet. Sonnet becomes eligible when those two are unavailable and the existing
-credential or required-seat gate admits it. D-6952 selects `agy-claude-sonnet-5-5-high` for that seat. The Claude subscription
-`claude-sonnet-5-5-high` follows it in the order and serves when the Antigravity
-Sonnet quota is limited or the Antigravity client is missing on the selected host.
+For an exact GPT-head diff, Hydrogen-high and MiMo Pro (bounded repository tools)
+precede eligible Claude fallbacks.
 A review route that cannot seat its families refuses before any run is queued, base admission or context pack, with `two distinct review families unavailable: seated <families>; missing <family> (<leg>: <skip reason>), ...` (`planner.seats.plan_refusal_reason`).
 Both Sonnet seats bind their review to the checked head and require test evidence
 for a passing verdict. Antigravity Sonnet runs in plan mode in a disposable
@@ -380,7 +382,10 @@ components). When an inline diff exceeds the leg limit, `pg-spawnd` and
 `plangraph review` split changed files by top-level directory into path-group seats
 over the same `base` and `head`, passing each group in `diff_ref.paths` and
 failing the review if any group returns `REQUEST_CHANGES` or a single file exceeds
-the leg cap.
+the leg cap. With `--seats`, each part gets the configured Muse and SubQ review
+slots. A capped or timed-out SubQ seat can use the configured DeepSeek substitute.
+The review requires two distinct families for every part. Native writer review
+rounds use the same slots. OpenCode seats receive the part's diff in the prompt.
 
 
 A review route also reads the `Writer` trailer of the `diff_ref` head commit
@@ -396,7 +401,7 @@ launch adapter runs; an unreadable head refuses.
 A model runs in the harness it is trained on: gpt in Codex (`codex`), gemini in agy, claude in
 Claude Code or agy (`agy-claude-*` legs count as own). `planner/legs.py` (`resolve_harness`, `own_harness_legs`) resolves each routed leg
 inside `plan_spawn` (before policy, seats and ordering, so a paused harness applies to the
-resolved leg): with the family's client installed on the host (`shutil.which`) the leg's
+resolved leg): with the family's client installed on the host (see [harness lookup](lean-review-harness.md#harness-lookup)) the leg's
 `harness` is the own client (a gpt OpenCode leg becomes `codex`, keeping its registered model;
 the Codex launch maps `omniroute/cx-gpt-6.2-sol-medium` to `--model gpt-6.2-sol` with
 `model_reasoning_effort=medium`); without it the OpenCode leg of the same model runs and carries
@@ -441,3 +446,19 @@ expressions over normalized repository-relative paths. The list covers the
 existing gate and landing-verifier paths, CI workflows, metric definitions,
 telemetry writers, discovery policy, and the list itself. Add evaluation
 assets to this list when they enter the repository.
+
+### Checking measured rulings
+
+Run `plangraph router ruling-row ROW.txt` before recording a ruling or proposing a change
+about the system's cause, size or time. The checker recognizes the labels `cause:`, `size:`
+and `time:` in prose or in a decision row. Put each citation on its own line or in its own
+table cell. For example:
+
+```text
+Measured: source=telemetry:query-12 metric=wait value=20 unit=minutes repo=owner/name state=completed
+```
+
+Use a result reference from `keeper`, `telemetry`, `ci` or `ledger`. Values must be finite
+numbers. Set `PLANGRAPH_OWN_REPOS` to a comma-separated list of any additional project
+repositories besides the checkout's origin. The check accepts a completed citation to one
+of those repositories. A missing or invalid citation exits 2.

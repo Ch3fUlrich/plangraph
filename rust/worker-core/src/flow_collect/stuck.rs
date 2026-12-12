@@ -69,5 +69,8 @@ pub(super) fn idle_capacity(now: u64, evidence: IdleEvidence) -> Evidence<Value>
     let snapshot: crate::host_idle::Snapshot = serde_json::from_value(evidence.snapshot.clone())
         .map_err(|error| format!("invalid typed host-idle resource observation: {error}"))?;
     snapshot.messages()?;
-    Ok(json!({"host_idle_capacity":evidence.snapshot}))
+    Ok(json!({
+        "host_idle_capacity": evidence.snapshot,
+        "host_idle_observed_at": evidence.observed_at,
+    }))
 }

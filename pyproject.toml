@@ -6,6 +6,15 @@ build-backend = "setuptools.build_meta"
 name = "plangraph"
 version = "0.0.0"
 requires-python = ">=3.11"
+dependencies = [
+    "pyyaml",
+    "cryptography>=41.0.7",
+    "jsonschema>=4",
+]
+
+[project.optional-dependencies]
+postgres = ["psycopg[binary]"]
+temporal = ["temporalio"]
 
 [tool.setuptools.packages.find]
 where = ["src"]

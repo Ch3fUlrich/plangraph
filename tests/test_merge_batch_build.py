@@ -60,6 +60,30 @@ def read(env, name):
     return json.loads(env.state_file(name).read_text())
 
 
+def test_build_reports_an_unbound_review_and_unmet_keeper_dependency_before_branch_creation(env):
+    """The build reports the keeper's preconditions together before creating its branch."""
+    head = env.branch_pr(1, {"part.txt": "part\n"}, item="PART")
+    env.env["PG_URL"] = "http://127.0.0.1:1"
+    journal = env.stubs / "plangraph"
+    journal.write_text(
+        "#!/usr/bin/env python3\n"
+        "import json, sys\n"
+        "request = json.load(sys.stdin)\n"
+        "assert sys.argv[1:] == ['landing', 'journal'] and request['action'] == 'preflight'\n"
+        "assert request['parts'][0]['items'] == ['plangraph:PART']\n"
+        "print(json.dumps({'problems': ['plangraph:PART cannot land before plangraph:DEP "
+        "(run pg show plangraph:DEP)', 'part #1 lacks a keeper-bound review "
+        f"on {head} (run plangraph review --repo . --head {head} --item plangraph:PART)']}}))\n"
+    )
+    journal.chmod(0o755)
+    result = env.run("build", "--name", "preflight", "--prs", "1")
+    assert result.returncode == 1, result.stdout + result.stderr
+    assert "cannot land before plangraph:DEP (run pg show plangraph:DEP)" in result.stderr
+    assert f"plangraph review --repo . --head {head} --item plangraph:PART" in result.stderr
+    assert not env.git("branch", "--list", "batch/preflight")
+    assert not env.state_file("preflight").exists()
+
+
 def install_pre_push(env, *, stub_train_gate=False):
     hook = env.repo / ".git/hooks/pre-push"
     source = Path(__file__).resolve().parents[1] / "tools/hooks/pre-push"
@@ -82,7 +106,7 @@ def test_open_pr_gate_uses_the_pushed_pr_and_its_train_plan(env, tmp_path, case,
 
     monkeypatch.setattr(subprocess, "run", run_without_cargo)
     branch = "lane/topic" if case in ("lane", "fork") else "land/train-fixture"
-    writer = "\n\nWriter: codex/test"
+    writer = "\n\nWriter: codex/gpt-test"
     closed = env.branch_pr(1, {"closed": "closed\n"}, state="CLOSED", trailer=writer)
     part = env.branch_pr(2, {"part": "part\n"}, trailer=writer)
     other = env.branch_pr(3, {"other": "other\n"}, trailer=writer)
@@ -137,7 +161,7 @@ def test_open_pr_gate_uses_the_pushed_pr_and_its_train_plan(env, tmp_path, case,
 @pytest.mark.parametrize("case", ["exact", "unrecorded", "moved", "pr-plan"])
 def test_batch_push_open_pr_gate_uses_recorded_part_heads(env, case):
     name = "folded"
-    writer = "\n\nWriter: codex/test"
+    writer = "\n\nWriter: codex/gpt-test"
     env.branch_pr(1, {"a.txt": "a\n"}, trailer=writer)
     part = env.branch_pr(2, {"b.txt": "b\n"}, trailer=writer)
     unrecorded = env.branch_pr(3, {"c.txt": "c\n"}, trailer=writer)
@@ -355,6 +379,17 @@ def test_build_applies_the_plan_rules_unless_forced(env, case, prs, message):
         files = {"a.txt": "a\n" * 2000}
     env.branch_pr(1, files, **kw1)
     env.branch_pr(2, {"b.txt": "b\n"}, **kw2)
+    if case == "red_ci":
+        for name, flags in [("r1", []), ("r2", ["--force-set"])]:
+            result = env.run("build", "--name", name, "--prs", prs, *flags)
+            assert result.returncode == 0, result.stderr
+            state = read(env, name)
+            assert [part["pr"] for part in state["merged"]] == [1, 2]
+            assert not state["skipped"]
+            assert state["prs"]["2"]["part_receipt"] == "run-writer-2"
+            assert not [call for call in env.calls("api") if "/actions/" in " ".join(call)]
+            assert env.run("push", "--name", name).returncode == 0
+        return
     res = env.run("build", "--name", "r1", "--prs", prs, *extra)
     assert res.returncode == 1 and message in res.stderr and "--force-set" in res.stderr, res.stderr
     assert not env.state_file("r1").exists() and not wt_of(env, "r1").exists()
@@ -461,6 +496,7 @@ def test_push_waits_for_slow_hook_and_records_pr(env, tools_importable, monkeypa
     monkeypatch.chdir(env.repo)
     for key, value in env.env.items():
         monkeypatch.setenv(key, value)
+    monkeypatch.setenv("PLANGRAPH_ENV_FILE", str(env.tmp / "keeper.env"))
     if hook_rc:
         with pytest.raises(merge_batch_util.MergeBatchError, match="failed"):
             merge_batch_land.cmd_push(argparse.Namespace(name="slow", ci_run=None))
@@ -475,7 +511,9 @@ def test_push_waits_for_slow_hook_and_records_pr(env, tools_importable, monkeypa
     # The new train PR into main carries ci-full from its creation (REST labels endpoint).
     assert [label["name"] for label in env.load()["prs"]["100"]["labels"]] == ["ci-full"]
     assert env.git("rev-parse", "refs/heads/batch/slow", cwd=env.origin) == state["head"]
-    assert "slow Rust check" in capfd.readouterr().err
+    stderr = capfd.readouterr().err
+    assert "slow Rust check" in stderr
+    assert "keeper landing journal unavailable" in stderr
 
 
 @pytest.mark.skipif(sys.platform != "linux", reason="Linux process-tree liveness check")
@@ -530,18 +568,18 @@ def test_independent_part_replay_requires_the_fetched_protected_base(env):
     tip = env.git("rev-parse", "origin/main")
     assert tip != fork
     result = env.run("build", "--name", "new-base", "--prs", "1,2")
-    assert result.returncode == 1
-    assert f"PR #1: replay receipt default missing for base {fork} and head {head}" in result.stderr
-    assert not env.state_file("new-base").exists()
+    assert result.returncode == 0, result.stderr
+    assert f"Dropped PR #1: replay receipt default missing for base {fork} and head {head}" in result.stderr
+    assert [part["pr"] for part in read(env, "new-base")["merged"]] == [2]
     receipt = env.home / ".local/share/plangraph/telemetry/entry-replay" / head / "default.json"
     receipt.parent.mkdir(parents=True)
     receipt.write_text(json.dumps({
         "base": fork, "head": head, "environment": "default", "runs": 5, "ok": True,
         "inventory": {"python": ["tests/test_part.py"], "rust": []},
         "observations": {"tests/test_part.py::test_part": ["pass"] * 5}}))
-    result = env.run("build", "--name", "new-base", "--prs", "1,2")
+    result = env.run("build", "--name", "with-receipt", "--prs", "1,2")
     assert result.returncode == 0, result.stderr
-    state = read(env, "new-base")
+    state = read(env, "with-receipt")
     assert state["base_head"] == tip and [rec["head"] for rec in state["merged"]][0] == head
     assert env.git("rev-parse", "lane/p1", cwd=env.origin) == head  # the part branch was not updated from main
-    assert env.git("rev-parse", "HEAD~2", cwd=wt_of(env, "new-base")) == tip  # the train merges main once
+    assert env.git("rev-parse", "HEAD~2", cwd=wt_of(env, "with-receipt")) == tip  # the train merges main once

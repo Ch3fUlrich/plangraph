@@ -264,15 +264,19 @@ class Store(SupportMixin, InputMixin, CreateMixin, VerbsMixin, ReviewMixin,
                 or projects != list(getattr(principal, "projects", None) or []):
             raise Refused("forbidden", "principal changed since authentication")
 
-    def _run(self, principal, action, key, fn, *, success_message=""):
-        """Authorise/execute *fn*; audit success and every refusal."""
+    def _run(self, principal, action, key, fn, *, success_message="", audit=True):
+        """Authorise and execute *fn*, omitting persistence for read-only previews."""
         now = self.now()
         # M2: ``_apply_ops_audited`` records a batch refusal (with its op
         # context); every other oversight refusal is recorded at this seam.
         self._oversight_denied_written = False
 
-        def deny(exc):
-            """Audit a verb-seam refusal for an authenticated oversight token."""
+        def deny(exc, detail=None):
+            """Record a refusal unless the caller requested a read-only preview."""
+            if not audit:
+                return
+            self._audit(principal, action, key, False, exc.code,
+                        exc.msg if detail is None else detail, now)
             if isinstance(principal, auth.OversightPrincipal) \
                     and not self._oversight_denied_written:
                 self._record_oversight_refusal(principal, action, key, exc, now)
@@ -294,15 +298,13 @@ class Store(SupportMixin, InputMixin, CreateMixin, VerbsMixin, ReviewMixin,
                 check_sweep(principal, action)
             result = fn(now)
         except Refused as exc:
-            self._audit(principal, action, key, False, exc.code, exc.msg, now)
             deny(exc)
             raise
         except db_errors.INTEGRITY as exc:
             # A uniqueness/foreign-key violation is a lost race or duplicate.
-            self._audit(principal, action, key, False, "conflict", str(exc), now)
             refused = Refused("conflict",
                               "keeper data conflicts with this request")
-            deny(refused)
+            deny(refused, str(exc))
             raise refused from exc
         except _MALFORMED:
             # A malformed request (bad body shape, wrong parameter type) is a
@@ -313,8 +315,6 @@ class Store(SupportMixin, InputMixin, CreateMixin, VerbsMixin, ReviewMixin,
             # reach the log.
             logging.getLogger("plangraph.keeper").exception(
                 "malformed input for %s %s", action, key)
-            self._audit(principal, action, key, False, "validation",
-                        "malformed input", now)
             refused = Refused("validation", "malformed input")
             deny(refused)
             raise refused
@@ -323,11 +323,10 @@ class Store(SupportMixin, InputMixin, CreateMixin, VerbsMixin, ReviewMixin,
             # unhandled crash: report it as a conflict and audit the refusal.
             if "lock" not in str(exc).lower() and "busy" not in str(exc).lower():
                 raise
-            self._audit(principal, action, key, False, "conflict", str(exc), now)
             refused = Refused("conflict", "keeper database is busy")
-            deny(refused)
+            deny(refused, str(exc))
             raise refused from exc
-        if success_message is not None:
+        if audit and success_message is not None:
             self._audit(principal, action, key, True, "", success_message, now)
         return result
 

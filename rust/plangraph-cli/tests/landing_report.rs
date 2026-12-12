@@ -1,3 +1,6 @@
+#[cfg(unix)]
+#[path = "../../test_support/keeper_postgres.rs"]
+mod keeper_postgres;
 #[cfg(test)]
 #[path = "../../test_support/python.rs"]
 mod test_python;
@@ -173,7 +176,9 @@ from plangraph.keeper.auth import Principal, add_principal
 from plangraph.keeper.db import open_db
 from plangraph.keeper.store import Store
 
-db = open_db(':memory:', create=True, backend='sqlite')
+from tempfile import TemporaryDirectory
+fixture_db = TemporaryDirectory()
+db = open_db(fixture_db.name + '/keeper.db', create=True)
 add_principal(db, 'lander', 'router', [])
 principal = Principal('lander', 'router', [])
 store = Store(db)
@@ -249,7 +254,7 @@ with (patch.object(landing, 'load_state', return_value=state),
       patch.object(util, 'git', side_effect=[
           Namespace(stdout=''), Namespace(stdout='c'*40),
           Namespace(stdout='Part\n\nPlan-Item: example:PART\n'), Namespace(returncode=1, stdout='')]),
-      patch('plangraph.keeper.evidence_pr.train_trailer_keys', return_value=([], [])),
+      patch.object(util, 'train_trailer_keys', return_value=([], [])),
       patch.object(landing, 'gh_json', return_value=dict(state='OPEN', headRefOid=head)),
       patch.object(landing, 'require_part_seats', return_value={5: ['run-fixture']}),
       patch.object(landing, 'batch_workflow_gate'),
@@ -276,15 +281,78 @@ assert output.getvalue().splitlines() == [
 #[cfg(unix)]
 fn run_keeper_fixture(fixture: &str) {
     let repo = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
-    let output = test_python::command()
+    let output = keeper_postgres::command()
         .env("PYTHONPATH", repo.join("src"))
         .current_dir(repo.join("tools"))
-        .args(["-c", fixture])
+        .args([fixture])
         .output()
         .unwrap();
+    if output.status.code() == Some(77) {
+        eprintln!("{}", String::from_utf8_lossy(&output.stderr));
+        return;
+    }
     assert!(
         output.status.success(),
         "{}",
         String::from_utf8_lossy(&output.stderr)
     );
+}
+
+#[test]
+#[cfg(unix)]
+fn landing_reports_keeper_refusal_text_and_ci_timing_http_status() {
+    use pg_worker_core::executable_test_support::write_private_executable;
+    use std::fs;
+
+    let dir = tempfile::tempdir().unwrap();
+    let fixture = dir.path();
+    for (tool, body) in [
+        (
+            "curl",
+            r#"printf '%s\n' '{"error":"conflict","msg":"demo:CHILD cannot land before demo:PARENT"}' 409"#,
+        ),
+        (
+            "gh",
+            r#"printf '%s\n' 'gh: Access denied (HTTP 403)' >&2; exit 1"#,
+        ),
+    ] {
+        write_private_executable(fixture.join(tool), format!("#!/bin/sh\n{body}\n"));
+    }
+    let token = fixture.join("token");
+    fs::write(&token, "fixture-token\n").unwrap();
+    let run = |args: &[&str]| {
+        let mut child = Command::new(env!("CARGO_BIN_EXE_plangraph"))
+            .env("PATH", fixture)
+            .env("PLANGRAPH_ENV_FILE", fixture.join("env"))
+            .env("PG_URL", "http://127.0.0.1:1")
+            .env("PG_TOKEN_FILE", &token)
+            .arg("landing")
+            .args(args)
+            .stdin(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()
+            .unwrap();
+        let mut stdin = child.stdin.take().unwrap();
+        if args == ["journal"] {
+            stdin.write_all(b"{}").unwrap();
+        }
+        drop(stdin);
+        let output = child.wait_with_output().unwrap();
+        assert_eq!(output.status.code(), Some(1));
+        String::from_utf8(output.stderr).unwrap()
+    };
+    let conflict = run(&["journal"]);
+    assert!(
+        conflict.contains("demo:CHILD cannot land before demo:PARENT"),
+        "{conflict}"
+    );
+    let timing = run(&[
+        "ci-import",
+        "example/repo",
+        "train",
+        &"a".repeat(40),
+        "1",
+        "1",
+    ]);
+    assert!(timing.contains("HTTP 403"), "{timing}");
 }

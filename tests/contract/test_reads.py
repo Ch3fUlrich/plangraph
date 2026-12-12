@@ -13,6 +13,8 @@ def test_ready_lists_only_unblocked_open_items(kp):
     assert first in _keys(body["items"]) and second not in _keys(body["items"])
     assert plan.goal not in _keys(body["items"])
     assert body["unblocks"][first] >= 1
+    pending = ok(kp.get("/v1/close_pending?fmt=json&project=demo", "reader"), "ClosePending")
+    assert first not in _keys(pending["items"])
 
 
 def test_ready_filters_and_limit(kp):

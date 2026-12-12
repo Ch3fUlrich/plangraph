@@ -55,7 +55,7 @@ pub struct Report {
     pub missing_dirs: usize,
 }
 
-/// File name -> sha256 of every binary a release receipt in `state` lists.
+/// File name -> sha256 of every binary a release receipt in `state` lists (schema 1 or 2).
 pub fn receipted(state: &Path) -> BTreeMap<String, String> {
     let mut out = BTreeMap::new();
     for name in RECEIPTS {
@@ -65,9 +65,19 @@ pub fn receipted(state: &Path) -> BTreeMap<String, String> {
         let Ok(doc) = serde_json::from_str::<serde_json::Value>(&text) else {
             continue;
         };
+        if !doc
+            .get("schema")
+            .and_then(|s| s.as_u64())
+            .is_none_or(|s| s == 1 || s == 2)
+        {
+            continue;
+        }
         if let Some(bins) = doc.get("binaries").and_then(|b| b.as_object()) {
             for (bin, rec) in bins {
-                if let Some(sha) = rec.get("sha256").and_then(|s| s.as_str()) {
+                let sha = rec
+                    .as_str()
+                    .or_else(|| rec.get("sha256").and_then(|s| s.as_str()));
+                if let Some(sha) = sha.filter(|s| !s.is_empty()) {
                     out.insert(bin.clone(), sha.to_owned());
                 }
             }
@@ -250,4 +260,23 @@ pub fn summary(report: &Report) -> String {
         report.dirs,
         report.missing_dirs
     )
+}
+
+/// Where this host's Rust build settings differ from the repository's: the host file that
+/// `plangraph setup apply` writes is missing a key, or the environment turns incremental off
+/// outside CI. Empty when the host builds as configured.
+pub fn rust_build_drift(home: &Path) -> Vec<String> {
+    let (code, rows) = crate::setup::run_selected(
+        home,
+        crate::setup::MANIFEST,
+        crate::setup::Mode::Check,
+        Some("rust-build"),
+    );
+    let mut drift: Vec<String> = if code == 0 { Vec::new() } else { rows };
+    let wanted = pg_worker_core::rust_build::RustBuild::current();
+    let ci = std::env::var("CI").is_ok_and(|v| v == "true" || v == "1");
+    if wanted.incremental && !ci && std::env::var("CARGO_INCREMENTAL").is_ok_and(|v| v == "0") {
+        drift.push("the environment turns incremental builds off outside CI".into());
+    }
+    drift
 }

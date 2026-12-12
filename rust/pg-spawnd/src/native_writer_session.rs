@@ -6,7 +6,7 @@ use std::{
     fs,
     io::{BufRead, BufReader, Seek, SeekFrom, Write},
     path::Path,
-    process::Stdio,
+    process::{Command, Stdio},
     time::Duration,
 };
 
@@ -51,20 +51,14 @@ pub(super) fn execute(host: &Host, session: Option<&str>, prompt: &str) -> Resul
         .open(&log_path)
         .map_err(|e| e.to_string())?;
     let log_start = log.metadata().map_err(|e| e.to_string())?.len();
-    let mut command = host.writer_command(codex, session, directory)?;
-    let configured = command
-        .get_envs()
-        .find_map(|(key, value)| (key == "CARGO_TARGET_DIR").then_some(value).flatten());
+    let mut command = host.writer_command(&codex, session, directory)?;
     let pin = host.cargo_build()?;
-    let target =
-        pg_worker_core::cargo_cache::require_writer_target(&host.cwd, configured, &pin.primary)
-            .map_err(|error| error.to_string())?;
-    command
-        .env("CARGO_TARGET_DIR", &target)
-        .env("CARGO_BUILD_BUILD_DIR", &target);
-    #[cfg(target_os = "linux")]
-    let (_mount, cargo_lease) = pg_worker_core::cargo_cache::build_writer_lease(&pin, &target)
-        .map_err(|error| error.to_string())?;
+    if session.is_none()
+        && super::commands::read_record(&host.record_path)
+            .is_ok_and(|record| record["resolved_tools"]["codex"].is_string())
+    {
+        preflight(host, &codex, &command)?;
+    }
     command
         .stdout(log.try_clone().map_err(|e| e.to_string())?)
         .stderr(log);
@@ -79,6 +73,22 @@ pub(super) fn execute(host: &Host, session: Option<&str>, prompt: &str) -> Resul
     {
         use std::os::unix::process::CommandExt;
         command.process_group(0);
+        #[cfg(target_os = "linux")]
+        {
+            let supervisor = std::process::id();
+            // SAFETY: the child calls only kernel operations before exec.
+            unsafe {
+                command.pre_exec(move || {
+                    if libc::prctl(libc::PR_SET_PDEATHSIG, libc::SIGKILL) != 0 {
+                        return Err(std::io::Error::last_os_error());
+                    }
+                    if libc::getppid() as u32 != supervisor {
+                        return Err(std::io::Error::from_raw_os_error(libc::ESRCH));
+                    }
+                    Ok(())
+                });
+            }
+        }
     }
     pin.revalidate().map_err(|e| e.to_string())?;
     let mut child = command.spawn().map_err(|e| e.to_string())?;
@@ -154,20 +164,128 @@ pub(super) fn execute(host: &Host, session: Option<&str>, prompt: &str) -> Resul
         let _ = child.kill();
         let _ = child.wait();
     }
-    #[cfg(target_os = "linux")]
-    drop(cargo_lease);
-    #[cfg(target_os = "linux")]
-    if let Ok(mut log) = fs::OpenOptions::new().append(true).open(&log_path) {
-        let trim = pg_worker_core::disk_runtime::post_run_cargo(&host.cwd, &pin)
-            .and_then(|report| serde_json::to_string(&report).map_err(std::io::Error::other));
-        match trim {
-            Ok(report) => {
-                let _ = writeln!(log, "cargo post-run trim: {report}");
+    result
+}
+
+/// Test the resolved Codex executable and its sandbox in the actual writer checkout.
+fn preflight(host: &Host, codex: &Path, writer: &Command) -> Result<(), String> {
+    let setting = |name: &str| {
+        writer
+            .get_envs()
+            .find(|(key, _)| *key == name)
+            .map_or_else(
+                || std::env::var_os(name),
+                |(_, value)| value.map(ToOwned::to_owned),
+            )
+            .filter(|value| !value.is_empty())
+    };
+    let codex_home = setting("CODEX_HOME")
+        .map(std::path::PathBuf::from)
+        .or_else(|| {
+            setting("HOME")
+                .or_else(|| setting("USERPROFILE"))
+                .map(|home| std::path::PathBuf::from(home).join(".codex"))
+        })
+        .ok_or("preflight_approval: Codex settings home is unavailable")?;
+    if !pg_worker_core::host_readiness::unattended_codex_approval(&codex_home) {
+        return Err(
+            "preflight_approval: the unattended writer requires approval_policy=never".into(),
+        );
+    }
+    let mut command = pg_worker_core::writer_families::python_command(host.python_src.as_deref());
+    command
+        .current_dir(&host.cwd)
+        .env("PATH", &host.tool_path)
+        .args(["-c", "import sys; from plangraph.spawner.launch_spec import native_codex_preflight; sys.exit(native_codex_preflight(sys.argv[1:]))"])
+        .arg(codex)
+        .arg(&host.state);
+    for option in writer
+        .get_args()
+        .filter(|arg| arg.to_string_lossy().starts_with("sandbox_"))
+    {
+        command.arg("-c").arg(option);
+    }
+    let output = pg_worker_core::host_command::capture(&mut command, Duration::from_secs(1500))
+        .map_err(|error| format!("preflight_shell: {error}"))?;
+    if output.status.success() {
+        return Ok(());
+    }
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    Err(stderr
+        .lines()
+        .find(|line| line.starts_with("preflight_"))
+        .unwrap_or("preflight_shell: native preflight process failed")
+        .to_owned())
+}
+
+#[cfg(all(test, unix))]
+mod tests {
+    use super::*;
+    use crate::native_writer_host::sandbox_tests::fixture_host;
+    use serde_json::json;
+
+    #[test]
+    fn native_preflight_rejects_interactive_approval_before_launching() {
+        let dir = tempfile::tempdir().unwrap();
+        let (host, _, _) = fixture_host(&dir);
+        fs::write(
+            dir.path().join("config.toml"),
+            "approval_policy = \"on-request\"\n",
+        )
+        .unwrap();
+        let mut writer = Command::new("fixture-no-model");
+        writer.env("CODEX_HOME", dir.path());
+        let refusal = preflight(&host, Path::new("fixture-no-model"), &writer).unwrap_err();
+        assert!(refusal.starts_with("preflight_approval:"), "{refusal}");
+    }
+
+    /// The sandbox process sees an existing leased target, or the turn stops before launching.
+    #[test]
+    fn native_turn_creates_cargo_target_before_starting_codex() {
+        use pg_worker_core::cargo_build_target::Placement;
+
+        for blocked in [false, true] {
+            let dir = tempfile::tempdir().unwrap();
+            let (mut host, _, _) = fixture_host(&dir);
+            let run = host.record_path.parent().unwrap();
+            fs::create_dir(run).unwrap();
+            let parent = dir.path().join("admitted");
+            let target = parent.join("target");
+            if blocked {
+                fs::write(&parent, "").unwrap();
+            } else {
+                fs::create_dir(&parent).unwrap();
             }
-            Err(error) => {
-                let _ = writeln!(log, "cargo post-run trim skipped: {error}");
+            fs::write(
+                &host.record_path,
+                json!({"cargo_build": Placement::legacy(target.clone())}).to_string(),
+            )
+            .unwrap();
+            pg_worker_core::executable_test_support::write_executable(
+                dir.path().join("codex"),
+                "#!/bin/sh\necho launched\n[ -d \"$CARGO_TARGET_DIR\" ] || exit 9\nprintf '%s\\n' '{\"type\":\"thread.started\",\"thread_id\":\"fixture\"}' '{\"type\":\"turn.completed\"}'\n",
+            );
+            pg_worker_core::executable_test_support::write_executable(
+                dir.path().join("df"),
+                "#!/bin/sh\necho 'fixture 10485760 0 10485760 0% /'\n",
+            );
+            host.tool_path = std::env::join_paths(
+                std::iter::once(dir.path().to_path_buf())
+                    .chain(std::env::split_paths(&host.tool_path)),
+            )
+            .unwrap()
+            .into_string()
+            .unwrap();
+            let result = execute(&host, None, "fixture");
+            if blocked {
+                let error = result.unwrap_err();
+                assert_eq!(error.lines().count(), 1, "{error}");
+                assert!(!fs::read_to_string(run.join("native.log"))
+                    .unwrap()
+                    .contains("launched"));
+            } else {
+                assert_eq!(result.as_deref(), Ok("fixture"), "{result:?}");
             }
         }
     }
-    result
 }

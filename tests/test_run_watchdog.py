@@ -412,12 +412,31 @@ def test_d1_measured_card_class_widens_defaults(tmp_path, monkeypatch):
 @pytest.mark.parametrize('cpu', [0, 1, None])
 def test_d1_stuck_requires_silent_stdout_and_proven_zero_cpu_delta(cpu):
     w = Watchdog(thresholds({'stuck_min': 3}, role='review'), 0, None, writer=False)
-    assert w.decide(0, None, None, 0, stdout_activity=0) is None
-    event = w.decide(180, None, 179, cpu, stdout_activity=0)
+    children = frozenset()
+    assert w.decide(0, None, None, 0, stdout_activity=0, children=children) is None
+    event = w.decide(180, None, None, cpu, stdout_activity=0, children=children)
     if cpu == 0:
         assert event['rule'] == 'stuck'
     else:
         assert event is None
+
+
+@pytest.mark.parametrize('signal', ['activity', 'edit', 'unobserved_children'])
+def test_stuck_defers_to_other_run_signals(signal):
+    limits = thresholds({'stuck_min': 3, 'stall_min': 60}, role='implement')
+    baseline = ('files', 'head')
+    observed = None if signal == 'unobserved_children' else frozenset()
+    w = Watchdog(limits, 0, baseline, writer=True)
+    assert w.decide(0, baseline, 0, 0, stdout_activity=0, children=observed) is None
+    edit = ('new-files', 'head') if signal == 'edit' else baseline
+    activity = 100 if signal == 'activity' else 0
+    assert w.decide(100, edit, activity, 0, stdout_activity=0, children=observed) is None
+    assert w.decide(220, edit, activity, 0, stdout_activity=0, children=observed) is None
+    event = w.decide(281, edit, activity, 0, stdout_activity=0, children=observed)
+    if observed is None:
+        assert event is None
+    else:
+        assert event['rule'] == 'stuck'
 
 
 def test_d1_tool_loop_deduplicates_updates_and_hashes_arguments():
@@ -573,5 +592,36 @@ def test_inline_review_stop_allows_another_leg(tmp_path, monkeypatch, trigger, r
         assert not monitor.terminal_record(record, job)
         service, leg = SimpleNamespace(runner=runner), SimpleNamespace(harness='opencode')
         assert fallthrough_reason(service, leg, job, record) == 'no_verdict: ' + reason
+
+    asyncio.run(run())
+
+
+def test_review_finalize_steer_at_eighty_percent(tmp_path, monkeypatch):
+    """A live review can publish a verdict when the watchdog requests it."""
+    from types import SimpleNamespace
+    from plangraph.spawner import run_watchdog as monitor
+
+    async def run():
+        runner, job = _job(tmp_path, {'max_min': 10})
+        job.role = 'review'
+        clock = SimpleNamespace(time=lambda: job.start_time + 480)
+        monkeypatch.setattr(monitor, 'time', clock)
+        proc = SimpleNamespace(stdout=asyncio.StreamReader(), stderr=asyncio.StreamReader(),
+                               pid=None, returncode=None)
+        messages = []
+
+        async def steer(job_id, message):
+            assert job_id == 'j'
+            messages.append(message)
+            proc.stdout.feed_data(b'VERDICT: ACCEPT\n')
+            proc.returncode = 0
+            proc.stdout.feed_eof()
+            proc.stderr.feed_eof()
+            return {'steered': True}
+
+        monkeypatch.setattr(runner, 'steer', steer)
+        stdout, _ = await asyncio.wait_for(monitor.collect(runner, 'j', proc), 10)
+        assert stdout == b'VERDICT: ACCEPT\n'
+        assert len(messages) == 1 and 'stop using tools' in messages[0]
 
     asyncio.run(run())

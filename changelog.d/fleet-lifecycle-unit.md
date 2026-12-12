@@ -1,0 +1,1 @@
+- Add a controller user unit that invokes fleet boot recovery after the Claude daemon starts and captures handoffs before the daemon stops.

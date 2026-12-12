@@ -6,6 +6,47 @@ use crate::git::{check_rev, git, GitError};
 use std::path::{Path, PathBuf};
 use tempfile::TempDir;
 
+const SLOT_OWNER: &str = "plangraph-fast-check-slot";
+
+/// Resolve the canonical Git administration directory that identifies one worktree.
+pub fn git_dir(path: &Path) -> Result<PathBuf, GitError> {
+    Ok(PathBuf::from(git(path, &["rev-parse", "--absolute-git-dir"])?).canonicalize()?)
+}
+
+/// Refuse to repurpose a checkout unless fast checks created it for this slot.
+fn require_slot_owner(repo: &Path, src: &Path) -> Result<PathBuf, GitError> {
+    let refuse =
+        || std::io::Error::other("FC-REFUSED: slot checkout has a different worktree identity");
+    if src.symlink_metadata()?.is_symlink() || src.canonicalize()? == repo.canonicalize()? {
+        return Err(refuse().into());
+    }
+    let dir = git_dir(src)?;
+    let common = |path: &Path| -> Result<PathBuf, GitError> {
+        Ok(PathBuf::from(git(
+            path,
+            &["rev-parse", "--path-format=absolute", "--git-common-dir"],
+        )?)
+        .canonicalize()?)
+    };
+    let registration = std::fs::read_to_string(dir.join("gitdir")).map_err(|_| refuse())?;
+    let expected = src.join(".git").canonicalize()?;
+    if common(src)? != common(repo)?
+        || dir == git_dir(repo)?
+        || Path::new(registration.trim()).canonicalize()? != expected
+        || !git(src, &["branch", "--show-current"])?.is_empty()
+    {
+        return Err(refuse().into());
+    }
+    if !dir.join(SLOT_OWNER).is_file() {
+        return Err(std::io::Error::new(
+            std::io::ErrorKind::AlreadyExists,
+            "FC-REFUSED: slot checkout has a different worktree identity",
+        )
+        .into());
+    }
+    Ok(dir)
+}
+
 /// A detached checkout of `head` under the shared fast-check state directory.
 ///
 /// Drop does not unregister it: call [`Detached::remove`], which keeps the directory
@@ -47,10 +88,20 @@ impl Detached {
         let checkout = self.directory.path().to_string_lossy().into_owned();
         let removed = (|| {
             let _lock = mutation_lock(&self.repo)?;
-            git(
-                &self.repo,
-                &["worktree", "remove", "--force", "--", &checkout],
+            crate::cleanup_policy::remove(
+                self.directory.path(),
+                Some(&self.repo),
+                None,
+                "detached-fast-check-worktree",
+                || {
+                    git(
+                        &self.repo,
+                        &["worktree", "remove", "--force", "--", &checkout],
+                    )
+                    .map_err(std::io::Error::other)
+                },
             )
+            .map_err(GitError::from)
         })();
         if removed.is_err() {
             let _ = self.directory.keep();
@@ -63,20 +114,20 @@ impl Detached {
 ///
 /// Only files that differ between the old and new head change, so the unchanged ones keep their
 /// mtime and cargo, which compares mtimes with its fingerprints, rebuilds only the changed crates
-/// and their dependents. A missing or unusable `src` is created again. The caller must hold the
+/// and their dependents. A missing `src` is created again. The caller must hold the
 /// cargo slot the checkout belongs to: nothing else may use `src` meanwhile.
 pub fn refresh_persistent(repo: &Path, src: &Path, head: &str) -> Result<(), GitError> {
     check_rev(head)?;
     let _lock = mutation_lock(repo)?;
+    crate::cleanup_policy::Policy::load()?.check(src, Some(repo))?;
     let target = src.to_string_lossy().into_owned();
-    if src.join(".git").exists()
-        && git(src, &["checkout", "-q", "--detach", "-f", head]).is_ok()
-        && git(src, &["clean", "-fdq"]).is_ok()
-    {
+    if src.symlink_metadata().is_ok() {
+        require_slot_owner(repo, src)?;
+        git(src, &["checkout", "-q", "--detach", "-f", head])?;
+        git(src, &["clean", "-fdq"])?;
         return Ok(());
     }
-    // Not a usable checkout: forget it and add a fresh one.
-    let _ = std::fs::remove_dir_all(src);
+    // The checkout may have disappeared while its Git registration survived.
     let _ = git(repo, &["worktree", "prune"]);
     if let Some(parent) = src.parent() {
         std::fs::create_dir_all(parent)?;
@@ -84,8 +135,9 @@ pub fn refresh_persistent(repo: &Path, src: &Path, head: &str) -> Result<(), Git
     git(
         repo,
         &["worktree", "add", "--detach", "-f", "--", &target, head],
-    )
-    .map(|_| ())
+    )?;
+    std::fs::write(git_dir(src)?.join(SLOT_OWNER), [])?;
+    Ok(())
 }
 
 #[cfg(test)]

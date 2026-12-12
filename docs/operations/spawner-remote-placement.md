@@ -1,5 +1,10 @@
 # Spawner remote placement
 
+Placement tests start with a fixture host registry. The
+`placed_host_identity_is_scrubbed_by_both_test_entry_points` regression checks
+that the host identity exported by the remote spawn and native review launch is
+removed by both the pytest fixture and the Rust Python test launcher.
+
 How a spawn reaches another host: named-host exceptions, the host launch
 policy every host reads, explicit overflow and the SSH launch. Placement
 ranking is in [the spawner](../SPAWNER.md) and

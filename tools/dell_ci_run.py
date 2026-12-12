@@ -175,7 +175,7 @@ def main(argv=None, *, runner=subprocess.run):
                 if name in {"pytest", "pytest-postgres", "browser"}:
                     venv = "/scratch/venv"
                     command = (f"(python3 -m venv {venv} && "
-                                f"{venv}/bin/python -m pip install --no-index --find-links /scratch/wheels -r requirements-ci.txt "
+                                f"{venv}/bin/python -m pip install --no-index --find-links /scratch/wheels --require-hashes --only-binary=:all: -r requirements-ci.txt "
                                f") || {{ echo '{name}: venv setup or job failed' >&2; exit 1; }}; "
                                f"export PATH={venv}/bin:$PATH; {command}")
                 script = isolated_script(command, qtree, directory + "/" + name,

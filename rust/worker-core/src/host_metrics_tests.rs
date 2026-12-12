@@ -16,6 +16,8 @@ fn registry() -> HostRegistry {
                 transport: Transport::Local,
                 wsl_distro: None,
                 placement_fallback: false,
+                orchestration_only: false,
+                writer_places: None,
                 remote_placement: false,
                 ssh_target: None,
                 env: BTreeMap::new(),

@@ -2,6 +2,7 @@
 //! the seat is replaced by one seat on each required OpenCode leg, and the answer is one seat group.
 use crate::errors::{RefusalKind, ToolError};
 use crate::placement::Args;
+use pg_worker_core::review_split::REQUIRED_LEGS;
 use pg_worker_core::run::supervisor::Supervisor;
 use serde_json::{json, Value};
 use std::{
@@ -15,17 +16,7 @@ use std::{
 pub(crate) const FLAG: &str = "seat_fallback";
 
 /// Muse and SubQ, the two required seats (D-7192); both must start or none does.
-pub(crate) const LEGS: [&str; 2] = ["opencode-go-muse-ember", "opencode-go-subq-savant"];
-
-/// The leg that fills a slot when its own leg is absent from the open route: Meta Muse for Muse,
-/// DeepSeek flash for SubQ.
-fn substitute(id: &str) -> Option<&'static str> {
-    match id {
-        "opencode-go-muse-ember" => Some("opencode-meta-muse-ember"),
-        "opencode-go-subq-savant" => Some("opencode-go-deepseek-v4-flash"),
-        _ => None,
-    }
-}
+pub(crate) const LEGS: [&str; 2] = [REQUIRED_LEGS[0].0[0], REQUIRED_LEGS[1].0[0]];
 
 pub(crate) fn smart_alternates(plan: &Value) -> Option<&[Value]> {
     plan["smart_review_candidates"]
@@ -119,18 +110,19 @@ fn refused(message: String) -> ToolError {
 /// One seat plan per fallback leg, taken from the route of the same request without the leg selector.
 pub(crate) fn seat_plans(open_route: &Value) -> Result<Vec<Value>, ToolError> {
     let legs = open_route["legs"].as_array().map_or(&[][..], Vec::as_slice);
-    LEGS.iter()
-        .map(|id| {
-            let substitute = substitute(id);
-            let leg = legs
+    REQUIRED_LEGS
+        .iter()
+        .map(|(choices, _)| {
+            let leg = choices
                 .iter()
-                .find(|l| l["id"] == *id)
-                .or_else(|| legs.iter().find(|l| Some(l["id"].as_str().unwrap_or("")) == substitute))
+                .find_map(|id| legs.iter().find(|leg| leg["id"] == *id))
                 .ok_or_else(|| {
-                refused(format!(
-                    "seat_fallback_unavailable: {id} is not in the review route; no fallback seat started"
-                ))
-            })?;
+                    let primary = choices[0];
+                    let message = format!(
+                        "seat_fallback_unavailable: {primary} is not in the review route; no fallback seat started"
+                    );
+                    refused(message)
+                })?;
             let mut plan = open_route.clone();
             plan["first_leg"] = leg.clone();
             plan["legs"] = json!([leg]);

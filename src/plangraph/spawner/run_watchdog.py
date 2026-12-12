@@ -62,6 +62,7 @@ class Watchdog:
         self.cpu = None
         self.children = None
         self.cpu_idle_since = None
+        self.cpu_moved = False
         self.progress = dict(edit=start, activity=start, cpu=start)
 
     def budget(self):
@@ -82,17 +83,24 @@ class Watchdog:
                                        if self.writer and not self.edited and self.edit is not None
                                        else 0)
 
-    def stuck_deadline(self, stdout_activity):
+    def stuck_deadline(self, stdout_activity, activity=None):
+        """The stuck deadline follows the latest observed run or worktree activity."""
         if self.cpu_idle_since is not None:
-            return (max(self.cpu_idle_since, stdout_activity)
+            return (max(self.cpu_idle_since, self.progress['edit'], self.progress['activity'],
+                        stdout_activity if stdout_activity is not None else self.start,
+                        activity if activity is not None else self.start)
                     + self.limits.get('stuck_s', self.limits['stall_s'] + 300))
         return float('inf')
 
     def decide(self, now, edit, activity, cpu, *, stdout_activity=None, children=None):
+        """Evaluate the run's hard limit and independently timed progress signals."""
         # Existing descendants can stay alive indefinitely. Only observed changes defer stuck.
-        if cpu is None:
+        cpu_changed = cpu is not None and self.cpu is not None and cpu != self.cpu
+        self.cpu_moved |= cpu_changed
+        cpu_observed = cpu is not None and (children is not None or self.cpu_moved)
+        if not cpu_observed:
             self.cpu_idle_since = None
-        elif self.cpu is None or cpu != self.cpu or (children is not None and children != self.children):
+        elif self.cpu_idle_since is None or cpu_changed or (children is not None and children != self.children):
             self.cpu_idle_since = now
         self.children = children
         if edit is not None:
@@ -113,7 +121,7 @@ class Watchdog:
         rule = None
         if now - self.start >= self.budget():
             rule = 'max'
-        elif now >= self.stuck_deadline(stdout_activity if stdout_activity is not None else activity or self.start):
+        elif now >= self.stuck_deadline(stdout_activity, activity):
             rule = 'stuck'
         elif not self.writer:
             pass
@@ -139,7 +147,7 @@ class Watchdog:
                         rule=rule, phase='post-edit' if self.edited else 'pre-edit',
                         last_progress=max(self.progress.values()), last_activity_ts=activity,
                         quiet=[k for k, v in self.progress.items() if now - v >= stall
-                               and not (k == 'cpu' and cpu is None)
+                               and not (k == 'cpu' and not cpu_observed)
                                and not (k == 'edit' and edit is None)],
                         unavailable=(['cpu'] if cpu is None else []) + (['edit'] if edit is None else []),
                         **{k: self.limits[k] for k in ('stall_s', 'first_edit_s', 'max_s')})
@@ -372,6 +380,7 @@ async def collect(runner, job_id, proc):
     ticker = asyncio.ensure_future(gate.run())
     try:
         sample_interval = min(limits['interval'], 30)
+        review_cutoff = job.start_time + .8 * w.budget() if job.role == 'review' else None
         async def sample_cpu():
             # A short review cannot reach the stuck threshold; its hard wall has priority.
             now = time.time()
@@ -379,7 +388,8 @@ async def collect(runner, job_id, proc):
             if (not w.writer and w.budget() <= limits.get('stuck_s', limits['stall_s'] + 300)) or remaining <= 0:
                 return None
             # A deadline can split a sampling bucket. Use recent CPU evidence then.
-            period = min(sample_interval, 1) if now >= w.stuck_deadline(stdout_at) else sample_interval
+            deadline = w.stuck_deadline(stdout_at, job.last_activity_ts)
+            period = min(sample_interval, 1) if now >= deadline else sample_interval
             tick = period, int(now / period)
             try:
                 return await asyncio.wait_for(cpu_seconds(runner, job_id, getattr(proc, 'pid', None), tick),
@@ -391,7 +401,23 @@ async def collect(runner, job_id, proc):
                  stdout_activity=stdout_at, children=getattr(job, '_watchdog_children', None))
         while not task.done():
             # Deadlines stay accurate even with the default 120s sample interval.
-            deadline = min(job.start_time + w.budget(), w.stuck_deadline(stdout_at))
+            now = time.time()
+            if review_cutoff is not None and review_cutoff <= now:
+                review_cutoff = None
+                delivered = False
+                remaining = job.start_time + w.budget() - now
+                if remaining > 0:
+                    try:
+                        result = await asyncio.wait_for(runner.steer(
+                            job_id, 'Time is nearly up. Please stop using tools and write your verdict now from the evidence you read.'),
+                            min(1, remaining))
+                        delivered = result['steered']
+                    except asyncio.TimeoutError:
+                        pass
+                job.events.append({'event': 'review_finalize_requested', 'delivered': delivered})
+            deadline = min(job.start_time + w.budget(), w.stuck_deadline(stdout_at, job.last_activity_ts))
+            if review_cutoff is not None:
+                deadline = min(deadline, review_cutoff)
             delay = quota.delay(min(sample_interval, max(.001, deadline - time.time())))
             if limits.get('hard_first_edit') and w.writer and not w.edited and w.edit_baseline_known and w.edit is not None:
                 delay = min(delay, max(.001, job.start_time + limits['first_edit_s'] - time.time()))

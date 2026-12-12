@@ -50,7 +50,7 @@ def test_argon_is_the_end_of_the_whole_eligible_route():
 
 
 def test_agy_account_limit_keeps_native_codex_review_leg_available(tmp_path):
-    """An account-scoped Argon booking leaves Codex and Sonnet eligible."""
+    """An account-scoped Argon booking leaves Codex available and Claude gated."""
     from plangraph.planner.legs import REVIEW_AGY_SONNET, REVIEW_ARGON_LOW, REVIEW_GPT, REVIEW_HYDROGEN, REVIEW_NEON
     from plangraph.planner.route_policy import RoutePolicy
     from plangraph.routing_support.leg_state import LegStateStore
@@ -67,7 +67,7 @@ def test_agy_account_limit_keeps_native_codex_review_leg_available(tmp_path):
     limited = route("A")
     codex = next(leg for leg in limited.legs if leg.id == REVIEW_GPT)
     assert (codex.id, codex.harness, codex.model) == (REVIEW_GPT, "codex", "gpt-6.2-sol-medium")
-    assert REVIEW_AGY_SONNET in {leg.id for leg in route("A", ["auth"]).legs}
+    assert REVIEW_AGY_SONNET not in {leg.id for leg in route("A", ["auth"]).legs}
     skipped = {row["leg"]: row for row in limited.skipped}
     assert skipped[REVIEW_NEON]["reason"] == "disabled: D-6957 operator cost hold"
     for leg_id in (REVIEW_ARGON_LOW, REVIEW_HYDROGEN):

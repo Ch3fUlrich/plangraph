@@ -175,7 +175,7 @@ fn run_review(retry: bool, sonnet_harness: Option<&str>, mode: &str) {
     client.initialize();
     let mut request = json!({"name":"plangraph_agent_spawn", "arguments":{
         "role":"review", "writer_families":["openai"], "prompt":"review",
-        "card":{"item_key":"demo:AGY", "item_keys":["demo:AGY", "demo:SECOND"], "estimate_tokens":1000, "cwd":repo, "diff_ref":{"repo":repo, "base":"HEAD~1", "head":head}}, "wait_seconds":20
+        "card":{"item_key":"demo:AGY", "item_keys":["demo:AGY", "demo:SECOND"], "estimate_tokens":1000, "cwd":repo, "diff_ref":{"repo":repo, "base":"HEAD~1", "head":head}}, "wait_seconds":20, "verbose":true
     }});
     if subscription {
         request["arguments"]["card"]

@@ -39,6 +39,7 @@ pub(super) fn green() -> Evidence {
             main_tip: BASE.into(),
         },
         replay: Replay {
+            main_in: None,
             verified: true,
             base: BASE.into(),
             train_sha: HEAD.into(),
@@ -123,15 +124,19 @@ fn a_skipped_windows_job_and_a_missing_shard_are_refused_by_name() {
         (r[0].code, r[0].detail.as_str()),
         ("job_not_green", windows)
     );
-    let shard = "Python tests, SQLite keeper (shard 3 of 4)";
+    let shard = "Python tests, general (shard 3 of 4)";
     let mut e = green();
     e.ci.jobs.retain(|j| j.name != shard);
     let r = verify(&e, &pins());
     assert_eq!((r[0].code, r[0].detail.as_str()), ("job_missing", shard));
-    // The three-shard hosted matrix does not satisfy the self-hosted tier.
+    // The hosted tier also requires the fourth Postgres shard.
     let mut e = green();
+    e.ci.tier = "hosted".into();
     e.ci.jobs = jobs(&pins(), "hosted", 2);
-    assert!(codes(&e).contains(&"job_missing"));
+    let shard = "Python tests, Postgres keeper: contract and storage (shard 4 of 4)";
+    e.ci.jobs.retain(|j| j.name != shard);
+    let r = verify(&e, &pins());
+    assert_eq!((r[0].code, r[0].detail.as_str()), ("job_missing", shard));
 }
 
 #[test]
@@ -288,4 +293,168 @@ fn the_cli_refuses_a_fixture_with_a_skipped_windows_job() {
     let err = super::go_verify::run_cli(&flags).unwrap_err();
     assert!(err.starts_with("go refused:"), "{err}");
     assert!(err.contains(&format!("job_not_green: {windows}")), "{err}");
+}
+
+#[test]
+fn remerge_proof_must_bind_the_current_main_head_and_original_base() {
+    let new_main = "f".repeat(40);
+    let mut data = serde_json::to_value(green()).unwrap();
+    data["observed"]["main_tip"] = serde_json::json!(new_main);
+    data["observed"]["pr_base"] = serde_json::json!(new_main);
+    data["replay"]["main_in"] = serde_json::json!(new_main);
+    let read = |data| serde_json::from_value::<Evidence>(data).unwrap();
+    assert!(codes(&read(data.clone())).is_empty());
+    data["replay"]["main_in"] = serde_json::json!(BASE);
+    assert_eq!(codes(&read(data.clone())), ["stale_base"]);
+    data["replay"]["main_in"] = serde_json::json!(new_main);
+    data["replay"]["base"] = serde_json::json!(new_main);
+    assert_eq!(
+        codes(&read(data.clone())),
+        ["stale_base", "replay_mismatch"]
+    );
+    data["replay"]["base"] = serde_json::json!(BASE);
+    data["replay"]["train_sha"] = serde_json::json!(BASE);
+    assert_eq!(
+        codes(&read(data.clone())),
+        ["stale_base", "replay_mismatch"]
+    );
+    data["replay"]["train_sha"] = serde_json::json!(HEAD);
+    data["observed"]["pr_base"] = serde_json::json!(BASE);
+    assert_eq!(codes(&read(data.clone())), ["stale_base"]);
+    data["observed"]["main_tip"] = serde_json::json!(BASE);
+    assert_eq!(codes(&read(data)), ["stale_base"]);
+}
+
+#[test]
+fn verified_remerge_exports_go_evidence_for_its_exact_train() {
+    use crate::land::{
+        build::{build, publish},
+        build_tests::{g, part, Fx},
+        git::POLICY_VERSION,
+        train::{BuildOpen, Freeze, Manifest},
+    };
+
+    let fixture = Fx::new();
+    let repo = fixture.path();
+    let base = fixture.base();
+    let part_head = fixture.commit(&base, "part.txt", "part\n");
+    let parts = vec![part(1, &part_head, None)];
+    let build = build(&fixture.input(parts.clone(), "", None)).unwrap();
+    let manifest = build.manifest.unwrap();
+    publish(repo, "land/train-fixture", &manifest).unwrap();
+    let main = fixture.commit(&base, "landed.txt", "landed\n");
+    g(repo, &["update-ref", "refs/remotes/origin/main", &main]);
+    g(repo, &["checkout", "--detach", &manifest.train_sha]);
+    g(repo, &["merge", "--no-ff", "-m", "Merge main", &main]);
+    let head = g(repo, &["rev-parse", "HEAD"]);
+    let next = Manifest {
+        train_sha: head.clone(),
+        ..manifest
+    };
+    let freeze = Freeze {
+        policy_version: POLICY_VERSION.into(),
+        base: base.clone(),
+        grant_digest: "fixture".into(),
+        selection: parts.clone(),
+    };
+    let open = BuildOpen {
+        build: next.build.clone(),
+        policy_version: freeze.policy_version.clone(),
+        base: base.clone(),
+        grant_digest: freeze.grant_digest.clone(),
+        snapshot_position: 1,
+    };
+    let proof = tempfile::tempdir().unwrap();
+    let mut args = vec!["verify".into(), "--repo".into(), repo.display().to_string()];
+    for (label, bytes) in [
+        ("manifest", serde_json::to_vec(&next).unwrap()),
+        ("parts", serde_json::to_vec(&parts).unwrap()),
+        ("freeze", serde_json::to_vec(&freeze).unwrap()),
+        ("open", serde_json::to_vec(&open).unwrap()),
+        ("result", serde_json::to_vec(&build.result).unwrap()),
+    ] {
+        let path = proof.path().join(label);
+        std::fs::write(&path, bytes).unwrap();
+        args.extend([format!("--{label}"), path.display().to_string()]);
+    }
+    let out = proof.path().join("replay");
+    args.extend(["--replay-out".into(), out.display().to_string()]);
+    assert_eq!(crate::land::cli::run(repo, &args), 0);
+    let replay: Replay = serde_json::from_slice(&std::fs::read(&out).unwrap()).unwrap();
+    assert_eq!(replay.main_in.as_ref(), Some(&main));
+    assert_eq!(replay.base, base);
+    assert_eq!(replay.train_sha, head);
+
+    let mut e = green();
+    e.base = base;
+    e.head = head.clone();
+    e.observed.pr_head = head.clone();
+    e.observed.main_tip = main.clone();
+    e.observed.pr_base = main;
+    e.ci.head = head.clone();
+    e.tree = g(repo, &["rev-parse", "HEAD^{tree}"]);
+    e.ci.tree = e.tree.clone();
+    e.approvals[0].head = head.clone();
+    let delta = e.delta.as_mut().unwrap();
+    delta.head = head;
+    delta.manifest = replay.manifest.clone();
+    e.manifest = replay.manifest.clone();
+    e.replay = replay;
+    assert!(codes(&e).is_empty());
+}
+
+/// The job `new-code-lang` also runs the commit-trailer and migration checks beside the suites (tests.yml), so
+/// the pinned matrix must refuse a run in which it failed or is missing, in every full tier.
+#[test]
+fn a_failed_or_missing_job_that_hosts_the_early_policy_checks_is_refused_by_name() {
+    let name = "New code is Rust";
+    for tier in ["self", "hosted"] {
+        let mut e = green();
+        e.ci.tier = tier.into();
+        e.ci.jobs = jobs(&pins(), tier, 2);
+        e.ci.jobs
+            .iter_mut()
+            .find(|j| j.name == name)
+            .unwrap_or_else(|| panic!("{name} is not in tier {tier}"))
+            .conclusion = Some("failure".into());
+        let r = verify(&e, &pins());
+        assert_eq!((r[0].code, r[0].detail.as_str()), ("job_not_green", name));
+        e.ci.jobs.retain(|j| j.name != name);
+        let r = verify(&e, &pins());
+        assert_eq!((r[0].code, r[0].detail.as_str()), ("job_missing", name));
+    }
+}
+
+/// The jobs that run beside the suites and that ci-gate reads on top of the Python job list: the pinned matrix
+/// names them, so a run without one, or with one that did not succeed, is refused by name in every full tier.
+const ADDED_JOBS: [&str; 8] = [
+    "Rust lint: fmt and clippy",
+    "Rust cross check and doc tests",
+    "Rust pg-worker-core tests on Windows",
+    "Rust worker admission-policy guard tests",
+    "Fleet projection helper (one release build)",
+    "Rust spawner and worker core tests on Windows",
+    "Rust worker crate: fmt, clippy, tests",
+    "Rust worker crate: tests (shard 2 of 2)",
+];
+
+#[test]
+fn a_failed_or_missing_added_job_is_refused_by_name() {
+    for tier in ["self", "hosted"] {
+        for name in ADDED_JOBS {
+            let mut e = green();
+            e.ci.tier = tier.into();
+            e.ci.jobs = jobs(&pins(), tier, 2);
+            e.ci.jobs
+                .iter_mut()
+                .find(|j| j.name == name)
+                .unwrap_or_else(|| panic!("{name} is not in tier {tier}"))
+                .conclusion = Some("failure".into());
+            let r = verify(&e, &pins());
+            assert_eq!((r[0].code, r[0].detail.as_str()), ("job_not_green", name));
+            e.ci.jobs.retain(|j| j.name != name);
+            let r = verify(&e, &pins());
+            assert_eq!((r[0].code, r[0].detail.as_str()), ("job_missing", name));
+        }
+    }
 }

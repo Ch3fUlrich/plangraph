@@ -7,6 +7,9 @@ use std::{
     time::{SystemTime, UNIX_EPOCH},
 };
 
+#[path = "cargo_lock_holders.rs"]
+mod cargo_lock_holders;
+
 /// Atomically persist `disk-hygiene.json` and append a row to `disk-hygiene.ndjson`.
 pub fn write_hygiene_report(state: &Path, report: &serde_json::Value) -> io::Result<Vec<u8>> {
     let mut report = report.clone();
@@ -269,6 +272,21 @@ pub fn post_run_cargo(
     checkout: &Path,
     pin: &crate::cargo_build_target::Placement,
 ) -> io::Result<Report> {
+    reclaim_admitted_target(
+        checkout,
+        pin,
+        crate::cargo_pool::configured_cap_bytes(),
+        false,
+    )
+}
+
+/// Reclaim the pinned target, optionally restricting all eviction to identified Cargo output.
+fn reclaim_admitted_target(
+    checkout: &Path,
+    pin: &crate::cargo_build_target::Placement,
+    cap: u64,
+    require_cargo_output: bool,
+) -> io::Result<Report> {
     #[cfg(target_os = "linux")]
     let _mount = crate::cargo_cache::BuildMount::open(pin)?;
     #[cfg(not(target_os = "linux"))]
@@ -276,17 +294,62 @@ pub fn post_run_cargo(
     post_run_cargo_using(
         checkout,
         &pin.primary,
-        crate::cargo_pool::configured_cap_bytes(),
+        cap,
+        require_cargo_output,
         process_references,
     )
+}
+
+/// Bring the admitted target below the push cap in the host namespace before invoking Git.
+pub fn pre_push_cargo(
+    checkout: &Path,
+    pin: &crate::cargo_build_target::Placement,
+) -> io::Result<()> {
+    pre_push_cargo_with_cap(checkout, pin, crate::cargo_pool::configured_cap_bytes())
+}
+
+/// Check the admitted slot against the given cap, reclaiming shared output if needed.
+fn pre_push_cargo_with_cap(
+    checkout: &Path,
+    pin: &crate::cargo_build_target::Placement,
+    cap: u64,
+) -> io::Result<()> {
+    pin.revalidate()?;
+    let target = &pin.primary;
+    let measure = || crate::cargo_pool_trim::pool_slot_size(target);
+    if measure()? < cap {
+        return Ok(());
+    }
+    let report = reclaim_admitted_target(checkout, pin, cap, true)?;
+    let bytes = measure()?;
+    if bytes < cap {
+        return Ok(());
+    }
+    Err(io::Error::other(format!(
+        "cargo_target_cap: {} has {bytes} bytes (cap {cap}); {}",
+        target.display(),
+        if report.skipped.is_empty() {
+            "no eligible Cargo output remains to reclaim".to_owned()
+        } else {
+            report.skipped.join("; ")
+        }
+    )))
 }
 
 fn post_run_cargo_using(
     checkout: &Path,
     target: &Path,
     cap: u64,
+    require_cargo_output: bool,
     processes: impl FnMut() -> io::Result<(Vec<std::path::PathBuf>, bool)>,
 ) -> io::Result<Report> {
+    if crate::cleanup_policy::Policy::load()?.protects_repo(checkout)? {
+        let mut report = Report::default();
+        report
+            .skipped
+            .push(format!("{} (protected project)", checkout.display()));
+        return Ok(report);
+    }
     let guards = Guards {
         pinned: vec![checkout.canonicalize()?],
         live: vec![],
@@ -297,6 +360,7 @@ fn post_run_cargo_using(
         &guards,
         false,
         (crate::cargo_pool::watermark_bytes(cap), cap),
+        require_cargo_output,
         false,
         true,
         &mut report,
@@ -335,6 +399,7 @@ fn shared_cache_using(
         guards,
         building,
         (cap, cap),
+        false,
         pressure,
         apply,
         report,
@@ -349,6 +414,7 @@ fn shared_cache_levels(
     guards: &Guards,
     building: bool,
     (variant_cap, cap): (u64, u64),
+    require_cargo_output: bool,
     pressure: bool,
     apply: bool,
     report: &mut Report,
@@ -376,19 +442,43 @@ fn shared_cache_levels(
     // Hold the sibling lease through every scan, process probe and deletion.
     // See the cross-language contract in spawner-disk-admission.md.
     let Some(_lease) = crate::cargo_cache::try_exclusive_lease(path)? else {
-        report
-            .skipped
-            .push(format!("{}: cache lease held", path.display()));
+        let reason = if require_cargo_output {
+            cargo_lock_holders::preflight_refusal(path)
+        } else {
+            "cache lease held".to_owned()
+        };
+        report.skipped.push(format!("{}: {reason}", path.display()));
         return Ok(());
     };
+    match fs::symlink_metadata(canonical.join(".git")) {
+        Ok(_) => {
+            report
+                .skipped
+                .push(format!("{}: contains .git", canonical.display()));
+            return Ok(());
+        }
+        Err(error) if error.kind() == io::ErrorKind::NotFound => {}
+        Err(error) => return Err(error),
+    }
+    if require_cargo_output && !crate::shared_target::cargo_output(&canonical) {
+        report.skipped.push(format!(
+            "{}: not an identified Cargo target",
+            canonical.display()
+        ));
+        return Ok(());
+    }
     let (cwds, building) = process_reader()?;
     if building || cwds.iter().any(|p| p.starts_with(&canonical)) {
+        report.skipped.push(format!(
+            "{}: active build or process reference",
+            canonical.display()
+        ));
         return Ok(());
     }
     // Sizes, candidates and removals all use the canonical path, the key of the dry-run projection.
-    let mut bytes = match crate::disk_hygiene::scan(&canonical) {
-        Ok((bytes, _)) if !apply => bytes.saturating_sub(report.projected.under(&canonical)),
-        Ok((bytes, _)) => bytes,
+    let mut bytes = match crate::cargo_pool_trim::pool_slot_size(&canonical) {
+        Ok(bytes) if !apply => bytes.saturating_sub(report.projected.under(&canonical)),
+        Ok(bytes) => bytes,
         Err(e) => {
             crate::cargo_pool_trim::note_incomplete(report, &canonical, &e);
             return Ok(());

@@ -965,3 +965,87 @@ def test_standalone_overflow_cli_danger_full_access_refuses_before_resources(tmp
     assert capsys.readouterr().err.startswith('sandbox_refused: danger-full-access')
     saved = [json.loads(path.read_text()) for path in state.rglob('*.json')]
     assert [r['status'] for r in saved if r.get('refusal') == 'SpawnRefused'] == ['refused']
+
+
+@pytest.mark.parametrize('case', ['clean', 'dirty', 'dirty-local', 'switch-closed', 'worker-refuses'])
+def test_registered_implement_cwd_ships_exact_commit_from_controller(tmp_path, monkeypatch, case):
+    from plangraph.routing_errors import SpawnRefused
+    from plangraph.spawner import git_guard
+
+    worker = tmp_path / 'worker'
+    source, sha = _clone_with_unpushed_commit(tmp_path, worker)
+    work = tmp_path / 'linked-work'
+    _fixture_git(source, 'worktree', 'add', '--detach', str(work), sha)
+    stage = tmp_path / 'stage'
+    stage.mkdir()
+    received = {}
+    calls = _worker_shell(monkeypatch, tmp_path, stage, received)
+    host = dict(ssh='fixture', repo=str(worker), spawner_src='/fixture/src', registry=True,
+                remote_placement=case != 'switch-closed', repos={'demo': str(worker)})
+    row = healthy(run_root_ok=True, target_dir_ok=True)
+    config = dict(registry=True, hosts={'worker': host}, public_repos=[str(source)],
+                  public_repo_ids={'demo': str(source)})
+    monkeypatch.setattr(o, 'registry_caps', lambda: {})
+    monkeypatch.setattr(o, 'placement_config', lambda *_: config)
+    monkeypatch.setattr(o, 'placement_policy', lambda *_: ('controller', case != 'dirty-local'))
+    monkeypatch.setattr(o, 'local_limits', lambda *_: (2048, 3000))
+    monkeypatch.setattr(o, 'swap_used_pct', lambda: 0)  # the real swap of the test host must not decide placement
+    monkeypatch.setattr(o, 'ready_records', lambda *_: {'worker': dict(row)})
+    monkeypatch.setattr(o, 'worker_host_refusal', lambda *_: None)
+    monkeypatch.setattr(seat_spawn, 'resources', lambda _: (0, 16000))
+    service = SimpleNamespace(runner=SimpleNamespace())
+    card = {'cwd': str(work)}
+    options = {'role': 'implement', 'prompt': 'fixture'}
+    if case == 'dirty':
+        (work / 'untracked').touch()
+        with pytest.raises(SpawnRefused, match='commit.*native-codex'):
+            seat_spawn.admit(service, options, card=card)
+        assert not calls
+    elif case == 'dirty-local':
+        # Nothing leaves the controller, so the edits stay where they are and the run starts there.
+        (work / 'untracked').touch()
+        assert seat_spawn.admit(service, options, card=card) is None
+        assert not calls
+    elif case in ('switch-closed', 'worker-refuses'):
+        if case == 'worker-refuses':
+            monkeypatch.setattr(o, 'remote_spawn', Mock(side_effect=o.RemoteRefusal('fixture transfer refused')))
+        assert seat_spawn.admit(service, options, card=card) is None
+        assert not calls
+        reason = 'disabled for this worker' if case == 'switch-closed' else 'fixture transfer refused'
+        assert reason in options['_placement']['reason']
+    else:
+        result = seat_spawn.admit(service, options, card=card)
+        assert result['placement']['host'] == 'worker'
+        forwarded = json.loads(received['card.json'])
+        assert 'cwd' not in forwarded
+        assert forwarded['repo'] == str(worker)
+        assert 'placement.bundle' in received
+        assert _fixture_git(worker, 'rev-parse', forwarded['base_ref'] + '^{commit}') == sha
+        assert any('--run-worktree' in call for call in calls)
+        monkeypatch.setenv('PLANGRAPH_PLACED_BASE', forwarded['base_ref'])
+        local = SimpleNamespace(state=tmp_path / 'state', _save=Mock(), runner=SimpleNamespace())
+        record = {'run_id': 'run-fixture', 'cwd': str(worker)}
+        attempt = asyncio.run(git_guard.prepare_worktree(local, record, forwarded, True))
+        assert attempt['cwd'] != str(worker)
+        assert _fixture_git(attempt['cwd'], 'rev-parse', 'HEAD') == sha
+        _fixture_git(attempt['cwd'], 'commit', '--allow-empty', '-qm', 'worker result')
+        head = _fixture_git(attempt['cwd'], 'rev-parse', 'HEAD')
+        from plangraph.spawner.remote_ps import native_result
+        bundle = tmp_path / 'result.bundle'
+        branch = record['run_worktree']['branch']
+        packed = subprocess.run(['git', '-C', str(worker), 'bundle', 'create', '-', f'refs/heads/{branch}'],
+                                check=True, capture_output=True)
+        bundle.write_bytes(packed.stdout)
+        _fixture_git(work, 'fetch', '--', str(bundle), head)
+        assert _fixture_git(work, 'rev-parse', 'FETCH_HEAD') == head
+        terminal = dict(record, run_id='run-r', host='worker', role='implement',
+                        status='completed', ended=1, completion={'head_sha': head})
+
+        def ssh_receiver(argv, **kwargs):
+            assert 'result run-r' in argv[-1]
+            return SimpleNamespace(stdout=bracket(argv[-1], json.dumps(terminal)))
+
+        monkeypatch.setattr(o.subprocess, 'run', ssh_receiver)
+        refreshed = native_result(result)
+        assert refreshed['head_sha'] == head
+        assert shlex.split(refreshed['fetch_cmd'])[-1] == head

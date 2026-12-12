@@ -10,6 +10,8 @@ python3 tools/affected_tests.py --base origin/main --local --files-only --run
 Affected PR CI runs the selector without the local flags. The local selection stops at 39 test files,
 except for a change under `src/plangraph/spawner/`, `planner/` or `routing_support/`, which selects every
 test that reaches it (the pre-push hook keeps the bound with `--keep-local-bound`).
+The Rust workflow test replays both pytest shard commands with a fixture runner to verify
+affected selection and the general and PostgreSQL test partition.
 
 The selector's optional PostgreSQL pass needs both the server binaries and
 `psycopg` in the test interpreter to start a throwaway cluster. It reports a
@@ -47,6 +49,17 @@ Pytest CI environment (read by `tests/conftest.py`, implemented in `tests/_split
   or the active xdist worker count scales parallel test time).
 - `PYTEST_SHARD_DURATIONS_OUT`: path where a fully green run writes the same JSON, summing
   setup, call and teardown per canonical test ID (xdist `@group` suffix removed).
+  The selector publishes one pair of maps from a green landed run with all timing
+  artifacts for both backends from the same attempt. Without a retained pair, the
+  shards use the committed maps if present or hash sharding.
+  Full runs use four shards per backend. Affected runs keep their smaller matrices
+  where the hosted or Postgres job already uses three shards.
+  The shared release helper stages its binary from the runner's Cargo target,
+  using `rust/target` when the runner does not specify a target directory.
+  The Postgres collection check and test run both omit unmatched keeper test globs.
+  CI contract tests check each full-tier selector consumer and Python install by job and YAML
+   field, including both Python matrices and their timing uploads. The README smoke job
+   installs the hashed dependency lock and imports Plangraph from the checkout's `src` directory.
 - `PYTEST_SHARD_SLOWEST_OUT`: path updated incrementally with in-flight and slowest completed
   tests so `bounded-step` prints them when a shard hits `CI_STEP_SECONDS`.
 - `PYTEST_SHARD_TELEMETRY_OUT`: path where `bounded-step` writes per-shard wall duration, bound,
@@ -73,6 +86,7 @@ Pytest CI environment (read by `tests/conftest.py`, implemented in `tests/_split
   processes it can tie to the timed-out test, including detached processes that inherit
   the test's token. The affected runner keeps its timeout records and skips reruns of hangs.
   A cold Cargo build can use `timeout_extended(seconds)` to pause the phase budget for that step.
+  The train CLI fixture uses a 600-second build limit, with process-tree cleanup on timeout.
 
 Pytest supports expiry-bound quarantine selection. The part-entry replay is
 tracked by `LE-CI-FLAKE-ENTRY-REPLAY`. The nonblocking job, retry ledger and
@@ -94,11 +108,17 @@ Request full verification when changing behavior with those dependencies.
 CI runs the full suite on the **merge candidate into main** or reuses a verified dispatch for a same-repository default-branch pull request, not routinely in writer loops (docs/ci-gate.md):
 
 ```sh
-python3 -m pytest -n auto tests
+python3 tools/affected_tests.py --full --run -n auto --maxfail 10
 ```
 
+The full run and the main push use the same affected-tests runner, including per-test
+timeout records and the job's shard environment. Landing checks successful execution of
+that runner on every SQLite and Postgres shard of the evidence attempt.
 Conservative fallback is the exception for PR changes that cannot safely be mapped.
 Browser tests retain their separate explicit invocation and dependencies.
+PowerShell shim tests warm the interpreter once per pytest worker with a 120-second
+startup budget, then give each shim invocation 60 seconds. The subprocess guard
+flags statically identifiable PowerShell, Node and Cargo launches with limits below 30 seconds.
 Targets: typical affected run under 3 minutes; full parallel run under 8 minutes.
 These are performance goals, not assertions to weaken when a host is overloaded.
 
@@ -147,6 +167,9 @@ requiring per-worker database creation privileges. Supply PG_DSN for live PG che
 live keeper listeners; run it three times with xdist after fixture changes.
 
 ## Writing load-independent tests
+
+Use the [profiling skill](../skills/profiling/SKILL.md) to compare heavy code on
+the same input and verify that the result stays within the stated tolerance.
 
 A test that passes alone and fails inside a full run on a loaded or shared host
 costs every writer a full fast-check run. Measured 2026-11-24 to 2026-11-28 (CI
@@ -271,3 +294,28 @@ Git-internal lock files; it retains metadata/object bytes, modes, symlinks and
 working-tree contents. Missing non-lock entries remain mutation evidence.
 Mutation probes cover HEAD, refs, index, config, reachable objects, tracked and
 untracked worktree files (including worktree files named with a `.lock` suffix).
+
+## Rust keeper fixtures on PostgreSQL
+
+The landing and keeper CLI integration tests use the same disposable PostgreSQL fixture
+as Python affected checks. The PostgreSQL CI job supplies its disposable
+service through `PLANGRAPH_TEST_PG_DSN`. A local run can discover PostgreSQL
+server tools through `PG_BIN` or use an explicitly designated test database
+through that variable. When the test interpreter needs a separate directory
+for the pinned psycopg package, set `PLANGRAPH_TEST_PG_PYTHONPATH`.
+The same service also covers watchdog delivery and hand-run attempt fixtures.
+
+## Replay a Rust test failure
+
+From a clean candidate checkout, capture the affected command with
+`plangraph baseline capture-test --base BASE --out CAPTURE -- cargo test ...`.
+Use the original Cargo test arguments or the repository's `ci-temporal` wrapper.
+Capture preserves the suite's exit status and writes its streams and receipt to a
+fresh directory.
+
+Run `plangraph baseline replay-test --receipt CAPTURE/receipt.json --out REPLAY`
+from the same repository and build placement. The comparison records the two
+pinned revisions, the original selector and environment, and both observations.
+It reports a definitive result only when the original failing test repeats on
+the candidate and the base supplies usable evidence. Inspect the separate
+stdout and stderr files if the result is inconclusive.

@@ -1,0 +1,1 @@
+CI: the worker crate and the Windows tests run as two jobs each, side by side: `rust-worker` (everything but the admission-policy guard) and `rust-worker-guard`; `rust-windows` (pg-spawnd) and `rust-windows-core` (pg-worker-core). ci-gate needs the new jobs and the computed GO pins them by name. The worker and Windows caches are restored from the default branch.

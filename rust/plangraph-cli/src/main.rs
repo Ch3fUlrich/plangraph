@@ -10,11 +10,17 @@ fn main() {
 }
 fn run() -> i32 {
     let args: Vec<String> = std::env::args().skip(1).collect();
+    if args.first().map(String::as_str) == Some("brief-tests") {
+        return plangraph_cli::brief_tests::run(&args[1..]);
+    }
     if args.first().map(String::as_str) == Some("fleet-msg") {
         return plangraph_cli::fleet_msg::run(&args[1..]);
     }
     if args.first().map(String::as_str) == Some("flow-snapshot") {
         return plangraph_cli::flow_snapshot::cli(&args[1..]);
+    }
+    if args.first().map(String::as_str) == Some("handoff-form") {
+        return plangraph_cli::handoff_form::run(&args[1..]);
     }
     if args.first().map(String::as_str) == Some("lessons") {
         return plangraph_cli::lessons::run(&args[1..]);
@@ -46,6 +52,12 @@ fn run() -> i32 {
     if args.first().map(String::as_str) == Some("route-shadow") {
         return plangraph_cli::route_shadow::cli(&args[1..]);
     }
+    if args.first().is_some_and(|arg| arg == "review-pack") {
+        return plangraph_cli::review_pack::run(&args[1..]);
+    }
+    if args.first().is_some_and(|arg| arg == "test-vacuity") {
+        return plangraph_cli::test_vacuity::run(&args[1..]);
+    }
     if args == ["review", "missing", "--input"] {
         return plangraph_cli::land::review_missing::run();
     }
@@ -64,11 +76,15 @@ fn run() -> i32 {
         }
     }
     if args.first().map(String::as_str) == Some("review") {
-        return plangraph_cli::review::run(&args[1..]);
+        return plangraph_cli::site::observe_command("review", || {
+            plangraph_cli::review::run(&args[1..])
+        });
     }
     if args.first().map(String::as_str) == Some("host-sync") {
         let rest: Vec<std::ffi::OsString> = std::env::args_os().skip(2).collect();
-        return plangraph_cli::host_sync::run_cli(&rest);
+        return plangraph_cli::site::observe_command("host-sync", || {
+            plangraph_cli::host_sync::run_cli(&rest)
+        });
     }
     if args.first().map(String::as_str) == Some("install-router-liveness") {
         return router_liveness::run(&args[1..]);
@@ -88,6 +104,11 @@ fn run() -> i32 {
             .or_else(|| std::env::var_os("USERPROFILE"))
             .map(PathBuf::from)
             .unwrap_or_default();
+        if args.get(1).is_some_and(|arg| arg == "check") {
+            return plangraph_cli::site::observe_command("land-train-check", || {
+                plangraph_cli::land::cli::run(&home, &args[1..])
+            });
+        }
         return plangraph_cli::land::cli::run(&home, &args[1..]);
     }
     if args.first().map(String::as_str) == Some("lane-cleanup") {
@@ -158,6 +179,9 @@ fn run() -> i32 {
             return 2;
         }
     };
+    if matches!(args.as_slice(), [keeper, define, ..] if keeper == "keeper" && define == "define") {
+        return plangraph_cli::keeper_define::run(&effective, &args[2..]);
+    }
     if matches!(args.as_slice(), [keeper, events, ..] if keeper == "keeper" && events == "events") {
         return match plangraph_cli::keeper_events::cli(&effective, &args[2..]) {
             Ok(page) => {
@@ -194,6 +218,9 @@ fn run() -> i32 {
     if matches!(args.as_slice(), [batch, form, ..] if batch == "batch" && form == "form") {
         return feeder::form_batches(&home, &effective, &args[2..]);
     }
+    if matches!(args.as_slice(), [batch, admit, ..] if batch == "batch" && admit == "admit") {
+        return feeder::admit_batch(&effective, &args[2..]);
+    }
     if args.first().is_some_and(|s| s == "feed") {
         return feeder::run(&home, &effective, &args[1..]);
     }
@@ -202,6 +229,9 @@ fn run() -> i32 {
     }
     if args.first().is_some_and(|s| s == "throughput") {
         return plangraph_cli::throughput::run(&home, &effective, &args[1..]);
+    }
+    if args.first().is_some_and(|s| s == "five-numbers") {
+        return plangraph_cli::throughput::weekly::run(&home, &effective, &args[1..]);
     }
     if args.first().is_some_and(|s| s == "reconcile-merged") {
         return plangraph_cli::merge_close::reconcile(&effective, &args[1..]);
@@ -223,6 +253,15 @@ fn run() -> i32 {
     }
     if args.first().is_some_and(|arg| arg == "runner") {
         return plangraph_cli::runner::run(&home, &args[1..]);
+    }
+    if let [name, sub, rest @ ..] = args.as_slice() {
+        if name == "rust-build" && sub == "env" {
+            let primary = rest.first().map(std::path::Path::new);
+            for line in pg_worker_core::rust_build::RustBuild::current().env_lines(primary) {
+                println!("{line}");
+            }
+            return 0;
+        }
     }
     if args.first().is_some_and(|arg| arg == "ci-watch") {
         return match plangraph_cli::ci_watch::run(&home, &effective, &args[1..]) {
@@ -247,7 +286,7 @@ fn run() -> i32 {
         ["setup", "check", "--component", name] => (setup::Mode::Check, Some(*name)),
         _ => {
             eprintln!(
-                "usage: plangraph setup apply [--component NAME] [--dry-run] | setup check [--component NAME] | env check | base-fresh <repo> | batch audit --manifest FILE | batch-merge-check FACTS.json | ci-watch [--dry-run] [--keeper] | baseline --keeper-only [--since RFC3339] | slices define FILE | keeper events [--since SEQ] [--limit N] | state wait --role ROLE [--once] | land-timeline | land-train | main-state | lane-cleanup | merge-close [--count | --repos] [--project NAME] | review inspect-run STATE RUN_ID | review --repo <path> --head <sha> [--base origin/main] [--item <key>] [--focus <file>] | runner plan|install|check | feed --once [--dry-run] | fleet-msg <ack|status|unanswered> | flow-snapshot [--json] [--out PATH] | throughput | keeper-restart CHECKOUT KEEPER_CONFIG MIGRATION_DSN_FILE | quota [--db PATH] | wait-pid (--pid PID | --pid-file PATH) [--expect SUBSTR] [--check | --timeout SECS] | host-sync [--data-dir PATH] [--bin-dir PATH] | host-run [--host ID] CHECKOUT CMD... | host-profile (check|env|drift) PROFILE | keeper --as ROLE ARGS... | resume-digest --role ROLE [...] | doctor site [--limit N] | host-link-deliver | install-router-liveness TARGET CONFIG | evidence <check|index> [EVIDENCE_DIR] | lessons search <terms...> [--limit N] | lessons seen <key> --note <text> | --version"
+                "usage: plangraph setup apply [--component NAME] [--dry-run] | setup check [--component NAME] | env check | base-fresh <repo> | batch audit --manifest FILE | batch-merge-check FACTS.json | ci-watch [--dry-run] [--keeper] | baseline --keeper-only [--since RFC3339] | slices define FILE | keeper events [--since SEQ] [--limit N] | state wait --role ROLE [--once] | land-timeline | land-train | main-state | lane-cleanup | merge-close [--count | --repos] [--project NAME] | review-pack HEAD INDEX_ID COMPONENT PATH... | test-vacuity [--mutation] BASE HEAD TEST_FILE -- COMMAND [ARG...] | review inspect-run STATE RUN_ID | review --repo <path> --head <sha> [--base origin/main] [--item <key>] [--focus <file>] | rust-build env [CARGO_POOL_PRIMARY] | runner plan|install|check | feed --once [--dry-run] | fleet-msg <ack|status|unanswered> | flow-snapshot [--json] [--out PATH] | throughput | five-numbers REPO EVIDENCE_DIR | keeper-restart CHECKOUT KEEPER_CONFIG MIGRATION_DSN_FILE | quota [--db PATH] | wait-pid (--pid PID | --pid-file PATH) [--expect SUBSTR] [--check | --timeout SECS] | host-sync [--data-dir PATH] [--bin-dir PATH] | host-run [--host ID] CHECKOUT CMD... | host-profile (check|env|drift) PROFILE | keeper --as ROLE ARGS... | resume-digest --role ROLE [...] | doctor site [--limit N] | host-link-deliver | install-router-liveness TARGET CONFIG | evidence <check|index> [EVIDENCE_DIR] | handoff-form check <handoff.md> | lessons search <terms...> [--limit N] | lessons seen <key> --note <text> | --version"
             );
             return 2;
         }

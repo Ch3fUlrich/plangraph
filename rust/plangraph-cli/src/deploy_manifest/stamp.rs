@@ -30,16 +30,33 @@ pub struct ArtifactRecord {
 pub(crate) struct ReleaseReceipt {
     pub schema: u8,
     pub build_head: String,
+    #[serde(default)]
+    pub activated_head: Option<String>,
     pub rust_tree: String,
     pub binaries: BTreeMap<String, ArtifactRecord>,
 }
 
 impl ReleaseReceipt {
+    /// The last host-sync activation, or the installed build for receipts predating activation tracking.
+    pub(crate) fn activated_head(&self) -> &str {
+        self.activated_head.as_deref().unwrap_or(&self.build_head)
+    }
+
+    /// Atomically record the verified installation or an activation using its existing binaries.
+    pub(crate) fn save(&self, stamp: &Path) -> io::Result<()> {
+        pg_worker_core::run::record_io::atomic_write_private(
+            &stamp.with_extension("json"),
+            &serde_json::to_vec(self)?,
+        )
+    }
+
+    /// Load a receipt whose artifacts match the expected release inputs.
     pub(crate) fn load(path: &Path, release: &ReleaseStamp) -> io::Result<Self> {
         let bytes = std::fs::read(path.with_extension("json"))?;
         let receipt: Self = serde_json::from_slice(&bytes)?;
         if receipt.schema != 2
             || !object_id(&receipt.build_head)
+            || !object_id(receipt.activated_head())
             || receipt.rust_tree != release.rust_tree
             || receipt.binaries.is_empty()
             || receipt.binaries.iter().any(|(name, artifact)| {
@@ -63,7 +80,20 @@ impl ReleaseReceipt {
 impl ReleaseStamp {
     /// Pin the committed Rust tree and deployment inputs from a single revision.
     pub fn from_repo(repo: &Path) -> io::Result<Self> {
-        let head = git(repo, &["rev-parse", "--verify", "HEAD^{commit}"])?;
+        Self::from_revision(repo, "HEAD")
+    }
+
+    /// Pin the inputs of the requested release revision, including from a train checkout.
+    pub(crate) fn from_revision(repo: &Path, revision: &str) -> io::Result<Self> {
+        let head = git(
+            repo,
+            &[
+                "rev-parse",
+                "--verify",
+                "--end-of-options",
+                &format!("{revision}^{{commit}}"),
+            ],
+        )?;
         if !object_id(&head) {
             return Err(io::Error::other("unrecognized checkout revision"));
         }
@@ -144,7 +174,7 @@ fn blob_hash(repo: &Path, head: &str, path: &str) -> io::Result<Option<String>> 
     committed_blob(repo, head, path).map(|bytes| bytes.map(|bytes| sha256_bytes(&bytes)))
 }
 
-pub(super) fn committed_blob(repo: &Path, head: &str, path: &str) -> io::Result<Option<Vec<u8>>> {
+pub(crate) fn committed_blob(repo: &Path, head: &str, path: &str) -> io::Result<Option<Vec<u8>>> {
     let Some((mode, kind, id)) = tree_entry(repo, head, path)? else {
         return Ok(None);
     };

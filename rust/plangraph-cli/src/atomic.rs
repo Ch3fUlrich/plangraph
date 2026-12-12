@@ -33,6 +33,11 @@ pub(crate) fn try_lock(path: &Path) -> io::Result<File> {
     lock_within(path, |_| {}, LOCK_WAIT)
 }
 
+/// Lock a target whose bounded critical section can take longer than a file replacement.
+pub(crate) fn lock_for(path: &Path, wait: std::time::Duration) -> io::Result<File> {
+    lock_within(path, |_| {}, wait)
+}
+
 /// How long a lock attempt retries a `WouldBlock`, in `LOCK_STEP` steps. A flock belongs to the
 /// open file description, so a thread that forks while the lock fd is open (before the child's
 /// exec closes it) keeps the lock alive briefly after the owner dropped its `File`.
@@ -147,6 +152,25 @@ fn write_with(
     bytes: &[u8],
     prepare: impl FnOnce(&File) -> io::Result<()>,
 ) -> io::Result<()> {
+    replace_with(path, |file| {
+        file.write_all(bytes)?;
+        prepare(file)
+    })
+}
+
+/// Atomically copy a regular file, retaining its permissions and streaming its contents.
+pub(crate) fn copy(from: &Path, to: &Path) -> io::Result<()> {
+    regular(from)?;
+    let mut source = File::open(from)?;
+    let permissions = source.metadata()?.permissions();
+    replace_with(to, |file| {
+        io::copy(&mut source, file)?;
+        file.set_permissions(permissions)
+    })
+}
+
+/// Stage file contents next to their destination before replacing the name.
+fn replace_with(path: &Path, prepare: impl FnOnce(&mut File) -> io::Result<()>) -> io::Result<()> {
     regular(path)?;
     let parent = path
         .parent()
@@ -157,8 +181,7 @@ fn write_with(
         parent
     };
     let mut file = tempfile::NamedTempFile::new_in(parent)?;
-    file.write_all(bytes)?;
-    prepare(file.as_file())?;
+    prepare(file.as_file_mut())?;
     file.as_file().sync_all()?;
     file.persist(path).map_err(|e| e.error)?;
     #[cfg(unix)]

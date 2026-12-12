@@ -7,9 +7,26 @@ use std::{
     time::Duration,
 };
 
+#[path = "host_readiness_hooks.rs"]
+mod hooks;
+use hooks::hook_source_trusted;
+
 pub const WRITER_SANDBOX: &str = "workspace-write";
 pub(crate) const MAX_AGE_SECS: u64 = 120;
 pub const SANDBOX_UNAVAILABLE: &str = "sandbox_unavailable:";
+
+/// A missing user config uses the unattended default. Invalid or interactive
+/// settings are refused before the writer contacts a model.
+pub fn unattended_codex_approval(codex_home: &Path) -> bool {
+    match fs::read_to_string(codex_home.join("config.toml")) {
+        Ok(text) => text.parse::<toml::Table>().is_ok_and(|config| {
+            config
+                .get("approval_policy")
+                .is_none_or(|policy| policy.as_str() == Some("never"))
+        }),
+        Err(error) => error.kind() == io::ErrorKind::NotFound,
+    }
+}
 
 pub fn sandbox_unavailable(error: &str) -> String {
     let scrubber = crate::run::scrub::Scrubber::from_env(&std::env::vars_os().collect::<Vec<_>>());
@@ -231,8 +248,25 @@ pub fn check(config: &Config, scratch: &Path, runner: &mut impl Runner) -> Repor
     }
 }
 
+/// Read Codex readiness settings using the user's recorded hook decisions.
 pub fn settings(codex_home: &Path, project: &Path, sandbox: String) -> io::Result<Config> {
-    let text = fs::read_to_string(codex_home.join("config.toml"))?;
+    settings_with_hook_allowlist(codex_home, project, sandbox, None)
+}
+
+/// Also accept exact hook commands from the operator-managed JSON allowlist, if present.
+pub fn settings_with_hook_allowlist(
+    codex_home: &Path,
+    project: &Path,
+    sandbox: String,
+    allowlist: Option<&Path>,
+) -> io::Result<Config> {
+    let allowed: Vec<String> = match allowlist.map(fs::read_to_string) {
+        Some(Ok(text)) => serde_json::from_str(&text).map_err(io::Error::other)?,
+        Some(Err(e)) if e.kind() != io::ErrorKind::NotFound => return Err(e),
+        _ => Vec::new(),
+    };
+    let config_path = codex_home.join("config.toml");
+    let text = fs::read_to_string(&config_path)?;
     let config: toml::Value = text.parse().map_err(io::Error::other)?;
     let project = project.canonicalize()?;
     let trusted = config
@@ -250,16 +284,17 @@ pub fn settings(codex_home: &Path, project: &Path, sandbox: String) -> io::Resul
         Err(e) if e.kind() == io::ErrorKind::NotFound => None,
         Err(e) => return Err(e),
     };
-    // Trust hashes are CLI-owned. Fail closed for hooks instead of guessing its storage schema.
-    let hooks_absent = config.get("hooks").is_none()
-        && local.as_ref().is_none_or(|c| c.get("hooks").is_none())
-        && !codex_home.join("hooks.json").exists()
-        && !project.join(".codex/hooks.json").exists()
-        && config.get("plugins").is_none();
+    let state = config.get("hooks").and_then(|hooks| hooks.get("state"));
+    let hooks_trusted = hook_source_trusted(&config_path, Some(&config), state, &allowed)
+        && hook_source_trusted(&local_path, local.as_ref(), state, &allowed)
+        && config.get("plugins").is_none()
+        && local
+            .as_ref()
+            .is_none_or(|config| config.get("plugins").is_none());
     Ok(Config {
         sandbox,
         project_trusted: trusted,
-        hooks_trusted: hooks_absent,
+        hooks_trusted,
         update_prompt_disabled: config
             .get("check_for_update_on_startup")
             .and_then(toml::Value::as_bool)

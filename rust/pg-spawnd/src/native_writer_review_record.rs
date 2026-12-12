@@ -29,6 +29,7 @@ pub(crate) fn record_review(record: &mut Value, review: Value) {
     record["reviews"].as_array_mut().unwrap().push(summary);
 }
 
+/// Preserve the seat evidence and writer identity for the exact accepted head.
 pub(crate) fn record_head_acceptance(record: &mut Value, head: &str) -> bool {
     let review = &record["review"];
     let seat_runs = if review["seat_group"].is_string() {
@@ -41,13 +42,18 @@ pub(crate) fn record_head_acceptance(record: &mut Value, head: &str) -> bool {
     };
     if let Some(seat_runs) = seat_runs.filter(|_| review["head"] == head) {
         let accepted_at = pg_worker_core::run::finalize::now();
+        let mut acceptance = json!({"head":head, "accepted_at":accepted_at, "seat_runs":seat_runs});
+        if let (Some(session_id), Some(cwd)) =
+            (record["session_id"].as_str(), record["cwd"].as_str())
+        {
+            acceptance["writer"] = json!({"session_id":session_id, "cwd":cwd});
+        }
         let summary = record["reviews"]
             .as_array_mut()
             .unwrap()
             .last_mut()
             .unwrap();
-        summary["head_acceptance"] =
-            json!({"head":head, "accepted_at":accepted_at, "seat_runs":seat_runs});
+        summary["head_acceptance"] = acceptance;
         return true;
     }
     false

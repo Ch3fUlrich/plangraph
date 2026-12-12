@@ -3,6 +3,8 @@
 #[path = "../../test_support/python.rs"]
 mod test_python;
 
+#[path = "ci_merge_policy/full_tier.rs"]
+mod full_tier;
 #[path = "ci_merge_policy/python_inputs.rs"]
 mod python_inputs;
 
@@ -126,7 +128,8 @@ assert ci.gate(needs) == ['rust-windows: skipped'], ci.gate(needs)
         needed,
         names
             .into_iter()
-            .filter(|name| *name != "ci-gate")
+            // readme-clean is an optional job, outside the required set (e9ba72555).
+            .filter(|name| *name != "ci-gate" && *name != "readme-clean")
             .collect()
     );
     let browser = jobs
@@ -153,20 +156,12 @@ assert ci.gate(needs) == ['rust-windows: skipped'], ci.gate(needs)
         assert!(selection.contains(input), "missing {input}");
     }
     assert!(!selection.contains("PR_DRAFT"));
-    assert_eq!(selection.matches("--full").count(), 1);
-    assert!(
-        selection.contains(concat!(
-            "          extra=()\n",
-            "          if [ \"$REUSE_FULL\" = true ]; then\n",
-            "            extra=(--full)\n",
-        )),
-        "only the full-run reuse fallback may force full selection"
-    );
+    // Only a train push or a trusted full dispatch selects the full tier; no step forces `--full`.
+    assert_eq!(selection.matches("--full").count(), 0);
     for input in ["--event", "--base-ref", "--head-ref", "--labels"] {
         assert!(gate.contains(input), "ci-gate missing {input}");
     }
-    let suite_jobs = jobs.split_once("\n  ci-gate:\n").unwrap().0;
-    assert_eq!(suite_jobs.matches("needs.select.outputs.full").count(), 4);
+    full_tier::assert_selector_consumers(&workflow);
     assert!(gate.contains("- name: Post ci-full evidence"));
     assert!(gate.contains(
         "success() && github.event_name == 'pull_request' && needs.select.outputs.full == 'true'"
@@ -185,8 +180,9 @@ sys.path.insert(0, 'tools')
 import merge_batch_land as land
 head = 'a' * 40
 run = {'id': 7, 'head_sha': head, 'head_branch': 'batch/test', 'event': 'pull_request', 'status': 'completed', 'conclusion': 'success', 'run_attempt': 1}
-names = ['select', 'scrub', 'file-size', 'new-code-lang', 'changelog-docs', 'pytest (0)', 'pytest (1)', 'pytest (2)', 'pytest-postgres (0)', 'pytest-postgres (1)', 'pytest-postgres (2)', 'browser', 'rust', 'rust-test (0)', 'rust-test (1)', 'rust-test (2)', 'rust-windows', 'rust-worker', 'rust-spike', 'ci-gate']
-jobs = [{'name': n, 'status': 'completed', 'conclusion': 'success'} for n in names]
+names = ['select', 'scrub', 'file-size', 'new-code-lang', 'changelog-docs', 'readme-clean', 'pytest (0)', 'pytest (1)', 'pytest (2)', 'pytest-postgres (0)', 'pytest-postgres (1)', 'pytest-postgres (2)', 'browser', 'rust', 'rust-test (0)', 'rust-test (1)', 'rust-test (2)', 'rust-windows', 'rust-worker', 'rust-spike', 'ci-gate']
+steps = [{'name': s, 'status': 'completed', 'conclusion': 'success'} for s in land.PUSH_PYTEST_STEP.values()]
+jobs = [{'name': n, 'status': 'completed', 'conclusion': 'success', 'steps': steps} for n in names]
 def api(*args):
     path = args[1]
     if '/jobs?' in path:
@@ -379,5 +375,39 @@ with patch.object(land, 'gh_json', side_effect=read), patch.object(land, 'gh', s
     land.record_reruns('o/r', 7, ['tests run 7 attempt 2: rust-windows'])
 assert len(calls) == 1, calls
 "#,
+    );
+}
+
+#[test]
+fn ci_uses_a_single_hashed_dependency_lock() {
+    python(
+        r#"
+import pathlib, re, sys
+sys.path.insert(0, 'tools')
+from dell_ci_jobs import validate_requirements
+
+lock = pathlib.Path('requirements-ci.txt').read_text()
+flattened = validate_requirements(lock)
+assert all('--hash=sha256:' in line for line in flattened.splitlines())
+for untrusted in [
+    'pytest>=9',
+    'pytest==9.1.1',
+    '--extra-index-url https://example.invalid/wheels',
+    'pytest @ https://example.invalid/wheel.whl',
+    'pytest==9.1.1 --hash=sha256:' + '1' * 64 + ' --index-url https://example.invalid',
+]:
+    try:
+        validate_requirements(untrusted)
+    except ValueError:
+        pass
+    else:
+        raise AssertionError(untrusted)
+for transitive in ('iniconfig', 'pluggy', 'greenlet', 'jsonschema-specifications', 'psycopg-binary'):
+    assert re.search(rf'(?m)^{transitive}==', lock), transitive
+
+"#,
+    );
+    full_tier::assert_dependency_installs(
+        &std::fs::read_to_string(root().join(".github/workflows/tests.yml")).unwrap(),
     );
 }

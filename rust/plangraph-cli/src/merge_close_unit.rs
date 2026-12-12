@@ -1,5 +1,5 @@
 //! The scheduled `pg-merge-close` units: a pass whose keeper index refresh is still running ends
-//! as its own state, counted in a streak the next run continues; the third in a row fails.
+//! as its own state, counted in a streak the next run continues; repeated waits warn.
 //!
 //! The streak lives in one private file (`{"pending":N,"at":EPOCH}`). Missing or unreadable
 //! means zero. It is committed right after the first refresh outcome, before any page is read:
@@ -137,10 +137,8 @@ pub fn run_unit(env: &Env, state: &Path, continue_only: bool, project: Option<&s
             println!("refresh_pending\t{waited_secs}\t{pending}/{PENDING_LIMIT}");
             if pending >= PENDING_LIMIT {
                 eprintln!("merge-close: merge index refresh pending in {pending} runs in a row");
-                1
-            } else {
-                0
             }
+            0
         }
         Err(reason) => {
             eprintln!("merge-close: {reason}");

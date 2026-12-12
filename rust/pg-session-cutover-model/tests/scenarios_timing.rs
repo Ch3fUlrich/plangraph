@@ -52,6 +52,27 @@ fn dead_escalated_event_cannot_reach_a_100s_receipt() {
     assert!(m.violations().is_empty());
 }
 
+/// Both replacement paths require an active cutover and a quiescent predecessor.
+#[test]
+fn timed_recovery_obeys_the_recycle_authorization() {
+    let stopped = dead_at_bound(1);
+    for disable in [Rollback, RevokeGo] {
+        let mut m = stopped.clone();
+        steps(&mut m, &[disable]);
+        refused(&mut m, BeginRecycle, Denied::Guard);
+        refused(&mut m, Recover, Denied::Guard);
+    }
+
+    let mut m = stopped;
+    steps(&mut m, &[AdoptStopped]);
+    refused(&mut m, BeginRecycle, Denied::Guard);
+    refused(&mut m, Recover, Denied::Guard);
+    steps(&mut m, &[CardReady, Recover]);
+    assert_eq!(m.current_slot(), 1);
+    assert_eq!(m.session_secs(0), Some(90));
+    assert!(m.violations().is_empty());
+}
+
 #[test]
 fn fired_urgent_wake_allows_working_time_to_advance() {
     let mut m = activate(params(2));

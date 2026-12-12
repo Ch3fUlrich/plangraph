@@ -3,6 +3,7 @@ use super::github::Github;
 use super::main_freeze::{Diagnosis, Effects};
 use super::main_freeze_gh::GhEffects;
 use super::{load_tasks, Task};
+use crate::land::main_state::{Answer, State};
 use serde_json::Value;
 use std::path::Path;
 
@@ -37,6 +38,7 @@ fn diagnosis(test: &str) -> Diagnosis {
     Diagnosis {
         tests: vec![test.into()],
         incomplete: false,
+        ..Diagnosis::default()
     }
 }
 
@@ -46,9 +48,9 @@ fn main_fix_task_key_ignores_run_and_separates_closed_episodes() {
     let mut gh = Recorded;
     let fx = effects(&mut gh, dir.path());
     let d = diagnosis("same::test");
-    let first = fx.fix_task_key(5, 0, &d);
-    assert_eq!(first, fx.fix_task_key(6, 0, &d));
-    assert_eq!(fx.fix_task_key(5, 1, &d), format!("{first}-e1"));
+    let first = fx.fix_task_key(5, 0, &d).unwrap();
+    assert_eq!(first, fx.fix_task_key(6, 0, &d).unwrap());
+    assert_eq!(fx.fix_task_key(5, 1, &d).unwrap(), format!("{first}-e1"));
 }
 
 #[test]
@@ -57,8 +59,8 @@ fn different_tests_get_different_keys() {
     let mut gh = Recorded;
     let fx = effects(&mut gh, dir.path());
     assert_ne!(
-        fx.fix_task_key(5, 0, &diagnosis("a::test")),
-        fx.fix_task_key(5, 0, &diagnosis("b::test"))
+        fx.fix_task_key(5, 0, &diagnosis("a::test")).unwrap(),
+        fx.fix_task_key(5, 0, &diagnosis("b::test")).unwrap()
     );
 }
 
@@ -69,7 +71,7 @@ fn main_freeze_key_equals_the_scan_key_for_main() {
     let fx = effects(&mut gh, dir.path());
     assert_eq!(
         fix_key("o/r", "main", "t"),
-        fx.fix_task_key(5, 0, &diagnosis("t"))
+        fx.fix_task_key(5, 0, &diagnosis("t")).unwrap()
     );
 }
 
@@ -88,6 +90,46 @@ fn second_run_of_the_same_test_appends_a_sighting_and_keeps_one_row() {
     assert_eq!(row.run_id, 6);
     let ids: Vec<u64> = row.sightings.iter().map(|s| s.run_id).collect();
     assert_eq!(ids, vec![5, 6]);
+}
+
+/// Green main retires a fix recorded by the scan before freeze had to file one itself.
+#[test]
+fn green_main_closes_a_scan_only_fix() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut gh = Recorded;
+    let mut closed = Vec::new();
+    let mut fx = GhEffects {
+        gh: &mut gh,
+        repo: "o/r".into(),
+        dir: dir.path(),
+        define: |task: &mut Task| {
+            task.keeper_key = Some(format!("{}-R5", task.key));
+            Ok(true)
+        },
+        close: |key: &str| {
+            closed.push(key.to_owned());
+            Ok(true)
+        },
+    };
+    let key = fx.fix_task(5, 0, &diagnosis("t::broken")).unwrap();
+    let path = dir.path().join("tasks.jsonl");
+    let mut other = load_tasks(&path).unwrap()[&key].clone();
+    other.key = fix_key("other/repo", "main", &other.test);
+    super::update_tasks(&path, |rows| {
+        rows.insert(other.key.clone(), other.clone());
+    })
+    .unwrap();
+    let answer = Answer {
+        tip: "new-head".into(),
+        state: State::Green,
+        runs: vec![],
+        bound_t: 1800,
+        at: 100,
+    };
+    super::main_freeze_gh::pass(dir.path(), &answer, &Default::default(), &mut fx, 100).unwrap();
+    assert_eq!(closed, [format!("{key}-R5")]);
+    let remaining = load_tasks(&path).unwrap();
+    assert_eq!(remaining.into_keys().collect::<Vec<_>>(), [other.key]);
 }
 
 #[test]

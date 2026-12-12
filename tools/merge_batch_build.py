@@ -16,12 +16,13 @@ import uuid
 from contextlib import contextmanager
 from pathlib import Path
 
-from merge_batch_plan import exclusions, high_patterns, plan_batches, replay_facts, runner_wide_receipts, set_problems, stack_parents, stack_sorted
+from merge_batch_plan import exclusions, high_patterns, plan_batches, replay_facts, set_problems, stack_parents, stack_sorted
 from merge_batch_util import (BATCH_READY, EXIT_CONFLICT, NEEDS_UPDATE, PR_FIELDS, REMOTE, TESTED_FF, MergeBatchError, norm_pr,
                               refresh_diff, run, add_label, check_name, drop_refs, fetch_pr, git, items_in, load_state,
                               parse_prs, first_line, repo_info, save_state, short, state_dir, state_path,
                               workflow_gate, gh, gh_json, landing_now, landing_batch_key,
-                              keeper_landing_configured, landing_receipt_inputs, non_test_tests_run)
+                              keeper_landing_configured, keeper_migration, landing_receipt_inputs,
+                              non_test_tests_run, plangraph_command, range_items)
 
 
 def merge_trailers(st):
@@ -105,13 +106,20 @@ def union_warnings(st, merge, head):
 def record_merge(st, num, merge, resolved, files, recovered=False):
     """Add the merged record of PR ``num`` (merge commit ``merge``): Plan-Item values, union warnings. A merge
     found after a crash is listed with the resolution commits, because how it was made is unknown."""
-    wt, head = st["worktree"], st["prs"][str(num)]["head"]
-    msgs = git("log", "--format=%B%x00", f"{merge}^1..{merge}^2", cwd=wt).stdout
+    wt, pr = st["worktree"], st["prs"][str(num)]
+    head = pr["head"]
+    if "review_runs" in pr:
+        items = sorted(range_items(f"{merge}^1", head, cwd=wt))
+    else:
+        items = items_in(git("log", "--format=%B%x00", f"{merge}^1..{merge}^2", cwd=wt).stdout)
     warnings = union_warnings(st, merge, head)
     for text in warnings:
         print(f"warning: PR #{num}: {text}", file=sys.stderr)
-    st["merged"].append({"pr": num, "head": head, "merge": merge, "resolved": resolved or recovered,
-                         "recovered": recovered, "files": files, "items": items_in(msgs), "warnings": warnings})
+    rec = {"pr": num, "head": head, "merge": merge, "resolved": resolved or recovered,
+           "recovered": recovered, "files": files, "items": items, "warnings": warnings}
+    if runs := pr.get("review_runs"):
+        rec["review_runs"] = runs
+    st["merged"].append(rec)
 
 
 def conflict_stop(st, number, files):
@@ -248,11 +256,10 @@ def fetch_heads(name, base, order, infos, repo):
     return {num: infos[num]["head"] for num in order}
 
 
-def rule_problems(args, base, prs, heads):
-    """Apply the plan rules (red CI, needs-update, HIGH apart from standard PRs, the caps) to the PRs of this
-    build. They refuse it unless --force-set; then they are returned, to be logged in the state and the batch PR."""
-    refresh_diff(base, prs, heads)  # use the same fetched diff metadata as plan
-    problems = set_problems(plan_batches(prs, base, args.max_prs, args.max_lines, high_patterns(args.high_path)))
+def rule_problems(args, base, prs):
+    """Apply set rules to writer-admitted PRs and record any forced plan exceptions."""
+    admitted = [dict(pr, ci="green") for pr in prs]  # the writer gate already admitted these heads
+    problems = set_problems(plan_batches(admitted, base, args.max_prs, args.max_lines, high_patterns(args.high_path)))
     if problems and not args.force_set:
         raise MergeBatchError("the PRs break the plan rules: " + "; ".join(problems) + " (merge_batch.py plan "
                               "shows the batches; --force-set builds them anyway and logs it)")
@@ -356,26 +363,189 @@ def ci_attempts(repo, pr, head):
     return rows
 
 
-def part_readiness_problems(repo, infos, order, part_bases, attempts_for=ci_attempts):
-    """The readiness verdict (tools/ci_select.py ready_problems) of every part, from its own CI on its head.
+def part_head_readiness(repo, num, pr, part_base, attempts_for):
+    """Return the readiness problems and latest Tests attempt for the pinned part head.
 
     ci-gate is green only when every selected job passed: the always-on checks, the entry suites and, when the
     part selects Rust, the Windows job; so its rollup stands for those three facts."""
     import ci_select
-    problems = []
+    attempts = sorted(attempts_for(repo, num, pr["head"]), key=ci_select.attempt_key)
+    done = [a for a in attempts if a.get("conclusion")]
+    green = bool(done and done[-1]["conclusion"] == "success")
+    rust = bool(ci_select.select(pr["files"])["rust"]) if pr["files"] and not pr["truncated"] else True
+    dispositions = [ci_select.attempt_key(a) for a in done[:-1]] if FLAKE_LABEL in pr["labels"] else []
+    problems = ci_select.ready_problems({
+        "fast_checks": green, "entry_set": green, "windows_required": rust, "windows": green if rust else None,
+        "attempts": attempts, "flake_dispositions": dispositions,
+        **replay_facts(Path.cwd(), part_base, pr["head"])})
+    latest = attempts[-1] if attempts else {}
+    conclusion = latest.get("conclusion") or ("unfinished" if latest else "missing")
+    if conclusion != "success":
+        problems.insert(0, f"ci-gate {conclusion} on {pr['head']}")
+    return problems, latest
+
+
+def part_readiness_problems(repo, infos, order, part_bases, attempts_for=ci_attempts):
+    """Report forge CI and replay evidence independently of writer-host admission."""
+    return [f"PR #{num}: {problem}" for num in order
+            for problem in part_head_readiness(repo, num, infos[num], part_bases[num], attempts_for)[0]]
+
+
+def writer_gate_records(heads):
+    """Read local spawner records using the trusted record-file reader and index requested heads."""
+    from plangraph.keeper.evidence_spawner import SpawnerRecordAdapter
+
+    adapter = SpawnerRecordAdapter.for_keeper(None, None)
+    records = {}
+    wanted = set(heads)
+    for path in sorted(adapter.local_runs.glob("run-*")):
+        try:
+            entry = adapter.record(adapter.local_host, path.name)
+        except (OSError, ValueError):
+            continue
+        if (entry.get("role"), entry.get("host"), entry.get("run_id")) != ("implement", adapter.local_host, path.name):
+            continue
+        review, checks = entry.get("review"), entry.get("fast_checks")
+        candidates = (entry.get("final_head"), review.get("head") if isinstance(review, dict) else None,
+                      checks.get("head") if isinstance(checks, dict) else None)
+        for head in {value for value in candidates if isinstance(value, str) and value in wanted}:
+            records.setdefault(head, []).append(entry)
+    return adapter, records
+
+
+def writer_gate_problem(head, base, entry, adapter):
+    """Check the native acceptance, green stamp and independent review for one part revision."""
+    from plangraph.keeper.evidence_git import trailer_entries
+    from plangraph.review.family import FamilyError, model_family, writer_key
+
+    checks = entry.get("fast_checks") or {}
+    if not isinstance(checks, dict) or (checks.get("head"), checks.get("status")) != (head, "passed"):
+        return f"no green fast-checks stamp for {head}"
+    review = entry.get("review") or {}
+    if not isinstance(review, dict) or (review.get("head"), review.get("verdict")) != (head, "ACCEPT"):
+        return f"no review ACCEPT for {head}"
+    seats = review.get("seats", [review])
+    if not isinstance(seats, list) or not seats or any(not isinstance(seat, dict) for seat in seats):
+        return f"no review ACCEPT seat evidence for {head}"
+    ids = [seat.get("run_id") for seat in seats]
+    if any(not isinstance(run_id, str) for run_id in ids):
+        return f"no review ACCEPT seat evidence for {head}"
+    history = entry.get("reviews") or []
+    if not isinstance(history, list) or not any(
+            isinstance(row, dict) and (row.get("head"), row.get("verdict")) == (head, "ACCEPT")
+            and isinstance(receipt := row.get("head_acceptance"), dict)
+            and (receipt.get("head"), receipt.get("seat_runs")) == (head, ids) for row in history):
+        return f"no recorded review ACCEPT for {head}"
+    messages = git("log", "--format=%B%x1d", f"{base}..{head}").stdout.split("\x1d")
+    attributed = [value.split()[0] for message in messages for name, value in trailer_entries(message)
+                  if value and (name.lower() == "writer"
+                                or name.lower() == "hand-edit" and model_family(value.split()[0]))]
+    try:
+        writers = {writer_key(name) for name in [entry.get("writer_family"), *attributed]}
+    except FamilyError:
+        return f"cannot establish writer families for independent review of {head}"
+    for seat in seats:
+        if (seat.get("head"), seat.get("verdict")) != (head, "ACCEPT"):
+            return f"no review ACCEPT for {head}"
+        model = seat.get("served_model")
+        if not model:
+            try:
+                source = adapter.record(seat.get("host"), seat["run_id"])
+            except (OSError, ValueError):
+                return f"no independent review witness for {head}"
+            if (source.get("run_id"), source.get("host"), source.get("head_sha"),
+                    source.get("role"), source.get("status")) != (
+                    seat["run_id"], seat.get("host"), head, "review", "completed"):
+                return f"no independent review witness for {head}"
+            model = source.get("served_model")
+        family = model_family(model) if isinstance(model, str) else None
+        if family and family not in writers:
+            return None
+    return f"no independent review ACCEPT for {head}"
+
+
+def admit_parts(infos, order, parent, part_bases):
+    """Keep eligible parts in stack order and record each independent refusal."""
+    from ci_select import _replay_problems
+
+    admitted, skipped, dropped, receipts = [], [], set(), {}
+    adapter, records = writer_gate_records(infos[num]["head"] for num in order)
     for num in order:
-        pr = infos[num]
-        attempts = attempts_for(repo, num, pr["head"])
-        done = sorted((a for a in attempts if a.get("conclusion")), key=ci_select.attempt_key)
-        green = bool(done and done[-1]["conclusion"] == "success")
-        rust = bool(ci_select.select(pr["files"])["rust"]) if pr["files"] and not pr["truncated"] else True
-        dispositions = [ci_select.attempt_key(a) for a in done[:-1]] if FLAKE_LABEL in pr["labels"] else []
-        found = ci_select.ready_problems({
-            "fast_checks": green, "entry_set": green, "windows_required": rust, "windows": green if rust else None,
-            "attempts": attempts, "flake_dispositions": dispositions,
-            **replay_facts(Path.cwd(), part_bases[num], pr["head"])})
-        problems += [f"PR #{num}: {p}" for p in found]
-    return problems
+        head = infos[num]["head"]
+        if parent.get(num) in dropped:
+            reason = f"depends on dropped PR #{parent[num]}"
+        else:
+            base = part_bases[num]
+            refused = []
+            for entry in records.get(head, []):
+                if problem := writer_gate_problem(head, base, entry, adapter):
+                    refused.append(problem)
+                else:
+                    receipts[num] = entry["run_id"]
+                    break
+            issues = [] if num in receipts else refused or [f"no writer-host receipt for {head}"]
+            issues.extend(f"bare Plan-Item {key}" for key in sorted(range_items(base, head)) if ":" not in key)
+            issues.extend(_replay_problems(replay_facts(Path.cwd(), base, head)))
+            reason = "; ".join(issues)
+        if reason:
+            reason = " ".join(reason.splitlines())
+            print(f"Dropped PR #{num}: {reason}", file=sys.stderr)
+            dropped.add(num)
+            skipped.append({"pr": num, "head": head, "reason": reason, "files": []})
+        else:
+            admitted.append(num)
+    return admitted, skipped, receipts
+
+
+def build_landing_parts(args, order, infos, part_bases):
+    """Capture each part's own item trailers and the review runs supplied for them."""
+    runs = {}
+    if args.review_runs is not None:
+        try:
+            runs = json.loads(args.review_runs.read_text(encoding="utf-8"))
+        except (OSError, ValueError) as exc:
+            raise MergeBatchError(f"cannot read --review-runs: {exc}") from exc
+        if not isinstance(runs, dict) or set(runs) - set(map(str, order)):
+            raise MergeBatchError("--review-runs must be a JSON object keyed by selected PR numbers")
+    parts = []
+    for num in order:
+        pr, base = infos[num], part_bases[num]
+        keys = range_items(base, pr["head"])
+        parts.append(dict(pr=num, head=pr["head"], ref=pr["ref"], items=sorted(keys),
+                          review_runs=runs.get(str(num), {})))
+    return parts
+
+
+def landing_preconditions(st, parts, migration_ranges, problems=()):
+    """Report keeper, base, and keeper-schema failures before creating or pushing a train."""
+    problems = list(problems)
+    try:
+        answer = landing_journal(st["repo"], "preflight", pr=st.get("pr"), parts=parts)
+        if not isinstance(answer.get("problems"), list) or any(not isinstance(p, str) for p in answer["problems"]):
+            raise ValueError("keeper did not return a list of landing precondition failures")
+        problems.extend(answer["problems"])
+    except LandingJournalUnavailable as exc:
+        # An executable without the journal command cannot refuse anything; the push continues unjournaled.
+        print(f"keeper landing journal unavailable: {exc}; push will continue", file=sys.stderr)
+    except (MergeBatchError, ValueError, AttributeError) as exc:
+        problems.append(f"cannot check keeper landing preconditions: {exc} (retry after checking plangraph env check)")
+    try:
+        tip = main_tip(st)
+        if not in_history(st, tip, st.get("head") or st["base_head"]):
+            problems.append(f"stale_base: {st['base']} moved to {tip} (run merge_batch.py build on the new base)")
+    except MergeBatchError as exc:
+        problems.append(f"cannot check the current base: {exc} (run git fetch origin)")
+    versions = []
+    for base, head in migration_ranges:
+        try:
+            versions.append(keeper_migration(dict(st, base_head=base, head=head)) or 0)
+        except MergeBatchError as exc:
+            problems.append(f"{exc} (run plangraph land-train keeper-schema --repo . --base {base} --head {head})")
+    if problems:
+        raise MergeBatchError("landing preflight refused:\n  " + "\n  ".join(problems))
+    if version := max(versions, default=0):
+        print(f"landing preflight: include MIGRATION {version} in the GO row", file=sys.stderr)
+    return version or None
 
 
 def cmd_build(args):
@@ -405,19 +575,29 @@ def cmd_build(args):
     try:
         base_head = git("rev-parse", f"{REMOTE}/{base}").stdout.strip()
         part_bases = {num: heads[parent[num]] if num in parent else base_head for num in order}
-        forced = rule_problems(args, base, [infos[num] for num in order], heads)
+        refresh_diff(base, list(infos.values()), heads)  # use the same fetched diff metadata as plan
+        order, skipped, receipts = admit_parts(infos, order, parent, part_bases)
+        if not order:
+            raise MergeBatchError("no eligible parts remain after train admission")
+        forced = rule_problems(args, base, [infos[num] for num in order])
         opens = open_pr_heads(name, repo, infos)
-        entry = (part_entry_problems(base, order, heads, parent, opens=opens,
-                                     refs={n: infos[n]["ref"] for n in order})
-                 + part_readiness_problems(repo, infos, order, part_bases))
+        # Dropped PRs still count as open heads for the history policy.
+        opens.update({s["pr"]: {k: infos[s["pr"]][k] for k in ("head", "ref", "base")} for s in skipped})
+        entry = part_entry_problems(base, order, heads, parent, opens=opens,
+                                   refs={n: infos[n]["ref"] for n in order})
         if entry and not args.force_set:
             raise MergeBatchError("part entry refused: " + "; ".join(entry) + " (--force-set builds it anyway and logs it)")
         if entry:
             print("FORCE-SET: building despite part entry: " + "; ".join(entry), file=sys.stderr)
         forced = [*forced, *entry]
+        if keeper_landing_configured() or args.review_runs is not None:
+            parts = build_landing_parts(args, order, infos, part_bases)
+            landing_preconditions(dict(repo=repo, base=base, base_head=base_head, worktree=Path.cwd()), parts,
+                                  [(part_bases[p["pr"]], p["head"]) for p in parts])
+            for part in parts:
+                infos[part["pr"]]["review_runs"] = part["review_runs"]
         for num in order:  # a frozen batch push cannot be fixed by a history rewrite: refuse before the build
             workflow_gate(None, f"{REMOTE}/{base}", f"refs/merge-batch/{name}/{num}")
-        full_ci_runs = runner_wide_receipts(repo, infos, order)
     except MergeBatchError:
         drop_refs(name)
         raise
@@ -426,10 +606,11 @@ def cmd_build(args):
           "base_head": base_head, "plan": args.plan, "deviations": args.deviations,
           "status": "creating", "created": datetime.datetime.now(datetime.timezone.utc).isoformat(timespec="seconds"),
           "skip_conflicts": bool(args.skip_conflicts), "union": list(dict.fromkeys(default_union(base_head) + list(args.union))), "pending": order,
-          "current": None, "merging": None, "merged": [], "skipped": [], "forced": forced, "head": None, "pr": None,
-          "url": None, "prs": {str(n): {k: infos[n][k] for k in ("title", "head", "ref", "base")} for n in order}}
-    for num, run_id in full_ci_runs.items():
-        st["prs"][str(num)]["full_ci_run"] = run_id
+          "current": None, "merging": None, "merged": [], "skipped": skipped, "forced": forced, "head": None, "pr": None,
+          "url": None, "prs": {str(n): {k: infos[n][k] for k in ("title", "head", "ref", "base", "review_runs")
+                                        if k in infos[n]} for n in order}}
+    for num in order:
+        st["prs"][str(num)]["part_receipt"] = receipts[num]
     save_state(st)  # before the worktree exists: a crash during `worktree add` leaves a state that abort cleans up
     try:
         git("worktree", "add", "--no-track", "-b", branch, str(path), base_head)
@@ -604,9 +785,16 @@ def frozen_landing(st):
     return attempt if head and attempt.get("head") == head else {}
 
 
+class LandingJournalUnavailable(MergeBatchError):
+    """The installed executable cannot run the landing journal command."""
+
+
 def landing_journal(repo, action, **fields):
-    response = run(["plangraph", "landing", "journal"],
-                   input=json.dumps(dict(fields, repo=repo, action=action)), timeout=35)
+    """Send a journal request and distinguish unsupported commands from Keeper refusals."""
+    response = run([plangraph_command(), "landing", "journal"],
+                   input=json.dumps(dict(fields, repo=repo, action=action)), timeout=35, ok=(0, 2))
+    if response.returncode == 2:
+        raise LandingJournalUnavailable("plangraph does not support landing journal")
     return json.loads(response.stdout)
 
 
@@ -621,7 +809,7 @@ def record_stage(repo, batch, stage, head, started, ended=None):
 
 def run_timing_import(repo, batch, head, run_info, attempt):
     try:
-        run(["plangraph", "landing", "ci-import", repo, batch, head,
+        run([plangraph_command(), "landing", "ci-import", repo, batch, head,
              str(run_info["id"]), str(attempt)], timeout=60)
     except MergeBatchError as exc:
         print(f"CI stage for {batch} pending keeper delivery: {exc}", file=sys.stderr)
@@ -629,7 +817,7 @@ def run_timing_import(repo, batch, head, run_info, attempt):
 
 def landing_report(st):
     try:
-        result = run(["plangraph", "landing", "report", st["repo"], landing_batch_key(st)], timeout=35)
+        result = run([plangraph_command(), "landing", "report", st["repo"], landing_batch_key(st)], timeout=35)
         return json.loads(result.stdout)
     except (MergeBatchError, ValueError) as exc:
         print(f"landing timeline unavailable: {exc}", file=sys.stderr)

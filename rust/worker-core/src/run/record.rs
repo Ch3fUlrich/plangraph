@@ -114,6 +114,18 @@ pub fn valid_item_key(value: &str) -> bool {
             .all(|b| b.is_ascii_alphanumeric() || b"._:-".contains(&b))
 }
 
+/// Collapse repeated project prefixes while retaining colons within the item ID.
+pub fn normalize_item_key(key: &str) -> String {
+    let Some((project, mut id)) = key.split_once(':') else {
+        return key.to_owned();
+    };
+    let prefix = format!("{project}:");
+    while id.len() > prefix.len() && id.starts_with(&prefix) {
+        id = &id[prefix.len()..];
+    }
+    format!("{project}:{id}")
+}
+
 pub fn valid_run_id(id: &str) -> bool {
     id.strip_prefix("run-").is_some_and(|s| {
         (1..=64).contains(&s.len()) && s.bytes().all(|b| b.is_ascii_alphanumeric())

@@ -269,11 +269,29 @@ pub(crate) fn spawn(
     host: &str,
     runs: &crate::runs::Runs,
 ) -> Result<Value, ToolError> {
+    let profile = crate::lab::Lab::load().map_err(parameter)?;
+    if profile.enabled && args.get("role").is_none_or(|role| role == "implement") {
+        crate::lab::guard_prompt(args)?;
+        let mut request = args.clone();
+        let card = request
+            .get_mut("card")
+            .filter(|card| card.is_object())
+            .ok_or_else(|| parameter("lab writer requires a card"))?;
+        card["run_kind"] = json!("native-codex");
+        card["lab_required"] = json!(true);
+        return placement::native_spawn(state, &request);
+    }
     if args
         .get("card")
         .is_some_and(|card| card["run_kind"] == "native-codex")
     {
         return placement::native_spawn(state, args);
+    }
+    if args.get("role").is_none_or(|role| role == "implement")
+        && (args.get("card").and_then(|card| card.get("cwd")).is_some()
+            || args.get("cwd").is_some_and(|cwd| !cwd.is_null()))
+    {
+        return placement::checkout_spawn(state, args);
     }
     let role = args.get("role").cloned().unwrap_or(json!("implement"));
     let admitted = crate::card_sandbox::check(args)
@@ -302,6 +320,9 @@ pub(crate) fn spawn(
             .any(|k| !leg[k].is_string())
     {
         return Err(ToolError::Internal("route adapter returned no leg".into()));
+    }
+    if role == "review" && args["card"]["review_parts"] == true {
+        return crate::review_part_families::dispatch(state, args, host, runs, &plan);
     }
     use crate::seat_admission::ReviewRoute;
     let (plan, slot) = if role == "review" && args.get("dry_run") != Some(&json!(true)) {

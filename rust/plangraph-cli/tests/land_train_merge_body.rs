@@ -96,6 +96,7 @@ impl Fixture {
             }
             parts.push(PartIn {
                 pr,
+                own_base: None,
                 receipt: PartReceipt {
                     head: head.clone(),
                     run_id: run_id(pr, keys[0]),
@@ -353,6 +354,12 @@ fn merge_body_refuses_missing_citations_and_unwitnessed_or_invalid_parts() {
         .join("\n");
     fs::write(&body, missing).unwrap();
     assert_refused(fixture.command(Some(&body)), "Review-Run: demo:C");
+    let citation = generated
+        .lines()
+        .find(|line| line.starts_with("Review-Run: demo:C "))
+        .unwrap();
+    fs::write(&body, format!("{generated}{citation}\n")).unwrap();
+    assert_refused(fixture.command(Some(&body)), "duplicate Review-Run: demo:C");
     fs::write(&body, format!("{generated}Plan-Item: demo:EXTRA\n")).unwrap();
     assert_refused(fixture.command(Some(&body)), "demo:EXTRA");
     fs::write(

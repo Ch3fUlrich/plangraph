@@ -14,7 +14,7 @@ from plangraph.keeper.oversight_operator import command_blocks, render
 
 @pytest.fixture
 def w(tmp_path):
-    world = World(tmp_path, backend="sqlite")
+    world = World(tmp_path)
     world.store.create_items(world.p("l1main"), [
         defn("OP", kind="operator_task"), defn("MID", deps=("OP",)),
         defn("TOP", deps=("MID",), kind="goal", priority=9)])

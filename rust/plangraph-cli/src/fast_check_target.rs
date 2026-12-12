@@ -1,4 +1,4 @@
-use super::Result;
+use super::{red, Result};
 use pg_worker_core::cargo_build_target::{self, Placement};
 use pg_worker_core::cargo_pool;
 use pg_worker_core::cargo_pool::{LockWaitSample, LockWaitTracker};
@@ -11,10 +11,11 @@ use std::process::{Command, Stdio};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 pub(super) const POOL_BUSY: &str = "cargo pool busy";
-const SLOT_WAIT_ERROR: &str = "PG_FAST_CHECK_SLOT_WAIT_S must be whole seconds from 0 to 7200";
 #[path = "fast_check_queue.rs"]
 mod queue;
-use queue::acquire_slot_with_wait;
+#[cfg(test)]
+use queue::{acquire_slot_with_wait, refuse_without_check_slot, resolve_with_cap, slot_wait};
+pub(super) use queue::{configured_slot_wait, resolve_cargo_target};
 
 #[cfg(target_os = "linux")]
 #[test]
@@ -71,6 +72,7 @@ fn state_dir() -> Option<PathBuf> {
 pub(super) trait SlotRef {
     fn run_id(&self) -> &str;
     fn slot_index(&self) -> usize;
+    fn primary(&self) -> &Path;
 }
 
 impl SlotRef for cargo_pool::SlotLease {
@@ -80,9 +82,13 @@ impl SlotRef for cargo_pool::SlotLease {
     fn slot_index(&self) -> usize {
         self.slot_index
     }
+
+    fn primary(&self) -> &Path {
+        &self.primary
+    }
 }
 
-/// Names the slot an `--owned-worktree` parent already leased for its child.
+/// The slot an owned-worktree check names for its child.
 pub(super) const LEASED_SLOT_ENV: &str = "PG_FAST_CHECK_LEASED_SLOT";
 
 /// The cargo target a check builds in: leased by this process, or leased by the parent that
@@ -90,6 +96,7 @@ pub(super) const LEASED_SLOT_ENV: &str = "PG_FAST_CHECK_LEASED_SLOT";
 #[derive(Debug)]
 pub(super) struct Held {
     pub path: PathBuf,
+    primary: PathBuf,
     slot_index: usize,
     run_id: String,
     _lease: Option<cargo_pool::SlotLease>,
@@ -102,25 +109,57 @@ impl SlotRef for Held {
     fn slot_index(&self) -> usize {
         self.slot_index
     }
+
+    fn primary(&self) -> &Path {
+        &self.primary
+    }
 }
 
 impl Held {
     pub(super) fn leased(lease: cargo_pool::SlotLease) -> Self {
         Self {
             path: lease.path.clone(),
+            primary: lease.primary.clone(),
             slot_index: lease.slot_index,
             run_id: lease.run_id.clone(),
             _lease: Some(lease),
         }
     }
 
-    /// The slot the parent process holds, named by [`LEASED_SLOT_ENV`]. Refused unless the pool's
-    /// lease record names that parent, so a stray variable never borrows a slot someone else uses.
+    /// Reuse a numbered slot only when the direct supervisor holds its exclusive lease.
+    pub(super) fn from_supervisor(primary: &Path) -> Result<Option<Self>> {
+        #[cfg(unix)]
+        if let Some(named) = std::env::var_os("CARGO_TARGET_DIR") {
+            let parent = std::os::unix::process::parent_id();
+            if let Some(held) = Self::inherited_from(primary, Path::new(&named), parent)
+                .ok()
+                .filter(Self::warm_slot)
+            {
+                die_with_parent(parent)?;
+                return Ok(Some(held));
+            }
+        }
+        #[cfg(not(unix))]
+        let _ = primary;
+        Ok(None)
+    }
+
+    /// Only numbered slots keep a persistent checkout alongside their target.
+    pub(super) fn warm_slot(&self) -> bool {
+        self.slot_index > 0
+    }
+
+    /// Borrow a slot from the parent or from the supervisor of an owned-worktree check.
     pub(super) fn inherited(primary: &Path, named: &Path) -> Result<Self> {
         #[cfg(unix)]
         {
             let parent = std::os::unix::process::parent_id();
-            let held = Self::inherited_from(primary, named, parent)?;
+            let held = Self::inherited_from(primary, named, parent).or_else(|error| {
+                if let Some(supervisor) = super::owned::supervisor_of_owning_check(parent) {
+                    return Self::inherited_from(primary, named, supervisor);
+                }
+                Err(error)
+            })?;
             die_with_parent(parent)?;
             Ok(held)
         }
@@ -138,8 +177,15 @@ impl Held {
                 "{LEASED_SLOT_ENV} slot is not held by the parent process"
             ));
         }
+        if pg_worker_core::cargo_cache::try_shared_lease(named)
+            .map_err(|error| error.to_string())?
+            .is_some()
+        {
+            return Err(format!("{LEASED_SLOT_ENV} slot has no exclusive lease"));
+        }
         Ok(Self {
             path: named.to_path_buf(),
+            primary: primary.to_path_buf(),
             slot_index,
             run_id: record.run_id,
             _lease: None,
@@ -185,8 +231,9 @@ pub(super) fn run_step(
     command: &mut Command,
     program: &str,
     lease: &impl SlotRef,
+    failures: &mut Vec<String>,
 ) -> std::io::Result<std::process::ExitStatus> {
-    run_step_with_state(command, program, lease, state_dir().as_deref())
+    run_step_with_state(command, program, lease, state_dir().as_deref(), failures)
 }
 
 fn run_step_with_state(
@@ -194,6 +241,7 @@ fn run_step_with_state(
     program: &str,
     lease: &impl SlotRef,
     state: Option<&Path>,
+    failures: &mut Vec<String>,
 ) -> std::io::Result<std::process::ExitStatus> {
     if Path::new(program).file_name().and_then(|n| n.to_str()) != Some("cargo") {
         return spawn_retrying(command)?.wait();
@@ -201,36 +249,68 @@ fn run_step_with_state(
     let tests = is_cargo_test(command);
     if tests {
         if let Some(singles) = split_packages(command) {
+            let mut failure = None;
             for mut single in singles {
-                let status = run_step_with_state(&mut single, program, lease, state)?;
+                let status = run_step_with_state(&mut single, program, lease, state, failures)?;
                 if !status.success() {
-                    return Ok(status);
+                    failure.get_or_insert(status);
                 }
             }
-            return Ok(zero_exit_status());
+            return Ok(failure.unwrap_or_else(zero_exit_status));
         }
     }
     if tests {
         command.stdout(Stdio::piped());
     }
+    cargo_pool::configure_build_command(command, lease.primary(), cargo_pool::host_cores(), None)?;
     let started = Instant::now();
     let mut child = spawn_retrying(command.stderr(Stdio::piped()))?;
-    let stdout = child
-        .stdout
-        .take()
-        .map(|stdout| std::thread::spawn(move || observe_tests(std::io::BufReader::new(stdout))));
+    let slot = lease.slot_index();
+    let label = command
+        .get_args()
+        .collect::<Vec<_>>()
+        .join(std::ffi::OsStr::new(" "));
+    let pair = std::sync::Arc::new(std::sync::Mutex::new(
+        super::readiness::HarnessStarts::default(),
+    ));
+    let observe = move |line: &str, is_stdout: bool| {
+        let mut pair = pair.lock().unwrap_or_else(|error| error.into_inner());
+        let matched = if is_stdout {
+            pair.count(line)
+        } else {
+            pair.binary(line)
+        };
+        if let Some((binary, count)) = matched {
+            super::readiness::phase(
+                "test",
+                "started",
+                started,
+                Some(slot),
+                label.to_str(),
+                serde_json::json!({"binary": binary, "tests_started": count}),
+            );
+        }
+    };
+    let observe_stdout = observe.clone();
+    let stdout = child.stdout.take().map(|stdout| {
+        std::thread::spawn(move || {
+            observe_tests(std::io::BufReader::new(stdout), |line| {
+                observe_stdout(line, true)
+            })
+        })
+    });
     let stderr = child.stderr.take().expect("piped stderr");
     let reader = std::thread::spawn(move || {
-        observe_stderr(std::io::BufReader::new(stderr), || {
-            started.elapsed().as_millis() as u64
-        })
+        observe_stderr(
+            std::io::BufReader::new(stderr),
+            || started.elapsed().as_millis() as u64,
+            |line| observe(line, false),
+        )
     });
     let status = child.wait()?;
     let build_ms = (started.elapsed().as_millis() as u64).max(1);
-    let (blocking_events, lock_wait_ms) = reader
-        .join()
-        .map(|t| t.finish(build_ms))
-        .unwrap_or_default();
+    let (tracker, binaries) = reader.join().unwrap_or_default();
+    let (blocking_events, lock_wait_ms) = tracker.finish(build_ms);
     if let Some(state) = state {
         let _ = cargo_pool::record_lock_wait(
             state,
@@ -247,8 +327,18 @@ fn run_step_with_state(
             },
         );
     }
-    let positive_tests = stdout.is_some_and(|reader| reader.join().unwrap_or(false));
-    if tests && status.success() && !positive_tests {
+    let observed = stdout
+        .and_then(|reader| reader.join().ok())
+        .unwrap_or_default();
+    for (index, group) in observed.groups.into_iter().enumerate() {
+        let binary = binaries.get(index).map_or("unknown", String::as_str);
+        failures.extend(
+            group
+                .into_iter()
+                .map(|test| format!("rust {binary} {test}")),
+        );
+    }
+    if tests && status.success() && !observed.positive {
         eprintln!("fast-checks: Cargo test step reported no passing tests");
         return Ok(zero_test_status());
     }
@@ -356,21 +446,18 @@ fn split_packages(command: &Command) -> Option<Vec<Command>> {
     )
 }
 
-fn observe_tests(mut reader: impl BufRead) -> bool {
-    let mut positive = false;
+/// Echo the test process and capture its per-binary result lines.
+fn observe_tests(mut reader: impl BufRead, mut on_line: impl FnMut(&str)) -> red::RustFailures {
+    let mut observed = red::RustFailures::default();
     let mut line = Vec::new();
     while reader.read_until(b'\n', &mut line).unwrap_or(0) > 0 {
         let _ = std::io::stdout().write_all(&line);
-        if let Some(summary) = String::from_utf8_lossy(&line).strip_prefix("test result: ok. ") {
-            let mut fields = summary.split_whitespace();
-            positive |= fields
-                .next()
-                .is_some_and(|count| count.parse::<u64>().is_ok_and(|n| n > 0))
-                && fields.next() == Some("passed;");
-        }
+        let text = String::from_utf8_lossy(&line);
+        on_line(&text);
+        observed.observe(&text);
         line.clear();
     }
-    positive
+    observed
 }
 
 #[cfg(unix)]
@@ -397,91 +484,28 @@ fn zero_test_status() -> std::process::ExitStatus {
     std::process::ExitStatus::from_raw(1)
 }
 
-fn observe_stderr(mut reader: impl BufRead, mut now_ms: impl FnMut() -> u64) -> LockWaitTracker {
+/// Stream Cargo diagnostics and collect lock waits and failed target hints.
+fn observe_stderr(
+    mut reader: impl BufRead,
+    mut now_ms: impl FnMut() -> u64,
+    mut on_line: impl FnMut(&str),
+) -> (LockWaitTracker, Vec<String>) {
     let mut tracker = LockWaitTracker::default();
+    let mut binaries = Vec::new();
     let mut line = Vec::new();
     while reader.read_until(b'\n', &mut line).unwrap_or(0) > 0 {
         let _ = std::io::stderr().write_all(&line);
-        tracker.observe(&String::from_utf8_lossy(&line), now_ms());
+        let text = String::from_utf8_lossy(&line);
+        tracker.observe(&text, now_ms());
+        on_line(&text);
+        if let Some(binary) = red::cargo_target(&text) {
+            if !binaries.contains(&binary) {
+                binaries.push(binary);
+            }
+        }
         line.clear();
     }
-    tracker
-}
-
-pub(super) fn slot_wait(value: Option<&str>) -> Result<Duration> {
-    let Some(value) = value else {
-        return Ok(Duration::from_secs(900));
-    };
-    value
-        .parse::<u64>()
-        .ok()
-        .filter(|&seconds| seconds <= 7200 && value.bytes().all(|byte| byte.is_ascii_digit()))
-        .map(Duration::from_secs)
-        .ok_or_else(|| SLOT_WAIT_ERROR.into())
-}
-
-pub(super) fn resolve_cargo_target(
-    root: &Path,
-    primary: &Path,
-    run: &str,
-    wait: Duration,
-    guard: &MountGuard,
-) -> Result<cargo_pool::SlotLease> {
-    resolve_with_cap(
-        root,
-        primary,
-        run,
-        wait,
-        cargo_pool::configured_cap_bytes(),
-        guard,
-    )
-}
-
-pub(super) fn resolve_with_cap(
-    root: &Path,
-    primary: &Path,
-    run: &str,
-    wait: Duration,
-    cap_bytes: u64,
-    #[allow(unused_variables)] guard: &MountGuard,
-) -> Result<cargo_pool::SlotLease> {
-    let worktree = root.canonicalize().map_err(|e| e.to_string())?;
-    let count = cargo_pool::configured_slot_count(primary);
-    let slots = cargo_pool::pool_slots(primary, count).map_err(|e| e.to_string())?;
-    // Only the paths the pool creates must be plain directories; an ancestor such as
-    // `~/.cache` may legitimately be a symlink onto a work drive.
-    let pool_root = cargo_pool::pool_root(primary).map_err(|e| e.to_string())?;
-    for path in slots.iter().chain(std::iter::once(&pool_root)) {
-        if path.starts_with(&worktree)
-            || worktree.starts_with(path)
-            || path
-                .components()
-                .any(|c| c == std::path::Component::ParentDir)
-            || path.is_symlink()
-        {
-            return Err("cargo pool must be outside the checkout and must not be a symlink".into());
-        }
-    }
-    #[cfg(target_os = "linux")]
-    if let Some(mount) = guard {
-        mount.revalidate().map_err(|error| error.to_string())?;
-    }
-    let mut report = pg_worker_core::disk_hygiene::Report::default();
-    let _ = cargo_pool::enforce_pool_cap(primary, &slots[1..], cap_bytes, true, &mut report);
-    refuse_without_check_slot(slots.len())?;
-    acquire_slot_with_wait(primary, slots.len(), run, wait, guard)
-}
-
-/// Slot zero belongs to the writers, so a pool of one holds no slot a check could ever lease:
-/// waiting would only run out the whole timeout.
-fn refuse_without_check_slot(count: usize) -> Result<()> {
-    if count < 2 {
-        return Err(format!(
-            "{POOL_BUSY}: the cargo pool has {count} slot and none is reserved for checks; \
-             nothing to wait for"
-        ));
-    }
-    Ok(())
+    (tracker, binaries)
 }
 
 #[cfg(test)]
@@ -601,11 +625,48 @@ fn rust_test_steps_require_a_positive_test_summary() {
                 fake.to_str().unwrap(),
                 &lease,
                 None,
+                &mut Vec::new(),
             )
             .unwrap();
             assert_eq!(status.success(), succeeds, "{args:?} {text}");
         }
     }
+}
+
+#[cfg(unix)]
+#[test]
+fn a_failing_cargo_test_exits_101_with_its_failure_recorded() {
+    let tmp = tempfile::tempdir().unwrap();
+    let worktree = tmp.path().join("wt");
+    std::fs::create_dir_all(&worktree).unwrap();
+    let lease = resolve_cargo_target(
+        &worktree,
+        &tmp.path().join("cache/cargo-target"),
+        "fc-test-101",
+        TEST_WAIT,
+        &None,
+    )
+    .unwrap();
+    let bin = tmp.path().join("bin");
+    std::fs::create_dir_all(&bin).unwrap();
+    let fake = executable_test_support::write_script(
+        &bin,
+        "cargo",
+        "#!/bin/sh\nprintf 'test one ... FAILED\\ntest result: FAILED. 0 passed; 1 failed\\n'\nprintf 'error: test failed, to rerun pass `-p pkg --lib`\\n' >&2\nexit 101\n",
+    );
+    let mut failures = Vec::new();
+    let status = run_step_with_state(
+        Command::new(&fake).args(["test", "-p", "pkg"]),
+        fake.to_str().unwrap(),
+        &lease,
+        None,
+        &mut failures,
+    )
+    .unwrap();
+    assert_eq!(status.code(), Some(101));
+    assert_eq!(failures, ["rust pkg/lib one"]);
+    let step = super::step("pkg/unit/test", &["cargo", "test"]);
+    assert!(super::retry::is_test_failure(&step, status.code()));
 }
 
 #[cfg(unix)]
@@ -635,7 +696,14 @@ fn a_package_without_tests_cannot_hide_behind_a_sibling() {
         for package in packages {
             command.args(["-p", package]);
         }
-        run_step_with_state(&mut command, fake.to_str().unwrap(), &lease, None).unwrap()
+        run_step_with_state(
+            &mut command,
+            fake.to_str().unwrap(),
+            &lease,
+            None,
+            &mut Vec::new(),
+        )
+        .unwrap()
     };
     assert!(run(&["busy-a", "busy-b"]).success());
     assert!(!run(&["busy-a", "empty-b"]).success());
@@ -678,7 +746,7 @@ fn run_step_records_lock_wait_sample_only_for_cargo_steps() {
     let state = tmp.path().join("state");
     let stderr = b"Blocking waiting for file lock on build directory\n   Compiling x\n";
     let mut timestamps = [20, 180].into_iter();
-    let elapsed = observe_stderr(stderr.as_slice(), || timestamps.next().unwrap());
+    let (elapsed, _) = observe_stderr(stderr.as_slice(), || timestamps.next().unwrap(), |_| {});
     let (events, waited) = elapsed.finish(200);
     assert_eq!(events, 1);
     assert!(waited >= 150);
@@ -691,8 +759,14 @@ fn run_step_records_lock_wait_sample_only_for_cargo_steps() {
         "#!/bin/sh\necho 'Blocking waiting for file lock on build directory' >&2\necho '   Compiling x' >&2\n",
     );
     let mut command = Command::new(&fake);
-    let status =
-        run_step_with_state(&mut command, fake.to_str().unwrap(), &lease, Some(&state)).unwrap();
+    let status = run_step_with_state(
+        &mut command,
+        fake.to_str().unwrap(),
+        &lease,
+        Some(&state),
+        &mut Vec::new(),
+    )
+    .unwrap();
     assert!(status.success());
     let summary = cargo_pool::summarize_lock_waits(&state).unwrap();
     assert_eq!(summary.len(), 1);
@@ -700,7 +774,7 @@ fn run_step_records_lock_wait_sample_only_for_cargo_steps() {
     assert_eq!((row.builds, row.blocking_events), (1, 1));
 
     let mut other = Command::new("true");
-    run_step_with_state(&mut other, "true", &lease, Some(&state)).unwrap();
+    run_step_with_state(&mut other, "true", &lease, Some(&state), &mut Vec::new()).unwrap();
     let after = cargo_pool::summarize_lock_waits(&state).unwrap();
     assert_eq!(after.len(), 1);
     assert_eq!(after.values().next().unwrap().builds, 1);
@@ -811,6 +885,18 @@ fn a_child_borrows_only_the_slot_its_parent_holds() {
         let unleased = Held::inherited_from(&primary, &other, me).unwrap_err();
         assert!(unleased.contains("names no leased slot"), "{unleased}");
     }
+    let record = cargo_pool::slot_lease(&primary, &primary)
+        .unwrap()
+        .unwrap()
+        .1;
+    drop(leases);
+    std::fs::write(
+        cargo_pool::lease_file_path(&primary).unwrap(),
+        serde_json::to_vec(&record).unwrap(),
+    )
+    .unwrap();
+    let stale = Held::inherited_from(&primary, &primary, me).unwrap_err();
+    assert!(stale.contains("no exclusive lease"), "{stale}");
 }
 
 #[cfg(target_os = "linux")]

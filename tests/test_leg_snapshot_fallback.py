@@ -1,5 +1,7 @@
 """Snapshot read failures retain the production reader's declared-state fallback."""
 import asyncio
+import json
+import socket
 import time
 from types import SimpleNamespace
 
@@ -10,6 +12,88 @@ from plangraph.routing_support.leg_state_flag import default_reader as productio
 from plangraph.routing_support.liveness import require_available
 from plangraph.routing_errors import SpawnRefused
 from plangraph.spawner import leg_probe
+
+
+@pytest.mark.parametrize('snapshot_works,launch_port,open_port,expected', [
+    (False, 8000, None, 'gateway_unreachable'),
+    (True, 8001, 8000, 'gateway_unreachable'),
+    (True, 8001, 8001, 'ok'),
+    (True, 8000, None, 'ok'),
+])
+def test_launch_listener_checked_before_snapshot_recovery(
+        tmp_path, monkeypatch, snapshot_works, launch_port, open_port, expected):
+    """The management snapshot vouches only for its own listener."""
+    from plangraph.routing_support import opencode_overlay
+
+    checks, probes = [], []
+    model = 'mimo/mimo-v2.6-flash'
+    leg = SimpleNamespace(id='mimo-v2.6-flash', model=model, harness='opencode')
+
+    def snapshot():
+        if not snapshot_works:
+            raise OSError('management unavailable')
+        return {'xiaomi-mimo': SimpleNamespace(available=True, stale=False)}
+
+    def connect(address, timeout):
+        checks.append(address[1])
+        if open_port != address[1]:
+            raise ConnectionRefusedError()
+        return SimpleNamespace(close=lambda: None)
+
+    async def probe(*args, **kwargs):
+        probes.append(args)
+        return dict(ok=True)
+
+    monkeypatch.setattr(opencode_overlay, 'review_child_env', lambda model: {
+        'OPENCODE_CONFIG_CONTENT': json.dumps({'providers': {'mimo': {'settings': {
+            'baseURL': f'http://127.0.0.1:{launch_port}/v1'}}}}),
+    })
+    monkeypatch.setattr(socket, 'create_connection', connect)
+    monkeypatch.setattr(leg_probe, 'probe', probe)
+    monkeypatch.setattr(quota_snapshots, 'from_env', lambda: SimpleNamespace(
+        snapshot=snapshot, base_url='http://127.0.0.1:8000'))
+    monkeypatch.setattr(leg_state, '_default_store', lambda: leg_state.LegStateStore(tmp_path / 'legs'))
+    monkeypatch.setattr(leg_state.LegAdapter, 'standalone_models', staticmethod(lambda: [model]))
+    monkeypatch.delenv('PLANGRAPH_OMNIROUTE_LEG_STATE', raising=False)
+    production_reader.cache_clear()
+    try:
+        reader = production_reader()
+        assert reader(model)['reason'] == expected
+        refused = asyncio.run(leg_probe.before_launch(
+            SimpleNamespace(leg_reader=reader), leg, 'review', False))
+        assert refused == (None if expected == 'ok' else expected)
+        assert probes == []
+        assert checks == ([] if snapshot_works and launch_port == 8000 else [launch_port])
+    finally:
+        production_reader.cache_clear()
+
+
+def test_default_route_reader_uses_local_failed_model_probe(tmp_path, monkeypatch):
+    """A listed model with a failed probe is unavailable on the recording host."""
+    from plangraph.planner.legs import DEFAULT_LEGS
+    from plangraph.spawner import overflow
+    leg = next(leg for leg in DEFAULT_LEGS if leg.id == 'opencode-go-deepseek-v4-flash')
+    monkeypatch.setenv('PLANGRAPH_HOST_NAME', 'fixture')
+    monkeypatch.setattr(overflow, 'read_readiness', lambda name: {
+        'served_legs_checked_at': time.time(),
+        'served_legs': {leg.id: dict(served=False, reason='probe_failed')},
+    })
+    monkeypatch.setattr(leg_state, '_default_store', lambda: leg_state.LegStateStore(tmp_path / 'legs'))
+    monkeypatch.setattr(leg_state.LegAdapter, 'standalone_models', staticmethod(lambda: [leg.model]))
+    monkeypatch.setattr(quota_snapshots, 'from_env', lambda: SimpleNamespace(snapshot=lambda: {
+        'opencode-go': SimpleNamespace(available=True, stale=False),
+    }))
+    production_reader.cache_clear()
+    try:
+        # The spawner service supplies the local route exclusions when it builds the reader.
+        from plangraph.routing_support.leg_state_flag import initialize
+        reader = initialize(SimpleNamespace(), production_reader(), lambda reader: None,
+                            overflow.local_unserved_models)
+        state = reader(leg.model)
+        assert state['state'] == 'down' and state['reason'] == 'not_served_on_host'
+        assert 'probe_failed' in state['evidence']['reason']
+    finally:
+        production_reader.cache_clear()
 
 
 @pytest.mark.parametrize(('listed', 'reason'), [
@@ -155,8 +239,10 @@ def test_service_route_requires_real_codex_quota_for_claude(tmp_path, monkeypatc
         assert plan['first_leg']['harness'] == 'codex'
     else:
         assert skips[LEAD_WRITER] == 'not_listed'
-    if evidence != '429':
+    if codex_installed and evidence in (None, 'expired'):
         assert skips[fallback] == 'claude_requires_gpt_and_hydrogen_limits'
+    else:
+        assert fallback in {leg['id'] for leg in plan['legs']}
 
 
 def test_provider_snapshot_limit_requires_a_current_reset(tmp_path):

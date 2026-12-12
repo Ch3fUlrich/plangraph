@@ -85,6 +85,7 @@ impl Fx {
 pub(super) fn part(pr: u64, head: &str, parent: Option<(u64, &str)>) -> PartIn {
     PartIn {
         pr,
+        own_base: None,
         head: head.into(),
         parent: parent.map(|(pr, head)| Parent {
             pr,
@@ -184,6 +185,8 @@ fn dropping_a_parent_drops_its_child_and_the_child_cannot_bring_the_parents_comm
     let mut cheat = m.clone();
     cheat.parts.push(Part {
         pr: 3,
+        own_base: None,
+        replayed: None,
         head: c.clone(),
         parent: Some(Parent {
             pr: 2,
@@ -421,11 +424,13 @@ fn the_command_builds_nothing_while_main_is_red_or_pending_and_otherwise_writes_
     let fx = Fx::new();
     let a = fx.commit(&fx.base(), "a.txt", "a\n");
     let out = tempfile::tempdir().unwrap();
+    let parts = vec![part(1, &a, None)];
     let job = Build {
         repo: fx.path().to_owned(),
         base: fx.base(),
         name: "b1".into(),
-        parts: vec![part(1, &a, None)],
+        accept: super::accept_tests::fixture_gate(&out.path().join("answers"), &parts),
+        parts,
         attributes: String::new(),
         cap: None,
         out: out.path().to_owned(),
@@ -452,8 +457,22 @@ fn the_command_builds_nothing_while_main_is_red_or_pending_and_otherwise_writes_
         !out.path().join("b1.manifest.json").exists(),
         "no manifest is frozen"
     );
+    let answers = out.path().join("answers");
+    super::accept_tests::answer(
+        &answers,
+        "part-1",
+        super::accept::DEFAULT_SINGLE_SEAT,
+        "run-1",
+        &tip,
+        "ACCEPT",
+    );
+    let error = build_train(&job, &State::Green, &tip).unwrap_err();
+    assert!(error.contains("part #1") && error.contains(&a), "{error}");
+    assert!(g(fx.path(), &["branch", "--list", "land/build/b1"]).is_empty());
+    super::accept_tests::fixture_gate(&answers, &job.parts);
     let lines = build_train(&job, &State::Green, &tip).unwrap();
     assert!(lines[0].contains("1 merged"));
+    assert!(lines.contains(&format!("accept #1 head {a} run run-1 file part-1")));
     let m: Manifest =
         serde_json::from_slice(&std::fs::read(out.path().join("b1.manifest.json")).unwrap())
             .unwrap();

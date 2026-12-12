@@ -18,6 +18,12 @@
 # See deploy/systemd/README.md.
 
 # --- unit families -------------------------------------------------------------------------------
+[[unit]]
+name = "plangraph-host-sync"
+files = ["plangraph-host-sync.service", "plangraph-host-sync.timer"]
+hosts = ["all"]
+env_files = ["host-sync.env"]
+first_run = "the host-sync timer reports an installed SHA or a finding in the attended inbox"
 
 [[unit]]
 name = "liveness-watchdog"
@@ -84,6 +90,20 @@ hosts = ["keeper"]
 env_files = ["throughput.env"]
 env_family = "throughput"
 first_run = "systemctl --user start pg-throughput.service exits 0; the throughput snapshot file is written"
+
+[[unit]]
+name = "pg-throughput-ready"
+files = ["pg-throughput-ready.service", "pg-throughput-ready.timer"]
+hosts = ["keeper"]
+env_files = ["plangraph.env", "throughput.env"]
+first_run = "systemctl --user start pg-throughput-ready.service logs a written observation with gap=null"
+
+[[unit]]
+name = "pg-five-numbers"
+files = ["pg-five-numbers.service", "pg-five-numbers.timer"]
+hosts = ["keeper"]
+env_files = ["plangraph.env", "throughput.env", "five-numbers.env"]
+first_run = "systemctl --user start pg-five-numbers.service exits 0 and publishes the weekly report to telemetry and the evidence directory"
 
 [[unit]]
 name = "pg-disk-hygiene"
@@ -175,6 +195,13 @@ name = "pg-lane-cleanup"
 files = ["pg-lane-cleanup.service", "pg-lane-cleanup.timer"]
 env_files = ["disk-hygiene.env", "lane-cleanup.env"]
 not_deployed = "docs/lane-lifetime.md: activation requires the land App installation and lane deletion ruleset"
+
+[[unit]]
+name = "pg-land-train-tick"
+files = ["pg-land-train-tick.service", "pg-land-train-tick.timer"]
+hosts = ["keeper"]
+env_files = ["land-train-tick.env"]
+first_run = "not enabled by install (a tick opens pull requests): after PG_LAND_TICK_REPO and PG_LAND_TICK_CONFIG are set in land-train-tick.env, the operator runs systemctl --user enable --now pg-land-train-tick.timer"
 
 [[unit]]
 name = "pg-reconcile-merged"
@@ -290,6 +317,11 @@ not_deployed = "docs/SESSION-LIFECYCLE.md: the tick wiring is not enabled by its
 name = "claude-daemon"
 files = ["claude-daemon.service"]
 not_deployed = "no fleet host is assigned the per-user Claude daemon yet; assign a role before enabling"
+
+[[unit]]
+name = "pg-fleet-lifecycle"
+files = ["pg-fleet-lifecycle.service"]
+not_deployed = "enable with claude-daemon on the controller after configuring fleet ops as documented in docs/SESSION-LIFECYCLE.md"
 
 # --- binaries (package = the Cargo package that builds it) -------------------------------------
 

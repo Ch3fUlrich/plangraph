@@ -1,0 +1,1 @@
+- Exclude legacy per-run Cargo targets from shared slot sizing, seed copies and trims. Keep an existing check slot eligible for wait and reuse, and reclaim private writer targets at terminal exit.

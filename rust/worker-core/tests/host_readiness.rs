@@ -81,6 +81,99 @@ fn prompts_login_version_and_memory_are_independent_failures() {
 }
 
 #[test]
+fn a_user_hook_is_trusted_only_with_codex_trust_record() {
+    let home = tempfile::tempdir().unwrap();
+    let project = tempfile::tempdir().unwrap();
+    let hooks = home.path().join("hooks.json");
+    std::fs::write(
+        &hooks,
+        r#"{"hooks":{"SessionStart":[{"hooks":[{"type":"command","command":"a"},{"type":"command","command":"b"}]}]}}"#,
+    )
+    .unwrap();
+    let key = |n: u8| {
+        let key = format!("{}:session_start:0:{n}", hooks.display());
+        format!(
+            "[hooks.state.{}]\ntrusted_hash = 'sha256:x'\n",
+            serde_json::to_string(&key).unwrap()
+        )
+    };
+    for (config, trusted) in [
+        (String::new(), false),
+        (key(0), false),
+        (key(0) + &key(1), true),
+        (key(0) + &key(1) + "[[hooks.Stop]]\n", false),
+    ] {
+        std::fs::write(home.path().join("config.toml"), &config).unwrap();
+        let read = pg_worker_core::host_readiness::settings(
+            home.path(),
+            project.path(),
+            "workspace-write".into(),
+        );
+        assert_eq!(read.unwrap().hooks_trusted, trusted, "{config}");
+    }
+}
+
+#[test]
+fn a_project_hook_needs_the_users_trust_record_for_its_own_file() {
+    let home = tempfile::tempdir().unwrap();
+    let project = tempfile::tempdir().unwrap();
+    let local = project.path().join(".codex");
+    std::fs::create_dir(&local).unwrap();
+    let hooks = local.join("hooks.json");
+    let config = home.path().join("config.toml");
+    let read = || {
+        pg_worker_core::host_readiness::settings(
+            home.path(),
+            project.path(),
+            "workspace-write".into(),
+        )
+        .unwrap()
+        .hooks_trusted
+    };
+    std::fs::write(
+        &hooks,
+        r#"{"hooks":{"SessionStart":[{"hooks":[{"type":"command","command":"fixture"}]}]}}"#,
+    )
+    .unwrap();
+    let record = |path: &std::path::Path| {
+        let key = serde_json::to_string(&format!("{}:session_start:0:0", path.display())).unwrap();
+        format!("[hooks.state.{key}]\ntrusted_hash = 'sha256:fixture'\n")
+    };
+    std::fs::write(&config, record(&home.path().join("hooks.json"))).unwrap();
+    assert!(!read());
+    std::fs::write(&config, record(&hooks)).unwrap();
+    assert!(read());
+    std::fs::write(&config, record(&hooks.canonicalize().unwrap())).unwrap();
+    assert!(read());
+    std::fs::remove_file(&hooks).unwrap();
+    assert!(read());
+}
+
+#[test]
+fn a_host_allowlist_matches_only_exact_hook_commands() {
+    let home = tempfile::tempdir().unwrap();
+    let project = tempfile::tempdir().unwrap();
+    let allowlist = home.path().join("allowlist.json");
+    std::fs::write(&allowlist, r#"["fixture --check"]"#).unwrap();
+    let config = home.path().join("config.toml");
+    for (command, trusted) in [("fixture --check", true), ("fixture --other", false)] {
+        std::fs::write(
+            &config,
+            format!("[[hooks.SessionStart]]\n[[hooks.SessionStart.hooks]]\ntype = 'command'\ncommand = '{command}'\n"),
+        )
+        .unwrap();
+        let read = pg_worker_core::host_readiness::settings_with_hook_allowlist(
+            home.path(),
+            project.path(),
+            "workspace-write".into(),
+            Some(&allowlist),
+        )
+        .unwrap();
+        assert_eq!(read.hooks_trusted, trusted);
+    }
+}
+
+#[test]
 fn reads_trust_and_update_settings_without_executing_hooks() {
     let tmp = tempfile::tempdir().unwrap();
     let project = tempfile::tempdir().unwrap();

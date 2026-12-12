@@ -99,13 +99,14 @@ fn captured_streams_drive_stderr_readiness_and_json_client_argv() {
 #[test]
 fn cold_start_has_independent_run_budget() {
     let opts = Opts {
-        timeout: Some(std::time::Duration::from_millis(100)),
+        timeout: Some(std::time::Duration::from_secs(5)),
         ..Opts::default()
     };
-    let r = serve_probe(
-        "#!/bin/sh\nif [ \"$1\" = serve ]; then\nsleep 0.2\necho 'server listening on http://127.0.0.1:4096'\nsleep 5\nelse\necho ready\nfi\n",
+    let r = serve_probe_with_limit(
+        "#!/bin/sh\nif [ \"$1\" = serve ]; then\nsleep 6\necho 'server listening on http://127.0.0.1:4096'\nsleep 5\nelse\nsleep 0.3\necho ready\nfi\n",
         &opts,
         &|| false,
+        std::time::Duration::from_secs(120),
     );
     assert_eq!(r.code, Some(0));
     assert!(!r.timed_out);

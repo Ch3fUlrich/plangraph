@@ -72,11 +72,15 @@ fn options(home: &Path, args: &[String]) -> Result<Options, String> {
     Ok(o)
 }
 
+/// Load the configured feeder policy for both launches and manual proposals.
+pub(super) fn load_policy(path: &Path) -> Result<Policy, String> {
+    toml::from_str(&fs::read_to_string(path).map_err(|_| "policy unreadable")?)
+        .map_err(|_| "invalid policy".into())
+}
+
 fn decision(home: &Path, env: &Env, o: &Options, state: &Path) -> Result<Value, String> {
     let off = feeder_off(home);
-    let mut policy: Policy =
-        toml::from_str(&fs::read_to_string(&o.policy).map_err(|_| "policy unreadable")?)
-            .map_err(|_| "invalid policy")?;
+    let mut policy = load_policy(&o.policy)?;
     if !o.repo.is_absolute() {
         return Err("repo must be an absolute checkout path".into());
     }
@@ -170,7 +174,7 @@ fn decide(
             .map_err(|_| "invalid host facts")?;
         (sample, None, None)
     };
-    let (mut facts, stale_quota) = match sources::facts(
+    let (outcome, windows) = sources::facts(
         env,
         &o.repo,
         sample,
@@ -181,7 +185,8 @@ fn decide(
         now,
         off,
         o.local_quota,
-    )? {
+    )?;
+    let (mut facts, stale_quota) = match outcome {
         sources::FactsOutcome::Ready(facts) => (facts, None),
         sources::FactsOutcome::QuotaStale { reason, facts } => (facts, Some(reason)),
     };
@@ -232,6 +237,21 @@ fn decide(
         }
         // Every tick row names its host so the decision log line stands alone.
         row["host"] = json!(facts.host);
+        if o.live && !o.dry && !off {
+            let ready = || {
+                let implementations = ready["items"].as_array().map_or(0, Vec::len);
+                let reviews = keeper
+                    .and_then(|keeper| keeper.call("snapshot?fmt=json", None).ok())
+                    .map_or(0, |snapshot| super::pool::ready_reviews(&snapshot, running));
+                implementations + reviews
+            };
+            let started = row["slots"].as_u64().unwrap_or(0);
+            match super::pool::record_pace(state, &windows, running, ready, started, now) {
+                Ok(Some(sample)) => row["codex_pool"] = sample,
+                Ok(None) => {}
+                Err(error) => row["codex_pool_sample_error"] = json!(error.kind().to_string()),
+            }
+        }
         row
     };
     if !eligible || !reasons.is_empty() {

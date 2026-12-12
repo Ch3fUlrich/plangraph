@@ -1,5 +1,36 @@
 use super::*;
 
+#[test]
+fn check_fix_review_bound_counts_lines_and_refuses_gate_paths() {
+    let directory = tempfile::tempdir().unwrap();
+    let (host, _, cwd) = super::sandbox_tests::fixture_host(&directory);
+    let commit = |message: &str| {
+        for args in [&["add", "."][..], &["commit", "-qm", message]] {
+            assert!(pg_worker_core::git_test_support::command(&cwd)
+                .args(args)
+                .status()
+                .unwrap()
+                .success());
+        }
+        host.git(&["rev-parse", "HEAD"]).unwrap()
+    };
+    fs::create_dir(cwd.join("tools")).unwrap();
+    let gate = cwd.join("tools/ci_commit_gate.py");
+    let gate_source = include_str!("../../../tools/ci_commit_gate.py");
+    fs::write(&gate, gate_source).unwrap();
+    let accepted = commit("accepted basis");
+    fs::write(cwd.join("small.txt"), "small\n".repeat(10)).unwrap();
+    let small = commit("ten lines");
+    assert!(host.check_fix_within_review(&accepted, &small).unwrap());
+    fs::write(cwd.join("large.txt"), "large\n".repeat(60)).unwrap();
+    let large = commit("sixty lines");
+    assert!(!host.check_fix_within_review(&small, &large).unwrap());
+    fs::write(&gate, format!("{gate_source}\n")).unwrap();
+    let protected = commit("change a protected path");
+    assert!(!host.check_fix_within_review(&large, &protected).unwrap());
+    assert!(host.check_fix_within_review(&large, &small).is_err());
+}
+
 pub(super) fn saved_prompt(host: &Host, head: &str, round: usize) -> String {
     let path = host
         .reviews
@@ -106,8 +137,30 @@ pub(super) fn assert_item_trailers_bound_to_brief(
         host.fast_checks_with_scrub(&wrong, None)
             .unwrap_err()
             .to_string(),
-        format!("commit {wrong}: Plan-Item outside writer brief: plangraph:UNASSIGNED")
+        format!("commit {wrong}: Plan-Item outside writer brief: plangraph:UNASSIGNED. Use typed steer with add_items or correct the trailer in your unpushed commit.")
     );
+    assert!(!host.stamped(&wrong));
+
+    let request = host.record_path.with_file_name("native-request.json");
+    fs::write(&request, "{}").unwrap();
+    let mut writer = json!({"native_request_sha256": crate::native_writer_scope::read_request(&request).unwrap().1});
+    crate::native_writer_scope::record_admission(
+        &mut writer,
+        &crate::native_writer_scope::Admission {
+            decision: "D-1".into(),
+            add_items: vec!["plangraph:UNASSIGNED".into()],
+        },
+    );
+    fs::write(&host.record_path, writer.to_string()).unwrap();
+    host.fast_checks_with_scrub(&wrong, None).unwrap();
+    assert!(host.stamped(&wrong));
+
+    fs::write(&request, r#"{"prompt":"edited"}"#).unwrap();
+    let refused = host
+        .fast_checks_with_scrub(&wrong, None)
+        .unwrap_err()
+        .to_string();
+    assert!(refused.contains("native-request.json changed") && refused.contains("typed steer"));
     assert!(!host.stamped(&wrong));
 }
 
@@ -127,6 +180,9 @@ fn tool_dependent_review_instructions_sit_inside_the_tools_only_block() {
     use super::review::{TOOLS_ONLY_CLOSE, TOOLS_ONLY_OPEN};
     let dir = tempfile::tempdir().unwrap();
     let mut host = Host {
+        cargo_slot: Default::default(),
+        fixture_build: Default::default(),
+        lab: Default::default(),
         repo: dir.path().into(),
         cwd: dir.path().into(),
         run_id: "run-tools".into(),

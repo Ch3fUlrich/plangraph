@@ -1,4 +1,6 @@
 //! New-code language policy. All authority is read from committed revisions.
+mod keeper_collection;
+mod line_policy;
 mod part_entry;
 mod plan_items;
 mod test_sources;
@@ -79,15 +81,29 @@ fn matches(path: &str, pattern: &str) -> bool {
     )
 }
 
+enum BlockedLanguage {
+    Python,
+    Other,
+}
+
+/// Return whether the committed path contains a blocked source language.
 fn blocked(path: &str, revision: &str) -> bool {
-    let suffix = Path::new(path)
-        .extension()
-        .map(|e| format!(".{}", e.to_string_lossy().to_lowercase()));
-    if suffix
-        .as_ref()
-        .is_some_and(|s| BLOCKED.contains(&s.as_str()))
-    {
-        return true;
+    blocked_language(path, revision).is_some()
+}
+
+/// Classify source by its suffix or the interpreter line of its text prefix.
+fn blocked_language(path: &str, revision: &str) -> Option<BlockedLanguage> {
+    if let Some(suffix) = Path::new(path).extension().and_then(|ext| ext.to_str()) {
+        if BLOCKED
+            .iter()
+            .any(|blocked| suffix.eq_ignore_ascii_case(&blocked[1..]))
+        {
+            return Some(if suffix.eq_ignore_ascii_case("py") {
+                BlockedLanguage::Python
+            } else {
+                BlockedLanguage::Other
+            });
+        }
     }
     // Bound the read and terminate git rather than materializing large blobs.
     use std::io::Read;
@@ -98,7 +114,7 @@ fn blocked(path: &str, revision: &str) -> bool {
         .stderr(Stdio::null())
         .spawn()
     else {
-        return false;
+        return None;
     };
     let mut prefix = Vec::new();
     let read = child
@@ -110,16 +126,19 @@ fn blocked(path: &str, revision: &str) -> bool {
     let _ = child.kill();
     let _ = child.wait();
     if read.is_err() || prefix.contains(&0) {
-        return false;
+        return None;
     }
-    let Ok(text) = std::str::from_utf8(&prefix) else {
-        return false;
-    };
-    let line = text.lines().next().unwrap_or("");
-    line.strip_prefix("#!").is_some_and(|s| {
-        Regex::new(r"(?:^|[/\s])(?:python(?:\d+(?:\.\d+)*)?|sh|bash|node)(?:\s|$)")
-            .unwrap()
-            .is_match(s)
+    let text = std::str::from_utf8(&prefix).ok()?;
+    let shebang = text.lines().next()?.strip_prefix("#!")?;
+    let interpreter = Regex::new(r"(?:^|[/\s])(python(?:\d+(?:\.\d+)*)?|sh|bash|node)(?:\s|$)")
+        .unwrap()
+        .captures(shebang)?
+        .get(1)?
+        .as_str();
+    Some(if interpreter.starts_with("python") {
+        BlockedLanguage::Python
+    } else {
+        BlockedLanguage::Other
     })
 }
 
@@ -130,14 +149,19 @@ fn entries(text: &str) -> impl Iterator<Item = (usize, &str)> {
         .filter(|(_, s)| !s.is_empty() && !s.starts_with('#'))
 }
 
-fn run() -> Result<Vec<String>, String> {
-    if env::args().nth(1).as_deref() == Some("--test-sources") {
-        let root = env::args().nth(2).unwrap_or_else(|| ".".into());
-        return test_sources::check(Path::new(&root));
+/// Check language policy over the caller's range using the base's operator index.
+fn run(args: &[String]) -> Result<Vec<String>, String> {
+    if args.first().is_some_and(|arg| arg == "--test-sources") {
+        let root = args.get(1).map_or(".", String::as_str);
+        return test_sources::check(Path::new(root));
     }
-    let mut base = env::var("NEWCODE_BASE").unwrap_or_else(|_| "origin/main".into());
+    // Native writers provide the admitted base through the wrapper's Class-Search pin.
+    // An explicit language-policy base still controls CI and direct invocations.
+    let mut base = env::var("NEWCODE_BASE")
+        .or_else(|_| env::var("CLASS_SEARCH_BASE"))
+        .unwrap_or_else(|_| "origin/main".into());
     let mut head = String::from("HEAD");
-    let mut args = env::args().skip(1);
+    let mut args = args.iter().cloned();
     while let Some(arg) = args.next() {
         match arg.as_str() {
             "--base" => base = args.next().ok_or("--base needs a revision")?,
@@ -176,6 +200,7 @@ fn run() -> Result<Vec<String>, String> {
         .collect();
     let did = Regex::new(r"\bD-[0-9]+\b").unwrap();
     let mut allowed = Vec::new();
+    let mut operator_patterns = Vec::new();
     let mut errors = Vec::new();
     for (number, entry) in entries(&text) {
         let Some((pattern, reason)) = entry
@@ -185,13 +210,16 @@ fn run() -> Result<Vec<String>, String> {
             errors.push(format!("{ALLOWLIST}:{number}: entry needs a glob | reason"));
             continue;
         };
+        let approved = did
+            .find_iter(reason)
+            .any(|m| operators.contains(&m.as_str()));
+        if approved {
+            operator_patterns.push(pattern.trim());
+        }
         let count = counts.entry(entry).or_default();
         if *count > 0 {
             *count -= 1;
-        } else if !did
-            .find_iter(reason)
-            .any(|m| operators.contains(&m.as_str()))
-        {
+        } else if !approved {
             errors.push(format!("{ALLOWLIST}:{number}: added entry needs an OPERATOR D-id from base {INDEX}; D-5840 and D-5830 do not count"));
         }
         allowed.push(pattern.trim());
@@ -222,6 +250,18 @@ fn run() -> Result<Vec<String>, String> {
             errors.push(format!("FAIL {path}: new code must be Rust (D-4691); blocked suffixes: {}; Python/shell/Node shebangs are also blocked", BLOCKED.join(", ")));
         }
     }
+    errors.extend(line_policy::check(
+        old,
+        head,
+        &operators,
+        &operator_patterns,
+    )?);
+    errors.extend(pg_worker_core::retired::regressions(
+        Path::new("."),
+        old,
+        head,
+    )?);
+    errors.extend(keeper_collection::regressions(Path::new("."), old, head)?);
     Ok(errors)
 }
 
@@ -339,6 +379,25 @@ fn later_class_search(
     Ok(matches.trim() == sha)
 }
 
+/// Run the native fast-check policy sequence using one Cargo-built executable.
+fn fast_check(args: &[String]) -> Result<Vec<String>, String> {
+    let [flag, base] = args else {
+        return Err("--fast-check needs --base REV".into());
+    };
+    if flag != "--base" {
+        return Err("--fast-check needs --base REV".into());
+    }
+    let diagnostics = test_sources::check(Path::new("."))?;
+    if !diagnostics.is_empty() {
+        return Ok(diagnostics);
+    }
+    let diagnostics = run(args)?;
+    if !diagnostics.is_empty() {
+        return Ok(diagnostics);
+    }
+    class_search(&["--range".into(), base.clone()])
+}
+
 fn main() {
     let args: Vec<_> = env::args().skip(1).collect();
     let result = if args
@@ -350,8 +409,10 @@ fn main() {
         part_entry::run(&args[1..]).map_err(|e| format!("part-entry: {e}"))
     } else if args.first().is_some_and(|arg| arg == "--class-search") {
         class_search(&args[1..])
+    } else if args.first().is_some_and(|arg| arg == "--fast-check") {
+        fast_check(&args[1..])
     } else {
-        run()
+        run(&args)
     };
     let advisory = args
         .first()

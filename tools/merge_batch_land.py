@@ -13,6 +13,7 @@ from pathlib import Path
 
 from merge_batch_build import (
     check_landed_parts, cmd_consumed, exclude_consumed, frozen_landing, in_history, landing_journal, landing_lease, landing_mode_of,
+    LandingJournalUnavailable, landing_preconditions,
     landing_report, main_tip, prepare_train, read_verified_merge, record_part_cost, record_stage,
     require_tested_ff_evidence, require_train, run_timing_import, seats_acknowledged, wait_marked_merged,
 )
@@ -20,7 +21,8 @@ from merge_batch_util import (landing_now, landing_batch_key, keeper_landing_con
                               TESTED_FF, REMOTE, MergeBatchError, add_label, all_states, drop_state, first_line, gh,
                               gh_json, git, load_state, orphan_names, save_state, short, update_pr, worktrees,
                               batch_workflow_gate, keeper_migration, part_review, run, write_landing, write_landing_records,
-                              close_merged_items, active_train, go_key_block, part_items, train_keys, non_test_tests_run)
+                              close_merged_items, active_train, go_key_block, part_items, train_keys, non_test_tests_run,
+                              plangraph_command)
 from merge_batch_plan import cleanup_landed, hold_lane_refs, writers_stopped, windows_commands, windows_gate, windows_needed, windows_report, windows_script, workflow_attempt_jobs
 
 #: gh pr checks buckets that satisfy a required check (a skipped required check passes on GitHub too).
@@ -39,11 +41,18 @@ JOB_DISPLAY = {
     "rust-worker": "Rust worker crate: fmt, clippy, tests",
     "rust-spike": "Rust replay spike tests", "ci-gate": "ci-gate",
 }
+# Workflow jobs that run but are no landing requirement: the README container job needs Docker Hub and
+# PyPI. Neither its absence (runs of older heads) nor its verdict holds a landing back.
+OPTIONAL_JOBS = {"readme-clean": "Clean container: README 15-minute path"}
 # Sharded job id -> display name prefix; the shard suffix is " (shard N of M)", N from 1.
 SHARD_DISPLAY = {
-    "pytest": "Python tests, SQLite keeper",
+    "pytest": "Python tests, general",
     "pytest-postgres": "Python tests, Postgres keeper: contract and storage",
     "rust-test": "Rust workspace tests",
+}
+PUSH_PYTEST_STEP = {
+    "pytest": "pytest (affected_tests.py run)",
+    "pytest-postgres": "pytest (affected_tests.py run, contract suite + keeper storage tests on Postgres)",
 }
 
 
@@ -53,7 +62,10 @@ def job_named(seen, key: str) -> bool:
 
 def shard_named(seen, suite: str, index: int) -> bool:
     """True when shard *index* (0-based) of *suite* ran, under the old or the new name."""
-    pattern = re.compile(re.escape(SHARD_DISPLAY[suite]) + rf" \(shard {index + 1} of \d+\)")
+    display = re.escape(SHARD_DISPLAY[suite])
+    if suite == "pytest":
+        display = f"(?:{display}|{re.escape('Python tests, SQLite keeper')})"
+    pattern = re.compile(display + rf" \(shard {index + 1} of \d+\)")
     return f"{suite} ({index})" in seen or any(pattern.fullmatch(name) for name in seen)
 #: Every bucket gh prints; any other word is unknown, and unknown is never green.
 BUCKETS = ("pass", "fail", "pending", "skipping", "cancel")
@@ -129,8 +141,25 @@ def cmd_push(args):
     active = active_train(st, head)
     if not active["merged"]:
         raise MergeBatchError("no parts remain in the train")
-    started = landing_now()
     if keeper_landing_configured():
+        parts, problems = [], []
+        for rec in active["merged"]:
+            try:
+                keys = part_items(active, rec, require_keys=False)
+            except MergeBatchError as exc:
+                problems.append(str(exc))
+                keys = set()
+            parts.append(dict(pr=rec["pr"], head=rec["head"], items=sorted(keys),
+                              review_runs={k: v for k, v in (rec.get("review_runs") or {}).items() if k in keys}))
+        mig = landing_preconditions(active, parts, [(st["base_head"], head)], problems)
+    else:
+        mig = keeper_migration(active)
+    started = landing_now()
+    journal = keeper_landing_configured()
+    if journal and not shutil.which(plangraph_command()):
+        print("keeper landing journal unavailable: plangraph executable not found; push will continue", file=sys.stderr)
+        journal = False
+    if journal:
         os.environ.update(PG_LANDING_REPO=st["repo"], PG_LANDING_BATCH=landing_batch_key(st),
                           PG_LANDING_STAGE_HEAD=head)
     if not st.get("pr"):
@@ -138,10 +167,9 @@ def cmd_push(args):
     workflow = Path(wt, ".github/workflows/tests.yml")
     if workflow.is_file():   # a red Windows run refuses the push before anything leaves the machine
         windows_gate(st, workflow.read_text(encoding="utf-8"))
-    mig = keeper_migration(active)
     body_text = render_body(active) if mig is None else render_body(active, migration=mig)
     git("push", REMOTE, f"refs/heads/{st['branch']}:refs/heads/{st['branch']}", cwd=wt)
-    if keeper_landing_configured():
+    if journal:
         record_stage(st["repo"], landing_batch_key(st), "push", head, started)
     title = f"batch {st['name']}: " + " ".join(f"#{rec['pr']}" for rec in active["merged"])
     with tempfile.TemporaryDirectory() as tmp:
@@ -166,9 +194,12 @@ def cmd_push(args):
     run_id = args.ci_run or ((st.get("ci") or {}).get("id") if previous_head == head else None)
     st["ci"] = None  # never keep CI evidence across a new pushed head or a failed lookup
     save_state(st)
-    if keeper_landing_configured():
-        with landing_lease(st["repo"]) as lease:
-            prepare_train(dict(st, merged=active["merged"]), lease)
+    if journal:
+        try:
+            with landing_lease(st["repo"]) as lease:
+                prepare_train(dict(st, merged=active["merged"]), lease)
+        except LandingJournalUnavailable as exc:
+            print(f"keeper landing journal unavailable for pushed batch {st['name']}: {exc}", file=sys.stderr)
     if run_id:
         ci = gh_json("run", "view", str(run_id), "--repo", st["repo"], "--json",
                      "databaseId,headSha,status,conclusion,displayTitle,event,attempt,workflowName")
@@ -257,6 +288,7 @@ def require_green(repo, number, names):
 
 def full_job_problems(jobs):
     """Require every full-workflow job and shard to finish successfully."""
+    jobs = [j for j in jobs if j["name"] not in OPTIONAL_JOBS and j["name"] not in OPTIONAL_JOBS.values()]
     seen = {j["name"] for j in jobs}
     missing = {key for key in JOB_DISPLAY if not job_named(seen, key)}
     missing.update(f"{suite} (shard {i + 1})" for suite in SHARD_DISPLAY for i in range(3)
@@ -266,12 +298,21 @@ def full_job_problems(jobs):
     return [*(f"{n}=missing" for n in sorted(missing)), *bad]
 
 
+def push_pytest_problems(jobs):
+    """Require the push runner's step to succeed on every full Python shard of this attempt."""
+    return [f"{job['name']}: missing successful push pytest runner step {expected!r}"
+            for job in jobs for suite, expected in PUSH_PYTEST_STEP.items()
+            if any(shard_named({job["name"]}, suite, index) for index in range(3))
+            and not any(step.get("name") == expected and step.get("status") == "completed"
+                        and step.get("conclusion") == "success" for step in job.get("steps") or ())]
+
+
 def require_full_run(repo, head, branch, batch_key=None):
     """Use Actions evidence at the batch SHA, independent of branch protection/--checks.
 
     A pull request run proves the full suite when every full-workflow job ran. A run that reused a
     verified workflow_dispatch full run on the same head skips the heavy suites, so that dispatch
-    (green with the whole job set) is accepted in its place."""
+    (green with the whole job set) is accepted in its place. Both must use the push runner."""
     endpoint = f"repos/{repo}/actions"
 
     def runs(event):
@@ -303,7 +344,8 @@ def require_full_run(repo, head, branch, batch_key=None):
     run, attempt, problems = None, 1, None
     for candidate in candidates:
         candidate_attempt = candidate.get("run_attempt", 1)
-        candidate_problems = full_job_problems(jobs_for(candidate_attempt, candidate["id"]))
+        jobs = jobs_for(candidate_attempt, candidate["id"])
+        candidate_problems = full_job_problems(jobs) + push_pytest_problems(jobs)
         if not candidate_problems:
             run, attempt, problems = candidate, candidate_attempt, []
             break
@@ -493,7 +535,7 @@ def _merge_subject(number, title, custom):
 def prepare_landing_docs(number, base, merge):
     root = git("rev-parse", "--show-toplevel").stdout.strip()
     flags = ["--repo-dir", root, "--train", str(number), "--base", base, "--merge", merge]
-    result = run(["plangraph", "land-train", "fold-docs", *flags], timeout=120)
+    result = run([plangraph_command(), "land-train", "fold-docs", *flags], timeout=120)
     sys.stderr.write(result.stdout + result.stderr)
 
 
@@ -537,18 +579,22 @@ def settle_train(train, lease, st=None, *, wait=0, allow_open=False):
                 print(f"train #{number} docs fold failed: {exc}", file=sys.stderr)
             for part in landed:
                 print(f"MERGED {part['pr']} {merge} {','.join(part['items']) or '-'}")
+        elif step == "deploy":
+            # What the train merged installs and gets its deploy rows before its items close. A failed first run
+            # of an applied deploy stops settlement here; a rerun resumes at this journaled step.
+            deploy = os.environ.get("PG_LAND_DEPLOY")
+            result = run([plangraph_command(), "land-train", "deploy-train", "--base", train["base"], "--merge", merge, "--train-head",
+                          train["head"]], ok=(0,) if deploy == "apply" else None, timeout=3600)
+            sys.stderr.write(result.stdout + result.stderr)
+            receipt["deploy"] = {"outcome": {"apply": "applied", "off": "skipped"}.get(deploy, "dry-run")}
         elif step == "close_parts":
             if mode == TESTED_FF and not seats_acknowledged():
                 raise MergeBatchError(f"train #{number} settlement requires PG_MERGE_CLOSE_REQUIRE_SEATS=off (or false, 0)")
-            # What the train merged installs and gets its deploy rows before its items close (dry run unless apply).
-            result = run(["plangraph", "land-train", "deploy-train", "--base", train["base"], "--merge", merge, "--train-head",
-                          train["head"]], ok=(0,) if os.environ.get("PG_LAND_DEPLOY") == "apply" else None, timeout=3600)
-            sys.stderr.write(result.stdout + result.stderr)
-            result = run(["plangraph", "merge-close"], timeout=330)
+            result = run([plangraph_command(), "merge-close"], timeout=330)
             sys.stderr.write(result.stdout + result.stderr)
         elif step == "host_sync":
             started = landing_now()
-            result = run(["plangraph", "landing", "verify-hosts", repo, merge], timeout=600)
+            result = run([plangraph_command(), "landing", "verify-hosts", repo, merge], timeout=600)
             receipt["verification"] = json.loads(result.stdout)["verified"]
             sys.stderr.write(result.stdout)
             record_stage(repo, train["batch_key"], "host_sync", merge, started)
@@ -625,6 +671,7 @@ def land_with_lease(args, lease, st, mode):
         record_reruns(repo, number, reruns)
         if mode == TESTED_FF:
             require_tested_ff_evidence(st)
+        if git("ls-tree", "--name-only", st["base_head"], "--", "deploy/manifest.toml", cwd=st["worktree"]).stdout.strip(): run([plangraph_command(), "land-train", "deploy-guard", "--repo", st["worktree"], "--base", st["base_head"], "--refresh", "yes"], timeout=180)
         if lease:
             main = gh_json("api", f"repos/{repo}/git/ref/heads/main")
             if (main.get("object") or {}).get("sha") != st["base_head"]:
@@ -797,6 +844,29 @@ def cmd_review(args):
     return 0
 
 
+def deploy_plan_report(st, head):
+    """The `deploy: ...` GO-REQ field from `land-train deploy-plan`, empty when no host registry is configured.
+
+    A target whose install dry run fails is filed as a blocker item (keeper define) and named here.
+    """
+    hosts = os.environ.get("PG_LAND_DEPLOY_HOSTS")
+    if not hosts:
+        return ""
+    with tempfile.TemporaryDirectory() as tmp:
+        blockers = Path(tmp) / "blockers.json"
+        result = run([plangraph_command(), "land-train", "deploy-plan", "--repo", st["worktree"], "--base", st["base_head"],
+                      "--head", head, "--hosts", hosts, "--probe", "hosts", "--blockers-out", str(blockers)], timeout=600)
+        lines = result.stdout.splitlines()
+        deploy = next((line for line in lines if line.startswith("deploy: ")), "deploy: none")
+        keys = [line[len("blocker "):].split(": ", 1)[0] for line in lines if line.startswith("blocker ")]
+        define = os.environ.get("PG_LAND_KEEPER_L1", "").split()
+        if define[:1] == ["plangraph"]:
+            define[0] = plangraph_command()
+        if keys and define and blockers.exists():
+            run([*define, "define", "--file", str(blockers)], timeout=120)
+    return deploy + (f" blockers [{','.join(keys)}]" if keys else "")
+
+
 def cmd_go_req(args):
     st = load_state(args.name)
     if st["status"] != "pushed" or not st.get("pr") or not st.get("base_head"):
@@ -832,7 +902,7 @@ def cmd_go_req(args):
     timeline = f"timeline: {summary}; " if summary else ""
     line = (f"GO-REQ #{st['pr']} {st['repo']} head {head}; diff stat: {stat}; parts: " + "; ".join(parts) +
             f"; CI run {ci['id']} state={ci['state']} conclusion={ci['conclusion']}; "
-            f"{go_key_block(active)}; {timeline}{migration}PLAN {plan} conforms={'no' if deviations else 'yes'} deviations={deviation}"
+            f"{go_key_block(active)}; {deploy_plan_report(st, head) + '; ' if os.environ.get('PG_LAND_DEPLOY_HOSTS') else ''}{timeline}{migration}PLAN {plan} conforms={'no' if deviations else 'yes'} deviations={deviation}"
             + (f"; {windows_report(st, head)}" if windows_report(st, head) else ""))
     if keeper_landing_configured() and st.get("go_requested_head") != head:
         st.update(go_requested_head=head, go_requested_at_ms=landing_now())

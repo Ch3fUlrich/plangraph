@@ -44,6 +44,31 @@ pub(super) fn mark_process(record: &mut Value) {
     }
 }
 
+/// Choose the last green alpha run base unless the card justifies a pinned alternative.
+fn writer_base(record: &Value, card: &Value) -> Result<String, String> {
+    const GOOD: &str = "refs/heads/alpha-good";
+    let Some(base) = record["base_ref"].as_str() else {
+        return Ok(GOOD.into());
+    };
+    // The transport rewrites a pinned source checkout to a content-addressed placement ref.
+    let placement = base
+        .strip_prefix("refs/heads/plangraph-placement/")
+        .is_some_and(|name| name.len() == 32 && name.bytes().all(|byte| byte.is_ascii_hexdigit()))
+        && card["lane_admitted"] == true;
+    if matches!(base, GOOD | "refs/heads/alpha")
+        || placement
+        || card["base_reason"]
+            .as_str()
+            .is_some_and(|why| !why.trim().is_empty())
+    {
+        Ok(base.into())
+    } else {
+        Err(format!(
+            "native writer: non-alpha base_ref {base} requires base_reason"
+        ))
+    }
+}
+
 impl Host {
     pub(super) fn from_request(
         request: &Value,
@@ -62,6 +87,9 @@ impl Host {
             .map(PathBuf::from)
             .unwrap_or_else(|| cwd.join("reviews"));
         Ok(Self {
+            cargo_slot: Default::default(),
+            #[cfg(test)]
+            fixture_build: Default::default(),
             repo: PathBuf::from(record["repo"].as_str().ok_or("repo missing")?),
             run_id: record["run_id"]
                 .as_str()
@@ -69,9 +97,13 @@ impl Host {
                 .ok_or("invalid run id")?
                 .into(),
             cwd,
+            lab: Default::default(),
             reviews,
             record_path,
-            base_ref: record["base_ref"].as_str().unwrap_or("").into(),
+            base_ref: record["base_ref"]
+                .as_str()
+                .unwrap_or("refs/heads/alpha-good")
+                .into(),
             tool_path: record["tool_path"]
                 .as_str()
                 .ok_or("tool PATH missing")?
@@ -92,12 +124,19 @@ impl Host {
     pub(super) fn configure(&mut self, request: &Value) -> Result<(), String> {
         crate::card_sandbox::refuse(&request["card"])?;
         super::check_push_ref(&request["card"])?;
+        self.configure_lab(&request["card"])?;
         self.brief = pg_spawnd::batch_writer_brief::render_in(
             request["prompt"].as_str().ok_or("prompt missing")?,
             // A fresh launch renders before its worktree exists: the host repository is the checkout.
             &self.repo,
         )?
         .into_owned();
+        if let Some(files) = request["card"]["files"].as_array() {
+            let paths = files.iter().filter_map(Value::as_str).collect::<Vec<_>>();
+            let required =
+                pg_spawnd::batch_writer_brief::named_tests(&self.repo, &self.repo, &paths)?;
+            pg_spawnd::batch_writer_brief::include_required_tests(&mut self.brief, &required)?;
+        }
         self.effort = writer_effort(&request["card"])?;
         self.review_override = super::review_route::review_override(&request["card"])?;
         Ok(())
@@ -111,7 +150,8 @@ pub(crate) fn execute(args: Vec<String>) -> Result<(), String> {
     let [request_path] = args.as_slice() else {
         return Err("native-writer requires a private request file".into());
     };
-    let request = read_record(Path::new(request_path))?;
+    let (request, request_digest) =
+        crate::native_writer_scope::read_request(Path::new(request_path))?;
     let record_path = PathBuf::from(
         request["record_path"]
             .as_str()
@@ -121,6 +161,7 @@ pub(crate) fn execute(args: Vec<String>) -> Result<(), String> {
     #[cfg(target_os = "linux")]
     super::batch_steps::refuse_legacy(&record_path)?;
     let mut record = request["record"].clone();
+    record["native_request_sha256"] = json!(request_digest);
     let directory = record_path.parent().ok_or("record directory missing")?;
     if let Err(reason) = crate::card_sandbox::refuse(&request["card"]) {
         // No disk is selected for a card that is refused: the terminal record names the sandbox.
@@ -187,7 +228,9 @@ pub(crate) fn resume_saved(args: Vec<String>) -> Result<(), String> {
         .parent()
         .ok_or("writer record directory missing")?
         .join("native-request.json");
-    let request: Value = read_record(&request_path)?;
+    let _supervisor = crate::writer_control::supervisor_guard(record)?;
+    let prior = read_record(record)?;
+    let request = crate::native_writer_scope::read_verified_request(&prior, &request_path)?;
     let requested = request["record_path"]
         .as_str()
         .ok_or("writer request record path missing")?;
@@ -199,10 +242,7 @@ pub(crate) fn resume_saved(args: Vec<String>) -> Result<(), String> {
     {
         return Err("saved writer request names another record".into());
     }
-    let _supervisor = crate::writer_control::supervisor_guard(record)?;
-    // Before `take_resume` persists the landing resume and removes landing-stop.json.
     crate::card_sandbox::refuse(&request["card"])?;
-    let prior = read_record(record)?;
     #[cfg(target_os = "linux")]
     super::batch_steps::check_legacy(&prior)?;
     let placement = cargo_admission(prior.get("cargo_build"), true)?;
@@ -246,10 +286,37 @@ fn execute_request(request: &Value, mut record: Value) -> Result<(), String> {
             record[field] = json!(path);
         }
     }
+    host.bind_writer_artifact_paths(&mut record);
+    match writer_base(&record, &request["card"]) {
+        Ok(base) => host.base_ref = base,
+        Err(reason) => {
+            record["status"] = json!("refused");
+            record["exit_code"] = json!(5);
+            record["reason"] = json!(reason);
+            return host.save(&record);
+        }
+    }
     host.save(&record)?;
     let brief = host.brief.clone();
     native_writer::run(&mut host, record, &brief);
     Ok(())
+}
+
+#[cfg(test)]
+#[test]
+fn writer_base_defaults_to_green_alpha_and_requires_a_reason_for_main() {
+    assert_eq!(
+        writer_base(&json!({}), &json!({})).unwrap(),
+        "refs/heads/alpha-good"
+    );
+    let main = json!({"base_ref": "refs/heads/main"});
+    assert!(writer_base(&main, &json!({}))
+        .unwrap_err()
+        .contains("requires base_reason"));
+    assert_eq!(
+        writer_base(&main, &json!({"base_reason": "repair green alpha"})).unwrap(),
+        "refs/heads/main"
+    );
 }
 
 fn read_prompt(path: &Path) -> Result<String, String> {
@@ -280,10 +347,26 @@ impl ResumeMode<'_> {
     }
 }
 
+/// Resume the saved session once the owning supervisor has ended and its worktree is available.
 fn reopen(state: &Path, id: &str, mode: ResumeMode<'_>) -> Result<Value, String> {
     let directory = run_dir(state, id).map_err(|_| "unknown run id")?;
     let path = directory.join("record.json");
-    let _owner = crate::writer_control::supervisor_guard(&path)?;
+    let _owner = crate::writer_control::supervisor_guard(&path).map_err(|reason| {
+        let active = read_record(&path).unwrap_or(Value::Null);
+        let lane = active["batch_key"]
+            .as_str()
+            .or(active["item_key"].as_str())
+            .unwrap_or(id);
+        let session = active["session_id"].as_str().unwrap_or("unknown");
+        let reviewed = active["review"]["head"].as_str().unwrap_or("unknown");
+        let current = active["cwd"]
+            .as_str()
+            .and_then(|cwd| pg_spawnd::head_gate::git(Path::new(cwd), &["rev-parse", "HEAD"]).ok());
+        format!(
+            "{reason}: lane {lane}, session {session}, reviewed head {reviewed}, actual head {}",
+            current.as_deref().unwrap_or("unknown")
+        )
+    })?;
     let mut record = read_record(&path)?;
     #[cfg(target_os = "linux")]
     super::batch_steps::check_legacy(&record)?;
@@ -301,8 +384,10 @@ fn reopen(state: &Path, id: &str, mode: ResumeMode<'_>) -> Result<Value, String>
             return Ok(record);
         }
     }
-    if !matches!(record["status"].as_str(), Some("completed" | "failed"))
-        || !record["ended"].is_number()
+    if !matches!(
+        record["status"].as_str(),
+        Some("completed" | "failed" | "cancelled")
+    ) || !record["ended"].is_number()
         || record["survivors"]
             .as_array()
             .is_some_and(|rows| !rows.is_empty())
@@ -314,7 +399,8 @@ fn reopen(state: &Path, id: &str, mode: ResumeMode<'_>) -> Result<Value, String>
         .filter(|s| !s.is_empty())
         .ok_or("run has no Codex session")?
         .to_owned();
-    let request = read_record(&directory.join("native-request.json"))?;
+    let request_path = directory.join("native-request.json");
+    let request = crate::native_writer_scope::read_verified_request(&record, &request_path)?;
     if request["record"]["run_id"] != id {
         return Err("native request belongs to another run".into());
     }
@@ -323,9 +409,21 @@ fn reopen(state: &Path, id: &str, mode: ResumeMode<'_>) -> Result<Value, String>
         return Err("native request belongs to another host".into());
     }
     let mut host = Host::from_request(&request, &record, path)?;
+    if !host.cwd.is_dir() {
+        return Err("native writer worktree is gone".into());
+    }
     host.configure(&request)?;
     let head = host.head()?;
-    if record["final_head"] != head {
+    if let Some(reviewed) = record["review"]["head"]
+        .as_str()
+        .filter(|_| record["review"]["verdict"] == "REQUEST_CHANGES")
+    {
+        native_writer::verify_round_head(&mut host, &record, &session, reviewed)
+            .map_err(|(_, reason)| reason)?;
+    }
+    // Cancellation can stop the supervisor before it records the worktree's HEAD.
+    let cancelled_without_head = record["status"] == "cancelled" && record["final_head"].is_null();
+    if !cancelled_without_head && record["final_head"] != head {
         return Err("native worktree HEAD differs from the ended run".into());
     }
     let placement = cargo_admission(record.get("cargo_build"), true)?;
@@ -335,10 +433,34 @@ fn reopen(state: &Path, id: &str, mode: ResumeMode<'_>) -> Result<Value, String>
             native_writer::DISK_FLOOR_GB
         ));
     }
+    let recheck = match &mode {
+        #[cfg(unix)]
+        ResumeMode::Request(request, _) => request.recheck,
+        ResumeMode::PromptFile(_) => false,
+    };
     let prompt = match &mode {
         ResumeMode::PromptFile(path) => read_prompt(path)?,
         #[cfg(unix)]
-        ResumeMode::Request(request, _) => request.prompt.clone(),
+        ResumeMode::Request(request, _) => {
+            match crate::native_writer_scope::admit(
+                state,
+                &record,
+                &request.add_items,
+                request.decision.as_deref(),
+            )? {
+                Some(grant) => {
+                    let prompt = format!(
+                        "{}\nAuthorized by {}: {}.",
+                        request.prompt,
+                        grant.decision,
+                        grant.add_items.join(", ")
+                    );
+                    crate::native_writer_scope::record_admission(&mut record, &grant);
+                    prompt
+                }
+                None => request.prompt.clone(),
+            }
+        }
     };
     let log_offset = fs::metadata(directory.join("native.log"))
         .map_err(|e| format!("native session log unavailable: {e}"))?
@@ -371,9 +493,11 @@ fn reopen(state: &Path, id: &str, mode: ResumeMode<'_>) -> Result<Value, String>
     host.save(&record)?;
     #[cfg(unix)]
     mode.acknowledge(&record);
-    Ok(native_writer::run_resume(
-        &mut host, record, &session, &prompt,
-    ))
+    Ok(if recheck {
+        native_writer::run_recheck(&mut host, record)
+    } else {
+        native_writer::run_resume(&mut host, record, &session, &prompt)
+    })
 }
 
 #[cfg(unix)]

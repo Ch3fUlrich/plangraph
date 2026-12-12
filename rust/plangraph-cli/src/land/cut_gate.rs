@@ -259,29 +259,45 @@ pub fn check(
         resolve("cut-check", repo, head)?,
     );
     let checkout = git::Checkout::new(repo, &head)?;
+    with_gate(checkout.path(), &base, python, |pinned| {
+        check_pinned(pinned, &base, &head)
+    })
+}
+
+/// Materialize the base's gate once for preflight and final verification in the same private clone.
+pub(super) fn with_gate<T>(
+    checkout: &Path,
+    base: &str,
+    python: &dyn Fn() -> Command,
+    run: impl FnOnce(&PinnedGate<'_>) -> Result<T, String>,
+) -> Result<T, String> {
     // The gate script is the base object's own, written outside the checkout.
     let scratch = tempfile::tempdir().map_err(|e| e.to_string())?;
     let gate = scratch.path().join("ci_commit_gate.py");
     std::fs::write(
         &gate,
         git::bytes(
-            checkout.path(),
+            checkout,
             &["show", &format!("{base}:tools/ci_commit_gate.py")],
         )?,
     )
     .map_err(|e| e.to_string())?;
-    let pinned = PinnedGate {
+    run(&PinnedGate {
         gate: &gate,
-        checkout: checkout.path(),
+        checkout,
         python,
-    };
-    for c in git::commits(checkout.path(), &format!("{base}..{head}"))? {
-        scan_commit(&pinned, &c, false)?;
+    })
+}
+
+/// Run the scanner and the base's gate over the exact objects that will be published.
+pub(super) fn check_pinned(pinned: &PinnedGate, base: &str, head: &str) -> Result<(), String> {
+    for c in git::commits(pinned.checkout, &format!("{base}..{head}"))? {
+        scan_commit(pinned, &c, false)?;
     }
     let out = pinned
         .command()
-        .arg(&gate)
-        .args(["check", "--base", &base, "--head", &head])
+        .arg(pinned.gate)
+        .args(["check", "--base", base, "--head", head])
         .output()
         .map_err(|e| format!("commit gate unavailable: {e}"))?;
     if out.status.success() {
@@ -293,6 +309,21 @@ pub fn check(
             String::from_utf8_lossy(&out.stderr)
         ))
     }
+}
+
+/// Both cut modes take authority from the pinned base and refuse caller-supplied grants.
+pub(super) fn reject_overrides(cmd: &str, flags: &BTreeMap<String, String>) -> Result<(), String> {
+    for flag in ["grants", "gate-edits"] {
+        if flags.contains_key(flag) {
+            return Err(grants_refused(cmd, flag));
+        }
+    }
+    if flags.contains_key("gate") {
+        return Err(format!(
+            "{cmd}: --gate is not accepted; the gate is read from the base commit"
+        ));
+    }
+    Ok(())
 }
 
 /// `cut-check --repo DIR --base REV --head REV`. The commit gate is `tools/ci_commit_gate.py` of the base
@@ -308,16 +339,7 @@ pub fn run_cli(
             .cloned()
             .ok_or_else(|| format!("{CMD}: missing --{k}"))
     };
-    for flag in ["grants", "gate-edits"] {
-        if flags.contains_key(flag) {
-            return Err(grants_refused(CMD, flag));
-        }
-    }
-    if flags.contains_key("gate") {
-        return Err(format!(
-            "{CMD}: --gate is not accepted; the gate is read from the base commit"
-        ));
-    }
+    reject_overrides(CMD, flags)?;
     check(
         &PathBuf::from(need("repo")?),
         &need("base")?,

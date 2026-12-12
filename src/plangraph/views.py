@@ -295,6 +295,7 @@ def ready(items, project=None, ub=None, owner=None, agent=False, *, dependencies
             return all(idx.get(d, {}).get("state") == "done" for d in _deps(it))
     out = [it for it in items
            if _state(it) == "open"
+           and not it.get("merged_on_default")
            and (project is None or it.get("project") == project)
            and (owner is None or it.get("owner") == owner)
            and not (agent and (it.get("operator") or it.get("kind") in OPERATOR_KINDS))

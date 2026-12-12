@@ -1,15 +1,55 @@
-//! The navigation index a writer turn gets: built by `pg-ctx nav-build --commit` for the
-//! admitted base and named in the run record before the turn starts.
+//! The worktree's default navigation index is built for the admitted base and named in
+//! the run record before the writer turn starts.
 use serde_json::{json, Value};
 use std::io::ErrorKind;
-use std::process::{Command, Stdio};
+use std::process::{Command, Output, Stdio};
 
 /// Prefix of the run reason when the index for the admitted commit could not be built.
 pub(crate) const CONTEXT_REFUSED: &str = "context_refused";
 
-/// Run `command` (a `pg-ctx nav-build --commit <commit>` invocation) and return the record
-/// entry naming the index and its commit. `None` when the host has no `pg-ctx` installed.
-pub(crate) fn build_index(mut command: Command, commit: &str) -> Result<Option<Value>, String> {
+/// Build the default index from a prepared `nav-build --commit` command, retrying
+/// the pinned form and recording a warning for an older pg-ctx.
+pub(crate) fn build_default_index(
+    command: impl Fn() -> Command,
+    commit: &str,
+) -> Result<Option<Value>, String> {
+    let mut preferred = command();
+    preferred.arg("--default");
+    let Some(output) = run_build(preferred)? else {
+        return Ok(None);
+    };
+    if !output.status.success() && legacy_usage(&output.stderr) {
+        let mut index = build_index(command(), commit)?;
+        if let Some(index) = &mut index {
+            index["warning"] = json!(
+                "pg-ctx does not support --default. Use pg-ctx nav with --commit and --index."
+            );
+        }
+        return Ok(index);
+    }
+    parse_report(output, commit).map(Some)
+}
+
+/// Recognize the old CLI's usage text. Other failures still refuse writer admission.
+fn legacy_usage(stderr: &[u8]) -> bool {
+    String::from_utf8_lossy(stderr).lines().any(|line| {
+        let line = line.trim();
+        let usage = line.strip_prefix("pg-ctx: ").unwrap_or(line);
+        usage.starts_with("usage: pg-ctx ")
+            && usage.contains("nav-build")
+            && !usage.contains("--default")
+    })
+}
+
+/// Run the legacy pinned form, returning None when pg-ctx is missing.
+fn build_index(command: Command, commit: &str) -> Result<Option<Value>, String> {
+    run_build(command)?
+        .map(|output| parse_report(output, commit))
+        .transpose()
+}
+
+/// Capture the builder's exit and both streams without reading the writer's stdin.
+fn run_build(mut command: Command) -> Result<Option<Output>, String> {
     command
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
@@ -19,9 +59,14 @@ pub(crate) fn build_index(mut command: Command, commit: &str) -> Result<Option<V
         Err(error) if error.kind() == ErrorKind::NotFound => return Ok(None),
         Err(error) => return Err(format!("pg-ctx: {error}")),
     };
-    let output = child
+    child
         .wait_with_output()
-        .map_err(|error| format!("pg-ctx: {error}"))?;
+        .map(Some)
+        .map_err(|error| format!("pg-ctx: {error}"))
+}
+
+/// Bind the build report to the admitted commit in either CLI version.
+fn parse_report(output: Output, commit: &str) -> Result<Value, String> {
     if !output.status.success() {
         return Err(format!(
             "pg-ctx nav-build failed ({}): {}",
@@ -38,11 +83,11 @@ pub(crate) fn build_index(mut command: Command, commit: &str) -> Result<Option<V
             report["index_commit"]
         ));
     }
-    Ok(Some(json!({
+    Ok(json!({
         "index_identity": identity,
         "index_commit": commit,
         "index": report["index"],
-    })))
+    }))
 }
 
 /// Build the index for the record's `base_sha` and save it in the record before a writer

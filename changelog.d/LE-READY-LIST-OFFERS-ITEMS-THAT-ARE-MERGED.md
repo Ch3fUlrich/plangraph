@@ -1,0 +1,1 @@
+- Count already merged items in `pg ready`, expose their default-branch delivery in Keeper snapshots, and list their latest close refusal in `pg close-pending`. Deploy the Keeper and CLI updates together.

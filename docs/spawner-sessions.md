@@ -123,3 +123,26 @@ denies non-resume `claude --bg` / `--background` invocations in Bash
 unconditionally under rule D-158 (requiring a UUID or hex id for `--resume`/`-r`
 and no `-n`/`--name`, while keeping `claude -p`/`--print`, `claude --resume`,
 `claude agents` and `claude stop` allowed).
+
+## Watchdog writer identity
+
+`pg-spawnd session watchdog-writer-spec WRITER_NAME SESSION_ID CWD` reads the
+record in `launch/sessions/WRITER_NAME.json` for an observed numbered writer.
+The JSON response returns the matching `spec` or `null` if the file is missing,
+unreadable, or its session identity or working directory differs. For either
+result the response sets `allow_younger_replacement` to `false` because
+numbered writer sessions run in parallel. The watchdog and status wrappers
+can use this lookup for writer rows.
+
+## Stalled required sessions
+
+The context watchdog calls `pg-spawnd session-lifecycle watch-stalled` on each
+beat. A required local session with a live process, a pending tool call and
+no transcript record for 30 minutes raises a `STALLED` alert through the
+session-lifecycle inbox and owner notification path. The alert names the tool.
+The same transcript position alerts once.
+
+The numbered-session resume checks the command's permission mode, model,
+effort, MCP config, settings path and context caps against its launch record.
+Older records may lack some fields. The resume still requires the launcher
+flags and checks every available recorded setting.

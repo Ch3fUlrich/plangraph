@@ -85,7 +85,10 @@ full-workspace debug test build. Post-run trimming targets 75% of the cap by
 evicting eligible [idle variants](../host-tools.md#rust-host-tools-disk-hygiene), oldest first.
 If the target is still above the cap, trimming can remove Cargo-marked debug
 profiles. Over-cap busy hosts refuse a building role with
-`cargo_target_cap`, which names the measured cache path. Native writer reviews use
+`cargo_target_cap`, which names the measured cache path. If a conflicting lease
+blocks native push preflight, the receipt identifies the holder PIDs visible to
+the Linux worker. The receipt reports when the worker cannot verify a PID.
+Native writer reviews use
 a disposable Cargo target alongside the exact-head checkout on a worker. The
 free-space floor applies to reviews, which are exempt from the shared cap. Idle hosts clear the shared cache before
 checking free space. A run keeps the
@@ -97,6 +100,12 @@ unavailable`; it never deletes under a held lease.
 The same reclaim (`host_ready.reclaim_cargo_target`) also prunes `cli-tests/<checkout hash>` builds to
 the newest `PLANGRAPH_CLI_TESTS_KEEP` (default 3), none untouched for 24 h; `tools/preflight.py` runs it
 before the pre-push hook builds (lease wait 5 s, then skipped), so the push cache stays under the cap.
+Native pre-push measures the same shared slot contents before and after reclaiming
+artifacts. The host runs this preflight after releasing the writer's lease and
+before starting Git. If reclamation is blocked by a lease, an active build, or
+a Git directory in the target, the run records the refusal and the accepted
+head for a push-only retry. Legacy private run targets contribute to the
+filesystem free-space check.
 An independent one-second runtime sample reaps runs at the shared cap or below
 2 GiB free (rule 7.1). Sampling permits transient overshoot between measurements;
 it is not a filesystem quota. Building artifacts are never deleted; idle admission
@@ -107,12 +116,12 @@ Shared leases cover spawned processes and exclude cleanup, even before
 the run record is saved (POSIX flock; Windows shared read handles).
 Use a dedicated cache directory, never a source directory.
 The shared lock contract is a sibling file named `<target>.plangraph-lock`,
-where `<target>` is the expanded, absolute shared target path. Both
-`host_ready.py:cargo_lease` and `pg-disk-hygiene` use this exact name and POSIX
-flock. Runs hold shared leases. Timer ranking takes an exclusive lease for
-each slice, and the selected candidate keeps its lease through the final proof
-and removal. Hygiene reports a held lease and keeps the candidate. The lock
-file stays in place after release.
+where `<target>` is the expanded, absolute shared target path. The Python
+launcher and Rust Cargo pool use POSIX flock on Unix and matching file sharing
+modes on Windows. Runs hold shared leases. Timer ranking takes an exclusive
+lease for each slice, and the selected candidate keeps its lease through the
+final proof and removal. Hygiene reports a held lease and keeps the candidate.
+The lock file stays in place after release.
 
 Hygiene resolves `PLANGRAPH_CARGO_TARGET_DIR` with the same home expansion and
 absolute-path rules as `host_ready.shared_cargo_target`, defaulting to
@@ -129,25 +138,24 @@ commit to remain reachable from a Git ref.
 
 ### Fast-checks Cargo pool admission
 
-`plangraph fast-checks` first tries to lease an idle secondary slot exclusively.
-If every secondary slot is leased, it takes a shared lease on the primary
-target (slot 0). That lease lets writers share the primary and prevents
-reclamation while the check uses it. Cargo's own build-directory lock
-serializes builds against the primary. A check waits for a slot when the
-secondary slots are all busy and an exclusive lease prevents shared access to
-the primary.
+`plangraph fast-checks` leases an idle secondary slot and uses its persistent
+checkout. When no warm check slot is available, it starts immediately with a
+temporary target and a disposable checkout. Every native writer uses its own
+run target independently. The fleet checks disk headroom before placing a
+check. Pool sizing uses shared Cargo artifacts, and private run targets
+affect the free-disk reading only.
 
-The default slot wait is 900 seconds. Set `PG_FAST_CHECK_SLOT_WAIT_S` to a
+Set `PG_FAST_CHECK_SLOT_WAIT_S` to opt into waiting for a warm slot. It accepts a
 whole number from 0 to 7200 seconds inclusive. A value of 0 tries once.
 Contention and timeout logs show each recorded holder's run ID, PID and lease
 age, or report an unreadable lease. The check also reports elapsed slot wait
 time. On timeout it exits 75 before running checks and publishes no receipt.
 See [Fast-checks Cargo pool waits](../contributing/LE-FAST-CHECKS-POOL-SLOT-WAIT-REFUSES-THE-STAMP.md).
 
-The native writer records the busy result and retries the same head with
-backoff, without a writer turn in between. Three busy attempts leave the
-writer with `result=BLOCKED`. An actual check failure follows the existing
-fix path.
+Native writer checks use immediate admission. Busy outcomes from a remote
+older worker can trigger local placement for the same head. Other busy
+outcomes retry the same placement with backoff. Three busy attempts leave the
+writer with `result=BLOCKED`.
 
 ### Historical slot 0 incident and wall time (2026-11-27/28)
 
@@ -246,3 +254,8 @@ It also covers the `/mnt/data` entry in the D-5118 disk check and a per-path
 backup and rollback mapping. Deployment evidence includes the backup inventory,
 one probe that shows the resolved paths, and ten runs with disk usage readings
 for `/` and `/tmp` before and after.
+
+A leased Cargo command samples the pool's busy slots at launch. Each gets the
+effective CPU count divided by the busy slots, with a floor of two for both
+`CARGO_BUILD_JOBS` and `RUST_TEST_THREADS`. Explicit environment values win.
+On Linux the build runs at niceness 10 or lower scheduling priority.

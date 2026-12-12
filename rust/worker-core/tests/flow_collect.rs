@@ -124,7 +124,7 @@ fn idle_capacity_needs_separate_current_resources() {
     let snapshot = assemble(&input).unwrap().snapshot;
     assert!(snapshot.get("host_idle_capacity").is_none());
     assert!(snapshot["unavailable_inputs"]["host_idle_capacity"].is_string());
-    input["host_idle_capacity"] = json!({"observed_at": NOW, "snapshot":{
+    input["host_idle_capacity"] = json!({"observed_at": NOW - 30, "snapshot":{
         "hosts":[{"host":"worker","caps":{"max_runs":8,"max_writers":4,"max_seats":4,
             "max_sessions":2,"mem_floor_mb":3000},"table":{"version":1,"active":[],"queued":[]},
             "rss_mb":{},"mem_available_mb":26000,"writer_mb":2048,"disk_free_bytes":20000000000u64,
@@ -133,6 +133,7 @@ fn idle_capacity_needs_separate_current_resources() {
     }});
     let result = assemble(&input).unwrap();
     assert!(result.snapshot["host_idle_capacity"].is_object());
+    assert_eq!(result.snapshot["host_idle_observed_at"], NOW - 30);
     let dir = tempfile::tempdir().unwrap();
     assert!(!watchdog(dir.path(), &result.snapshot, true).contains("invalid snapshot"));
     assert!(fs::read_to_string(dir.path().join("state/active"))

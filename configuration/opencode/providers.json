@@ -3,19 +3,20 @@
     "opencode": {
       "models": {
         "deepseek-v4.1-flash-free": {"modelID": "deepseek-v4.1-flash-free"},
-        "glm-5.3-flash-free": {"modelID": "glm-5.3-flash-free"}
+        "glm-5.3-flash-free": {"modelID": "glm-5.3-flash-free", "disabled": true}
       }
     },
     "opencode-go": {
       "models": {
-        "muse-ember-1.1-free": {"modelID": "muse-ember-1.1-free"},
-        "subq-savant-1.4-free": {"modelID": "subq-savant-1.4-free"}
+        "glm-5.3-flash": {"modelID": "glm-5.3-flash", "disabled": true},
+        "muse-ember-1.1-free": {"modelID": "muse-ember-1.1-free", "settings": {"reasoningEffort": "max"}},
+        "subq-savant-1.4-free": {"modelID": "subq-savant-1.4-free", "settings": {"reasoningEffort": "max"}}
       }
     },
     "meta": {
       "env": ["META_API_KEY"],
       "models": {
-        "muse-ember-1.1": {"modelID": "muse-ember-1.1"}
+        "muse-ember-1.1": {"modelID": "muse-ember-1.1", "settings": {"reasoningEffort": "max"}}
       }
     },
     "mimo": {

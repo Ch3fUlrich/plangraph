@@ -1,0 +1,1 @@
+Use CI Watch failures at frozen part heads to attribute a red train test, including tests outside the part's own file changes. Withhold the rebuild selection when part CI and test-file ownership disagree. No deploy needed.

@@ -2,9 +2,9 @@
 use super::batch_failure::{self, Deliver, FailureRecord, Owners};
 use super::github::Github;
 use super::main_freeze::{self, Alert, Diagnosis, Effects, FreezeState, Kind};
-use super::{logs, Result, Task};
+use super::{fix_key, logs, Result, Task};
 use crate::atomic;
-use crate::land::main_state::Answer;
+use crate::land::main_state::{Answer, State};
 use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 use std::path::Path;
@@ -44,34 +44,7 @@ impl<G: Github, F: FnMut(&mut Task) -> Result<bool>, C: FnMut(&str) -> Result<bo
         info["conclusion"].as_str().map(str::to_owned)
     }
     fn diagnose(&mut self, run: u64, attempt: u32) -> Diagnosis {
-        let jobs = self
-            .gh
-            .pages(
-                &format!("actions/runs/{run}/attempts/{attempt}/jobs?per_page=100"),
-                Some("jobs"),
-            )
-            .unwrap_or_default();
-        let mut found = Diagnosis::default();
-        for job in jobs.iter().filter(|j| j["conclusion"] == "failure") {
-            let Some(id) = job["id"].as_u64() else {
-                found.incomplete = true;
-                continue;
-            };
-            match self.gh.log(id) {
-                Ok(log) => {
-                    found.incomplete |= log.contains("[log truncated");
-                    found.tests.extend(
-                        logs::failures(&log)
-                            .into_keys()
-                            .map(|t| logs::scrub(&t))
-                            .filter(|t| t != "<job-failure>"),
-                    );
-                }
-                Err(_) => found.incomplete = true,
-            }
-        }
-        found.incomplete |= found.tests.is_empty();
-        found
+        logs::diagnose_attempt(self.gh, run, attempt)
     }
     fn request(&mut self, run: u64, kind: Kind) -> Result<()> {
         let verb = match kind {
@@ -81,18 +54,19 @@ impl<G: Github, F: FnMut(&mut Task) -> Result<bool>, C: FnMut(&str) -> Result<bo
         };
         self.gh.run_verb(run, verb)
     }
-    fn fix_task_key(&self, _run: u64, episode: u32, diagnosis: &Diagnosis) -> String {
-        let test = super::fix_key::test_name(diagnosis);
-        let key = super::fix_key::fix_key(&self.repo, "main", &test);
-        if episode == 0 {
-            key
+    fn fix_task_key(&self, _run: u64, episode: u32, diagnosis: &Diagnosis) -> Result<String> {
+        let tasks = super::load_tasks(&self.dir.join("tasks.jsonl"))?;
+        let (job, test) = fix_key::diagnosed_failure(diagnosis);
+        let (key, existing) = fix_key::observed_key(&self.repo, "main", job, test, &tasks);
+        if episode == 0 || existing {
+            Ok(key)
         } else {
-            format!("{key}-e{episode}")
+            Ok(format!("{key}-e{episode}"))
         }
     }
     fn fix_task(&mut self, run: u64, episode: u32, diagnosis: &Diagnosis) -> Result<String> {
-        let test = super::fix_key::test_name(diagnosis);
-        let key = self.fix_task_key(run, episode, diagnosis);
+        let (job, test) = fix_key::diagnosed_failure(diagnosis);
+        let key = self.fix_task_key(run, episode, diagnosis)?;
         let task_path = self.dir.join("tasks.jsonl");
         let mut tasks = super::load_tasks(&task_path)?;
         let old = tasks.get(&key).cloned();
@@ -101,8 +75,8 @@ impl<G: Github, F: FnMut(&mut Task) -> Result<bool>, C: FnMut(&str) -> Result<bo
             head: "main".into(),
             pr: None,
             run_id: run,
-            job: "main".into(),
-            test,
+            job: job.into(),
+            test: test.into(),
             excerpt: format!("main is red; failing tests {:?}", diagnosis.tests),
             priority: 10,
             keeper_defined: old
@@ -251,11 +225,11 @@ pub fn publish(dir: &Path, alerts: &BTreeMap<String, Alert>) -> Result<()> {
 }
 
 /// One handler pass: the batch-failure sweep, the main-freeze step, the alert file.
-pub fn pass(
+pub fn pass<G: Github, F: FnMut(&mut Task) -> Result<bool>, C: FnMut(&str) -> Result<bool>>(
     dir: &Path,
     answer: &Answer,
     flakes: &BTreeMap<String, String>,
-    fx: &mut impl Effects,
+    fx: &mut GhEffects<'_, G, F, C>,
     now: i64,
 ) -> Result<Vec<String>> {
     let _lock = atomic::lock(&dir.join("main-freeze")).map_err(|e| e.to_string())?;
@@ -282,6 +256,15 @@ pub fn pass(
         Ok(())
     })?;
     let records = load_failures(dir)?;
+    let _scan_lock = atomic::lock(&dir.join("scan")).map_err(|e| e.to_string())?;
+    if matches!(&answer.state, State::Green) {
+        // A scan can file fixes before main-freeze records its own fix intent.
+        for task in super::load_tasks(&dir.join("tasks.jsonl"))?.into_values() {
+            if fix_key::belongs_to_main(&fx.repo, &task) {
+                state.fix_tasks.entry(task.key).or_insert(task.run_id);
+            }
+        }
+    }
     out.extend(main_freeze::step(
         &mut state,
         answer,

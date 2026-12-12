@@ -67,6 +67,13 @@ families or advertised as a second Anthropic family.
   row has no harness refuses with `override model missing registry data:
   harness` (the missing field is named).
 
+## Detached seat leases
+
+The Rust seat pool checks the active admission grant before preparing or
+finishing a checkout. The supervisor finishes the seat after its process
+group exits and before releasing the grant. A finish submitted after release
+fails verification before any checkout operation.
+
 ## Read a saved review
 
 Run `plangraph review inspect-run STATE RUN_ID` with the spawner state directory
@@ -77,6 +84,8 @@ without contacting its provider.
 
 The reader handles rendered Claude, AGY, OpenCode, and Codex session output.
 Broken AGY progress frames can be skipped. The final result must still parse.
+In OpenCode archives, a redacted tool frame or a withheld overlong line clears
+the preceding answer. A subsequent complete answer can still supply the verdict.
 A completed record whose saved stdout tail has a verdict but whose log cannot
 supply one produces an error naming the run. Callers should surface that error
 as a reader failure. A successful read with `verdict: null` means the rendered

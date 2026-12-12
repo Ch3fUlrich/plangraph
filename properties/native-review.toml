@@ -1,0 +1,9 @@
+entry_points = [
+    "rust/pg-spawnd/src/native_writer.rs::run",
+    "rust/pg-spawnd/src/native_writer.rs::run_recheck",
+]
+invariants = [
+    "A review judges the exact commit submitted for publication.",
+    "Every finding identifies a concrete caller or command that triggers the reported behavior.",
+    "An acceptance supplies repository-read evidence before the writer can publish.",
+]

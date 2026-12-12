@@ -38,11 +38,14 @@ impl Runs {
         plan: Value,
     ) -> Result<Value, ToolError> {
         self.spawn_using(state, args, host, role, plan, |state, request| {
-            crate::launch::LaunchAdapter::from_env().request(
-                state,
-                request,
-                Duration::from_secs(30),
-            )
+            // Each Codex writer probe has its own deadline and host retries can back off.
+            let timeout = if request["role"] == "implement" && request["leg"]["harness"] == "codex"
+            {
+                Duration::from_secs(1500)
+            } else {
+                Duration::from_secs(30)
+            };
+            crate::launch::LaunchAdapter::from_env().request(state, request, timeout)
         })
     }
     fn spawn_using(
@@ -54,6 +57,7 @@ impl Runs {
         plan: Value,
         mut launch_adapter: impl FnMut(&Path, &Value) -> Result<crate::launch::LaunchSpec, ToolError>,
     ) -> Result<Value, ToolError> {
+        crate::lab::guard_prompt(args)?;
         let (run_id, job_id) = (new_run_id(), new_job_id());
         let admission = match crate::round_progress::admit(state, args) {
             Ok(admission) => admission,
@@ -63,7 +67,20 @@ impl Runs {
         let cwd =
             std::env::current_dir().map_err(|_| internal("could not read current directory"))?;
         let leg = plan["first_leg"].clone();
-        let cwd = if role == "review" && crate::cli_review::eligible(&leg) {
+        let shadow = args["card"]["review_shadow_for"]
+            .as_str()
+            .filter(|_| role == "review");
+        let cwd = if let Some(head) = shadow {
+            let checkout = args["card"]["review_checkout"]
+                .as_str()
+                .map(PathBuf::from)
+                .filter(|path| path.is_absolute())
+                .ok_or_else(|| internal("review comparison checkout missing"))?;
+            if crate::cli_review::git(&checkout, &["rev-parse", "HEAD"])? != head {
+                return Err(internal("review comparison checkout moved"));
+            }
+            checkout
+        } else if role == "review" && crate::cli_review::eligible(&leg) {
             crate::cli_review::cwd(args, cwd)?
         } else {
             cwd
@@ -75,89 +92,25 @@ impl Runs {
             "prompt":args["prompt"],"card":args["card"],"cwd":cwd.to_string_lossy(),"state":state.to_string_lossy()
         });
         let mut launch = launch_adapter(state, &launch_req)?;
-        if launch.split_inline_diff {
-            let diff = &args["card"]["diff_ref"];
-            if role != "review"
-                || diff.get("repo").is_none()
-                || diff.get("repo_id").is_some()
-                || diff.get("paths").is_some()
-            {
-                return Err(internal("invalid inline-diff split preparation"));
-            }
-            crate::pre_review::prepare(args, &mut launch)?;
-            drop(admission);
-            return crate::review_split::spawn_adapter_split_groups(
-                self,
-                state,
-                args,
-                host,
-                &role,
-                &plan,
-                &leg,
-                &cwd,
-                dry,
-                &launch,
-                &mut launch_adapter,
-            );
-        }
-        let review = match crate::prompt::prepare_launch(args, &leg, &mut launch, dry) {
-            Ok(dispatch) => dispatch,
-            Err(ToolError::Refused {
-                kind: crate::errors::RefusalKind::Spawn,
-                ref message,
-                ..
-            }) if role == "review"
-                && message.contains("prompt_too_large:")
-                && args["card"]["diff_ref"].is_object() =>
-            {
-                let repos = crate::prompt::repos();
-                let mode = crate::prompt::configured_mode("review");
-                let review_args = json!(args);
-                match crate::review_split::plan_review_groups(
-                    &review_args,
+        if role == "review" && shadow.is_none() {
+            if let Some(scopes) = crate::review_part_scope::plan(args, &leg, &launch)? {
+                drop(admission);
+                return crate::review_part_executor::run(
+                    self,
+                    state,
+                    args,
+                    host,
+                    &role,
+                    &plan,
                     &leg,
-                    &launch,
-                    &repos,
-                    mode == "on",
-                ) {
-                    Ok(Some(groups)) => {
-                        drop(admission);
-                        return crate::review_split::spawn_rust_split_groups(
-                            self,
-                            state,
-                            args,
-                            host,
-                            &role,
-                            &plan,
-                            &leg,
-                            &cwd,
-                            dry,
-                            &groups,
-                            &mut launch_adapter,
-                        );
-                    }
-                    Ok(None) => {
-                        return Err(ToolError::Refused {
-                            kind: crate::errors::RefusalKind::Spawn,
-                            message: message.clone(),
-                            legs: vec![],
-                        });
-                    }
-                    Err(
-                        e @ (crate::prompt::InlineDiffError::TooLarge
-                        | crate::prompt::InlineDiffError::Oversized(_)),
-                    ) => {
-                        return Err(ToolError::Refused {
-                            kind: crate::errors::RefusalKind::Spawn,
-                            message: e.to_string(),
-                            legs: vec![],
-                        });
-                    }
-                    Err(e) => return Err(internal(&e.to_string())),
-                }
+                    &cwd,
+                    dry,
+                    &scopes,
+                    &mut launch_adapter,
+                );
             }
-            Err(err) => return Err(err),
-        };
+        }
+        let review = crate::prompt::prepare_launch(args, &leg, &mut launch, dry)?;
         let started = self.start_prepared(
             state,
             args,
@@ -195,8 +148,16 @@ impl Runs {
         review: Option<&crate::cli_review::Dispatch>,
         admission_fields: &Value,
         dry: bool,
-        group_meta: Option<(&str, usize, usize, &[String])>,
+        part: Option<&crate::review_part_scope::PartDispatch<'_>>,
     ) -> Result<Value, ToolError> {
+        let lab = crate::lab::Lab::load_or_warn();
+        if lab.enabled {
+            let repos = crate::prompt::repos();
+            let repo = args
+                .get("card")
+                .and_then(|card| crate::lab::repo(card, &repos));
+            crate::lab::guard_leg(&lab, repo, leg)?;
+        }
         // The id is claimed before the prompt, the captured config or any record is written
         // into its directory: a refused id leaves every existing run of that id untouched.
         if !dry {
@@ -222,14 +183,20 @@ impl Runs {
         if let Some(token) = args.get(crate::seat_admission::TOKEN_FIELD) {
             base[crate::seat_admission::TOKEN_FIELD] = token.clone();
         }
-        if let Some((seat_group_id, index, total, paths)) = group_meta {
-            base["seat_group"] = json!(seat_group_id);
-            base["review_group"] = json!({
-                "seat_group": seat_group_id,
-                "index": index,
-                "total": total,
-                "paths": paths,
-            });
+        if let Some(part) = part {
+            base["seat_group"] = json!(part.group);
+            base["review_group"] = part.record();
+            base["head_sha"] = json!(part.manifest.head);
+            // Legacy receipt readers already refuse pinned seats. A part becomes eligible
+            // only through a consumer that validates the full independent manifest.
+            base["spawn_pin"] = json!(true);
+            if let Some(replay) = args["card"].get("review_replay_digest") {
+                base["review_replay_digest"] = replay.clone();
+            }
+        }
+        if let Some(head) = args["card"]["review_shadow_for"].as_str() {
+            base["review_shadow_for"] = json!(head);
+            base["spawn_pin"] = json!(true);
         }
         // D-6652: a Claude writer routed only while the Codex lead is limited records why.
         if plan["reasons"]
@@ -253,9 +220,27 @@ impl Runs {
         if checkout.is_some() {
             base["review_checkout"] = json!(launch.cwd);
         }
+        if let Some(part) = part {
+            crate::review_part_scope::attach(part, &mut launch, leg, run_id, dry)?;
+        }
         base.as_object_mut()
             .unwrap()
             .extend(admission_fields.as_object().unwrap().clone());
+        if role == "review" {
+            let requested = args["card"].get("expected_test");
+            let receipt = crate::review_check_receipt::Attempt {
+                requested,
+                previous: None,
+                head: base["head_sha"].as_str(),
+                checkout: checkout.as_ref().map(tempfile::TempDir::path),
+                dry_run: dry,
+            }
+            .admit()?;
+            if let Some(receipt) = receipt {
+                base["review_check_receipt"] = receipt;
+                base["review_expected_test"] = args["card"]["expected_test"].clone();
+            }
+        }
         if !dry && base["writer_round"].is_u64() {
             base["round_work_before"] = json!(crate::round_progress::work_fingerprint(&launch.cwd));
         }
@@ -312,8 +297,7 @@ impl Runs {
                 .map_err(|_| internal("could not save run record"))?;
         } else {
             base.as_object_mut().unwrap().remove("job_id");
-            let hook_group = group_meta.map(|(_, i, t, p)| (i, t, p.to_vec()));
-            let followup = (hook_group.is_none()
+            let followup = (part.is_none()
                 && crate::seat_admission::automatic_review(args)
                 && crate::seat_fallback::smart_alternates(plan).is_some())
             .then(|| crate::seat_fallback::Followup::new(self, host));
@@ -323,7 +307,7 @@ impl Runs {
                 attempt_id,
                 checkout,
                 allow_shas.clone(),
-                hook_group,
+                None,
                 followup,
             );
             if role == "review" {

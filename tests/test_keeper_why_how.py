@@ -16,7 +16,7 @@ import json
 
 @pytest.fixture
 def w(tmp_path):
-    world = World(tmp_path, backend="sqlite")
+    world = World(tmp_path)
     yield world
     world.close()
 

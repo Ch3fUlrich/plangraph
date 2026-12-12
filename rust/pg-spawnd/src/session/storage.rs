@@ -237,7 +237,7 @@ pub(super) fn publish(
     request: &Request,
     paths: &Paths,
     admission: &Admission,
-    mcp: &Path,
+    (mcp, settings): (&Path, &Path),
     name: &str,
     seq: u64,
     (lifecycle, sid): (&crate::external_run::Registered, Option<&str>),
@@ -281,23 +281,22 @@ pub(super) fn publish(
     spec["attended_window_s"] = json!(admission.caps.window);
     spec["model"] = json!(args.model);
     spec["effort"] = json!(args.effort);
+    spec["permission_mode"] = json!(super::resume_contract::PERMISSION_MODE);
+    spec["mcp"] = json!(mcp);
+    spec["settings_path"] = json!(settings);
     spec["ts"] = json!(timestamp());
     spec["name"] = json!(args.role);
     spec["session_name"] = json!(name);
     spec["seq"] = json!(seq);
     spec["session_id"] = json!(sid);
     spec["run_id"] = json!(lifecycle.id());
+    if lifecycle.is_admitted_batch() {
+        spec["batch_admitted"] = json!(true);
+    }
     spec["job_id"] = json!(sid.map(|id| &id[..8]));
     let path = record_path(request);
     atomic_json(&path, &spec, ".launch-")?;
-    atomic_json(
-        &paths
-            .state
-            .join("launch/sessions")
-            .join(format!("{name}.json")),
-        &spec,
-        ".launch-",
-    )?;
+    atomic_json(&paths.session_spec(name), &spec, ".launch-")?;
     if path == request.spec_path {
         register_child(&paths.state, name, &spec);
     }

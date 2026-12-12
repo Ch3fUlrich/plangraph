@@ -1,0 +1,1 @@
+- Exercise the Claude fallback order when both Sol and Hydrogen are limited.

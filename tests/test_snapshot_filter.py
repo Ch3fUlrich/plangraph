@@ -11,7 +11,7 @@ from plangraph.keeper.snapshot_filter import BLOCKS, FIELDS, PARAMS
 
 @pytest.fixture
 def w(tmp_path):
-    world = World(tmp_path, backend="sqlite")
+    world = World(tmp_path)
     keys = seed(world, [("A", []), ("B", [])])
     to_done(world, keys[1])
     yield world
@@ -22,10 +22,10 @@ def test_legacy_bytes_constant_queries(w):
     store, now = w.store, w.clock()
     assert json.dumps(store._snapshot(now)) == json.dumps(_legacy_snapshot(store, now))
     first = store._snapshot(now)["items"][0]
-    assert set(FIELDS) - {"design_ref", "incidents", "effective_priority", "priority_via"} == set(first)
+    assert set(FIELDS) - {"design_ref", "incidents", "effective_priority", "priority_via", "merged_on_default"} == set(first)
     store.incident(w.p("router"), first["key"], "snapshot report")
     reported = store._snapshot(now)["items"][0]
-    assert set(FIELDS) - {"design_ref", "effective_priority", "priority_via"} == set(reported)
+    assert set(FIELDS) - {"design_ref", "effective_priority", "priority_via", "merged_on_default"} == set(reported)
     filtered = store._snapshot(now, fields="incidents")["items"][0]
     assert filtered == {"key": first["key"], "incidents": reported["incidents"]}
     assert [entry["text"] for entry in filtered["incidents"]] == ["snapshot report"]
@@ -45,7 +45,7 @@ def test_legacy_bytes_constant_queries(w):
     finally:
         store.conn = original
     store.edit_definition(w.p("router"), first["key"], {"design_ref": "docs/contract.md"})
-    assert set(FIELDS) - {"effective_priority", "priority_via"} == set(store._snapshot(now)["items"][0])
+    assert set(FIELDS) - {"effective_priority", "priority_via", "merged_on_default"} == set(store._snapshot(now)["items"][0])
     filtered = store._snapshot(now, fields="design_ref")["items"][0]
     assert filtered == {"key": first["key"], "design_ref": "docs/contract.md"}
 

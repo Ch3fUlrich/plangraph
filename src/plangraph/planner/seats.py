@@ -13,23 +13,45 @@ _REF_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._/~^@{}-]{0,199}$")
 
 def smart_review_legs():
     """Rule 3.66(f10) smart review legs, in family preference order."""
-    from .legs import REVIEW_ARGON, REVIEW_ARGON_LOW, REVIEW_HYDROGEN, REVIEW_NEON, REVIEW_SONNET
+    from .legs import CLAUDE_FALLBACKS, REVIEW_ARGON, REVIEW_ARGON_LOW, REVIEW_HYDROGEN, REVIEW_NEON
 
-    return REVIEW_HYDROGEN, REVIEW_ARGON, REVIEW_ARGON_LOW, REVIEW_NEON, REVIEW_SONNET
+    return REVIEW_HYDROGEN, REVIEW_ARGON, REVIEW_ARGON_LOW, REVIEW_NEON, *CLAUDE_FALLBACKS
+
+
+def weak_review_slots(legs):
+    """Each required family slot, with its allowed legs in preference order."""
+    from .legs import REVIEW_REQUIRED, REVIEW_SEAT_SUBSTITUTES
+
+    by_id = {leg.id: leg for leg in legs}
+    return tuple(tuple(by_id[i] for i in (primary, *REVIEW_SEAT_SUBSTITUTES[primary]) if i in by_id)
+                 for primary in REVIEW_REQUIRED)
 
 
 def complete_weak_review_pair(legs):
     """Return both required seats, each from its slot leg or substitute (D-7192), or no pair."""
-    from .legs import REVIEW_REQUIRED, REVIEW_SEAT_SUBSTITUTES
+    slots = weak_review_slots(legs)
+    return tuple(slot[0] for slot in slots) if all(slots) else ()
 
-    by_id = {leg.id: leg for leg in legs}
-    pair = []
-    for leg_id in REVIEW_REQUIRED:
-        chosen = next((by_id[i] for i in (leg_id, *REVIEW_SEAT_SUBSTITUTES[leg_id]) if i in by_id), None)
-        if chosen is None:
-            return ()
-        pair.append(chosen)
-    return tuple(pair)
+
+def required_review_pair(legs, skipped, writers):
+    """Choose the required pair and keep only the alternates belonging to those two slots."""
+    from .legs import REVIEW_SUBQ
+
+    seats = []
+    slots = weak_review_slots(legs)
+    ordered = [leg for slot in slots for leg in slot]
+    subq_blocked = any(row.get('leg') == REVIEW_SUBQ and
+                       any(marker in str(row.get('reason', '')).lower()
+                           for marker in ('limit', 'quota', 'cap', 'timeout', 'timed out'))
+                       for row in skipped)
+    for slot in slots:
+        if not slot:
+            continue
+        if slot[0].family == 'deepseek' and not subq_blocked:
+            continue
+        seats.append(slot[0])
+    coverage = tuple({'leg': seat.id, 'covers': sorted(writers)} for seat in seats)
+    return ordered, seats, coverage
 
 
 def muse_seat(legs):
@@ -48,12 +70,13 @@ def uses_smart_review(card, writers, *, protected):
 
 def pick_native_review_seats(ordered, writers, *, high, smart_first):
     """Select the (f10) smart seat or pair after route admission has fenced the writers."""
-    from .legs import REVIEW_HYDROGEN, REVIEW_SONNET
+    from .legs import CLAUDE_FALLBACKS, REVIEW_HYDROGEN
 
     if smart_first:
-        primary = REVIEW_HYDROGEN if "anthropic" in writers else REVIEW_SONNET
         by_id = {leg.id: leg for leg in ordered}
-        smart = tuple(by_id[i] for i in (primary, *smart_review_legs()) if i in by_id)
+        primary = (REVIEW_HYDROGEN if "anthropic" in writers
+                   else next((i for i in CLAUDE_FALLBACKS if i in by_id), CLAUDE_FALLBACKS[0]))
+        smart = tuple(by_id[i] for i in dict.fromkeys((primary, *smart_review_legs())) if i in by_id)
         pair = complete_weak_review_pair(ordered)
         selected = (smart[:1] + muse_seat(ordered) if smart else ()) if primary in by_id or not pair else pair
         if selected:

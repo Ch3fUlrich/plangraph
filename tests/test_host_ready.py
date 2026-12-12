@@ -71,6 +71,56 @@ def test_green_atomic(tmp_path):
     assert not h.fresh(result, datetime.now(timezone.utc) + timedelta(minutes=11))
 
 
+def test_scheduled_readiness_records_the_remote_served_legs_and_digest(tmp_path, monkeypatch, capsys):
+    """Use the host command transport and publish the result in the host record and digest."""
+    config = tmp_path / 'config.json'
+    config.write_text(json.dumps({'hosts': {'fiction': CONFIG}}))
+    use_projected_overflow_config(monkeypatch, config)
+    monkeypatch.setattr(h.Path, 'home', lambda: tmp_path)
+    legs = {'sample': {'served': True, 'reason': 'probe_ok'},
+            'other': {'served': False, 'reason': 'not_listed'}}
+    calls = []
+
+    def remote(argv, **kwargs):
+        if 'host_ready --served-legs' in argv[-1]:
+            calls.append(argv)
+            return SimpleNamespace(returncode=0, stdout=json.dumps(legs))
+        return runner(argv, **kwargs)
+
+    original = h.check_host
+    monkeypatch.setattr(h, 'check_host', lambda name, cfg, state: original(name, cfg, state, remote))
+    h.main([])
+    report = json.loads((tmp_path / '.local/state/plangraph/host-ready/fiction.json').read_text())
+    assert report['served_legs'] == legs
+    assert len(calls) == 1
+    assert 'legs served per host: fiction 1/2 (other not_listed)' in capsys.readouterr().out
+    h.main([])
+    assert len(calls) == 1
+    assert 'legs served per host: fiction 1/2 (other not_listed)' in capsys.readouterr().out
+
+
+def test_local_served_legs_calls_only_models_listed_by_this_host(tmp_path, monkeypatch, capsys):
+    """The remote entry point calls the local probe only for locally listed models."""
+    from plangraph.planner import legs
+    from plangraph.routing_support.leg_state import LegAdapter
+    from plangraph.spawner import leg_probe
+    selected = tuple(leg for leg in legs.routed_review_legs() if leg.harness == 'opencode')[:2]
+    monkeypatch.setattr(legs, 'spawnable_legs', lambda: selected)
+    monkeypatch.setattr(LegAdapter, 'standalone_models', staticmethod(lambda: [selected[0].model]))
+    called = []
+
+    async def probe(runner, leg, **kwargs):
+        called.append(leg)
+        return dict(ok=True)
+
+    monkeypatch.setattr(leg_probe, 'probe', probe)
+    assert h.main(['--served-legs']) == 0
+    result = json.loads(capsys.readouterr().out)
+    assert called == [selected[0]]
+    assert result == {selected[0].id: {'served': True, 'reason': 'probe_ok'},
+                      selected[1].id: {'served': False, 'reason': 'not_listed'}}
+
+
 def test_readiness_checks_configured_worktree_disk(tmp_path):
     root = '/mnt/work disk'
 
@@ -820,3 +870,67 @@ def test_host_record_keeps_native_sandbox_failure(tmp_path):
     assert result['sandbox_ok'] is False
     assert result['sandbox_error'] == error
     assert json.loads((tmp_path / 'fiction.json').read_text()) == result
+
+
+def test_single_doctor_timeout_retries_and_uses_only_clean_recent_readiness(tmp_path):
+    assert h.check_host('fiction', CONFIG, tmp_path, runner)['ok']
+    attempts = []
+
+    def timed_out(argv, **kwargs):
+        if 'doctor --json' in argv[-1]:
+            attempts.append(argv)
+            return SimpleNamespace(returncode=1, stdout=json.dumps(dict(ok=False, checks=[
+                dict(name='keeper_whoami', status='pass'),
+                dict(name='mcp_spawner', status='fail', detail='TimeoutError:')])))
+        return runner(argv, **kwargs)
+
+    first = h.check_host('fiction', CONFIG, tmp_path, timed_out)
+    assert len(attempts) == 2
+    assert not first['ok'] and not first['doctor_ok']
+    assert first['failures'] == ['doctor.mcp_spawner: timeout']
+    assert len(first['doctor_timeouts']) == 2
+    hard = h.check_host('fiction', CONFIG, tmp_path, timed_out)
+    assert len(attempts) == 4
+    assert not hard['ok']
+    assert 'doctor.mcp_spawner: timeout' in hard['failures']
+
+
+@pytest.mark.parametrize("timeouts", [1, 2])
+def test_doctor_retry_records_the_probe_error_and_its_limit(tmp_path, timeouts):
+    assert h.check_host('fiction', CONFIG, tmp_path, runner)['ok']
+    attempts = []
+
+    def run(argv, **kwargs):
+        if 'doctor --json' in argv[-1]:
+            attempts.append(argv)
+            if len(attempts) <= timeouts:
+                return SimpleNamespace(returncode=1, stdout=json.dumps(dict(ok=False, checks=[
+                    dict(name='keeper_whoami', status='pass'),
+                    dict(name='mcp_spawner', status='fail',
+                         detail='TimeoutError: tools/list exceeded its deadline', timeout_seconds=7)])))
+        return runner(argv, **kwargs)
+
+    result = h.check_host('fiction', CONFIG, tmp_path, run)
+    assert len(attempts) == 2
+    assert result['doctor_ok'] is (timeouts == 1)
+    assert result['ok'] is (timeouts == 1)
+    assert result['doctor_timeouts'] == [
+        dict(probe='mcp_spawner', error='TimeoutError: tools/list exceeded its deadline', seconds=7)
+    ] * timeouts
+
+
+def test_one_failed_served_leg_probe_keeps_the_last_state_and_rechecks_soon(tmp_path):
+    import json
+    from plangraph.spawner import host_ready_source as source
+
+    path = tmp_path / 'host.json'
+    path.write_text(json.dumps({'served_legs': {
+        'slow': dict(served=True, reason='probe_ok'), 'gone': dict(served=True, reason='probe_ok')}}))
+    rows = {'slow': dict(served=False, reason='timeout'), 'gone': dict(served=False, reason='not_listed')}
+    settled, checked = source.settle_served_legs(path, rows, 10_000)
+    assert settled['slow']['served'] is True  # one miss keeps the last state
+    assert settled['gone']['served'] is False  # a leg the host does not list is unserved at once
+    assert 10_000 - checked == source.SERVED_LEGS_INTERVAL - source.SERVED_LEGS_RECHECK  # rechecked in minutes
+    path.write_text(json.dumps({'served_legs': settled}))
+    again, _ = source.settle_served_legs(path, {'slow': dict(served=False, reason='timeout')}, 20_000)
+    assert again['slow']['served'] is False and again['slow']['reason'] == 'timeout'  # two misses in a row

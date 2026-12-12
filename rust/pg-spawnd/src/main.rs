@@ -10,6 +10,7 @@ mod attempt_outcome;
 mod card_sandbox;
 mod cli;
 mod cli_review;
+mod context_usage;
 mod doctor_sources;
 mod empty_diff;
 #[cfg(test)]
@@ -28,6 +29,7 @@ mod health_report_rows;
 mod host_tools;
 mod install_check;
 mod jobs;
+mod lab;
 mod land_go;
 mod land_go_shell;
 #[cfg(test)]
@@ -41,12 +43,15 @@ mod manage_key_alert;
 mod memory_legs;
 #[cfg(all(test, unix))]
 mod named_host_spawn_tests;
+mod native_review_verdict;
 mod native_steer;
 mod native_writer;
 mod native_writer_host;
+mod native_writer_policy;
 #[cfg(unix)]
 mod native_writer_remote_resume;
 mod native_writer_sandbox;
+mod native_writer_scope;
 mod native_writer_tool;
 mod native_writer_tools;
 mod place;
@@ -74,8 +79,17 @@ mod reconcile_watch;
 mod records;
 mod review_artifacts;
 mod review_cargo;
+mod review_check_receipt;
+#[cfg(test)]
+mod review_check_receipt_tests;
 mod review_citation;
 mod review_health;
+mod review_part_cli;
+mod review_part_executor;
+mod review_part_families;
+mod review_part_keeper;
+mod review_part_scope;
+mod review_part_shadow;
 mod review_retry;
 mod review_split;
 mod review_test_evidence;
@@ -99,6 +113,7 @@ mod tools;
 mod transport_unix;
 #[cfg(windows)]
 mod transport_windows;
+mod windows_ci_commands;
 mod work_mode_config;
 mod work_mode_settings;
 mod worker_liveness;
@@ -108,6 +123,16 @@ mod writer_ledger;
 use pg_worker_core::host_probe::probe;
 
 fn main() {
+    if std::env::args_os().skip(1).eq(["windows-ci-commands"]) {
+        match windows_ci_commands::run() {
+            Ok(commands) => println!("{commands}"),
+            Err(error) => {
+                eprintln!("{error}");
+                std::process::exit(2);
+            }
+        }
+        return;
+    }
     #[cfg(target_os = "linux")]
     if std::env::args_os().nth(1).as_deref() == Some(std::ffi::OsStr::new("session")) {
         let ops = match pg_spawnd::host_policy::session_ops_dir() {

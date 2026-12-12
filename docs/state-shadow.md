@@ -23,7 +23,7 @@ the collector owner.
 | `github_since` | Initial lower bound for main runs, as an RFC 3339 instant |
 | `pull_requests` | Optional list of authorized held or train PR numbers |
 | `item_keys` | Optional role-authorized keys for decision rows |
-| `quota` | Role-visible JSON file with live quota levels |
+| `quota` | Private JSON file the collector refreshes with live provider quota levels |
 | `lease_margin_seconds` | Optional lead time for lease warnings, default 600 |
 | `wake_interval_seconds` | Optional digest wake interval for `state wake`, 60 to 86400, default 600 |
 
@@ -32,8 +32,9 @@ The service reads GitHub via `gh` and spawner host history via
 legacy spawner and watchdog environments before starting shadow observation.
 Set `PLANGRAPH_LIFECYCLE_PUBLISHER` to the installed `pg-spawnd` binary. The initial decision and GitHub
 positions should cover the shadow observation window. The source checkout
-synchronizer refreshes `origin/main`. Configure the next transcript path on
-session replacement. Decision rows are included when they address the role or
+synchronizer refreshes `origin/main`. The collector follows the committed launch
+record when a session is recycled or the watchdog adopts a replacement. It looks
+for the new session ID across Claude project directories. Decision rows are included when they address the role or
 reference one of its explicitly scoped item keys. Run transitions are included
 when the run's role matches the collector or its item belongs to a project
 authorized by the current keeper identity. A router identity covers every run.
@@ -57,14 +58,29 @@ command about once a minute and delivers the printed wake to the session.
 The shadow collector runs on the orchestration host for the `plan-order` and
 `routing` roles. Use the host release install to provision `plangraph` and
 `turn-budget-hook`. Run
-`host-sync --install-env state-shadow PLAN_ORDER_SETTINGS ROUTING_SETTINGS`,
-where the two arguments are the existing Claude settings files for the roles.
-This creates `~/.config/plangraph/state-shadow/ROLE.env` when absent and
-registers `turn-budget-hook --measure-only` in each settings file. Existing
-hooks and env files are preserved.
+`host-sync --install-env state-shadow` to create the role environment files.
+For first install, place the role's authorized source fields in
+`~/.config/plangraph/state-shadow/ROLE.seed.json`. The installer fills
+`role`, `directory`, `quota`, `session_id` and `transcript` from defaults
+and the committed launch record when creating the first `ROLE.json`. The
+`pg-spawnd session` launcher requires that seed for roles with a collector
+environment file and names the missing seed when it refuses the launch. It
+regenerates `launch-settings/role-ROLE.json` with the measure-only hook, then
+rewrites the configured role JSON from the seed after it records the session.
+A dry run shows the settings path without writing either file. Roles with the
+same caps keep separate files when both have collectors. During migration, the installer also accepts the
+two legacy settings paths. The launcher owns the settings files.
+When the transcript file has yet to appear, the role JSON uses the expected
+Claude project path with the host's native path separators.
+
+Each scan refreshes `quota.json` using the provider snapshots read by
+`plangraph quota`, including AGY and Codex observations when available. Set
+`PLANGRAPH_REPO` when the source repository is outside `~/code/plangraph`.
+An unavailable snapshot leaves the existing file in place. The collector
+reports stale quota as a source failure after ten minutes without a refresh.
 
 The `plangraph-state-shadow@.service` template reads the common keeper URL
 from `~/.config/plangraph/plangraph.env` and the role-specific configuration
 from `state-shadow/ROLE.env`. The role defaults use `state-shadow/ROLE.json`
-and `state-shadow/ROLE.token`. Supply the authorized sources and token file
-for each role before starting the instances.
+and `state-shadow/ROLE.token`. Supply each role's authorized token file
+before starting its instance.

@@ -17,18 +17,20 @@ impl fmt::Display for DefinitiveRefusal {
 
 impl std::error::Error for DefinitiveRefusal {}
 
+/// Whether the receipt authorizes the feeder to release the attempt's claims.
+pub(super) fn definitive(error: &io::Error) -> bool {
+    error
+        .get_ref()
+        .is_some_and(|inner| inner.is::<DefinitiveRefusal>())
+}
+
 /// A durable admission can have a nonzero exit code. The receipt controls ownership.
 pub(super) fn parse_launch(raw: &[u8], exit: Option<i32>) -> io::Result<Value> {
     let run: Value = serde_json::from_slice(raw)
         .map_err(|_| io::Error::other("spawner failed without a JSON run receipt"))?;
     let has_id = run["run_id"].as_str().is_some_and(|id| !id.is_empty());
     let status = run["status"].as_str();
-    if has_id
-        && matches!(
-            status,
-            Some("queued" | "unknown" | "planned" | "running" | "completed" | "succeeded")
-        )
-    {
+    if admitted(&run) {
         return Ok(run);
     }
 
@@ -46,6 +48,15 @@ pub(super) fn parse_launch(raw: &[u8], exit: Option<i32>) -> io::Result<Value> {
     Err(io::Error::other(format!(
         "spawner failed without an admitted run receipt (exit {exit:?})"
     )))
+}
+
+/// Whether the spawner identifies a run that owns or has used its admission.
+pub(super) fn admitted(run: &Value) -> bool {
+    run["run_id"].as_str().is_some_and(|id| !id.is_empty())
+        && matches!(
+            run["status"].as_str(),
+            Some("queued" | "unknown" | "planned" | "running" | "completed" | "succeeded")
+        )
 }
 
 pub(super) fn write_admission(

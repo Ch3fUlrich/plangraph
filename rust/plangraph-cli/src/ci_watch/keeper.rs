@@ -1,10 +1,13 @@
+mod incident;
+pub(crate) use incident::incident_count;
+
 use super::{flake_artifact::Evidence, logs, Result, Task};
 use regex::Regex;
 use serde_json::Value;
 use std::collections::BTreeMap;
 use std::time::Duration;
 
-const PARENT: &str = "plangraph:PH-ORCH-SETUP";
+const PARENT: &str = "plangraph:MAIN-CI-HEALTH";
 const LESSONS: &str = "plangraph:LESSONS-ENFORCE";
 #[derive(Debug, PartialEq, Eq)]
 pub(super) enum Cancellation {
@@ -17,6 +20,7 @@ pub(super) enum Cancellation {
 pub trait SliceKeeper {
     fn show(&mut self, key: &str) -> Result<Option<Value>>;
     fn create_items(&mut self, items: Vec<Value>) -> Result<()>;
+    fn edit_definition(&mut self, key: &str, fields: Value) -> Result<()>;
 }
 pub(super) trait Keeper {
     fn show(&mut self, key: &str) -> Result<Option<Value>>;
@@ -51,6 +55,32 @@ pub(crate) struct Http {
     token: String,
 }
 impl Http {
+    /// Preview a create request with the same Keeper endpoint as a normal definition.
+    pub(crate) fn check_items(&self, items: &[Value]) -> Result<Vec<String>> {
+        let mut response = self
+            .agent
+            .post(format!("{}/v1/create_items?fmt=json", self.base))
+            .header("Authorization", format!("Bearer {}", self.token))
+            .config()
+            .http_status_as_error(false)
+            .build()
+            .send_json(serde_json::json!({"items": items, "check": true}))
+            .map_err(|_| "keeper define check request failed")?;
+        let status = response.status();
+        let answer: Value = response
+            .body_mut()
+            .read_json()
+            .map_err(|_| format!("invalid keeper define check response (HTTP {status})"))?;
+        if !status.is_success() {
+            return Err(match (answer["error"].as_str(), answer["msg"].as_str()) {
+                (Some(code), Some(message)) => format!("{code}: {message}"),
+                _ => format!("keeper define check returned HTTP {status}"),
+            });
+        }
+        serde_json::from_value(answer["checked"].clone())
+            .map_err(|_| "keeper define check response missing checked items".into())
+    }
+
     fn cancel(&mut self, key: &str, reason: &str) -> Result<Cancellation> {
         let mut response = self
             .agent
@@ -161,10 +191,33 @@ impl Keeper for Http {
     }
 }
 impl SliceKeeper for Http {
+    /// Revise a slice through the keeper's existing editable definition fields.
+    fn edit_definition(&mut self, key: &str, fields: Value) -> Result<()> {
+        let mut response = self
+            .agent
+            .post(format!("{}/v1/edit_definition?fmt=json", self.base))
+            .header("Authorization", format!("Bearer {}", self.token))
+            .config()
+            .http_status_as_error(false)
+            .build()
+            .send_json(serde_json::json!({"key": key, "fields": fields}))
+            .map_err(|_| "keeper edit_definition request failed".to_owned())?;
+        if response.status().is_success() {
+            return Ok(());
+        }
+        let status = response.status().as_u16();
+        Err(format!(
+            "keeper edit_definition {}",
+            refusal_message(status, &refusal_body(&mut response))
+        ))
+    }
+
     fn show(&mut self, key: &str) -> Result<Option<Value>> {
         match self
             .agent
-            .get(format!("{}/v1/show?fmt=json&key={key}", self.base))
+            .get(format!("{}/v1/show", self.base))
+            .query("fmt", "json")
+            .query("key", key)
             .header("Authorization", format!("Bearer {}", self.token))
             .call()
         {
@@ -182,6 +235,7 @@ impl SliceKeeper for Http {
             .map_err(|failure| failure.message)
     }
 }
+
 /// Checks the fix task and cancels it when a reason is provided.
 pub(super) fn cancel_for(
     env: &BTreeMap<String, String>,
@@ -272,6 +326,20 @@ pub(super) fn ensure_flake(keeper: &mut impl Keeper, evidence: &Evidence) -> Res
     .map_err(|failure| failure.message)
 }
 
+/// Bootstrap the standing main CI goal before attaching a fix lane to it.
+fn ensure_main_goal(keeper: &mut impl Keeper) -> CreateResult<()> {
+    if keeper.show(PARENT)?.is_none() {
+        keeper.create(serde_json::json!({
+            "project": "plangraph", "id": "MAIN-CI-HEALTH", "kind": "goal",
+            "title": "Keep the main branch tests green",
+            "description": "Why: Failures on main need an owner until CI recovers.\nHow: Attach main CI fix lanes to this goal and close them when main is green.",
+            "done_criteria": "Main CI failures reach their fix lanes and green CI settles those lanes.",
+            "operator": false,
+        }))?;
+    }
+    active_parent(keeper, PARENT)
+}
+
 /// Check the attachment gate before sending a create.
 fn active_parent(keeper: &mut impl Keeper, key: &str) -> CreateResult<()> {
     let message = match keeper.show(key)? {
@@ -334,7 +402,7 @@ fn deliver_with(
             return Ok(true);
         }
     }
-    active_parent(keeper, PARENT)?;
+    ensure_main_goal(keeper)?;
     // The key is kept on the row before the create: a reply lost after the item exists must not lose
     // the key the sweep has to close.
     task.keeper_key = Some(key.clone());

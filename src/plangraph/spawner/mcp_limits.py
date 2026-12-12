@@ -23,6 +23,36 @@ PS_FIELDS = (
     'last_activity_ts', 'exit_code', 'item_key', 'item_keys', 'parent_session',
     'served_model', 'cwd',
 )
+RECEIPT_TOOLS = frozenset('plangraph_agent_' + verb for verb in ('spawn', 'status', 'result', 'cancel'))
+
+
+def run_receipt(record, state):
+    """Keep the run evidence and command pointers while leaving the full record on disk."""
+    if not isinstance(record, dict):
+        return record
+    from .notify import spawn_command
+    chosen = record.get('chosen_leg') or {}
+    planned = (record.get('plan') or {}).get('first_leg') or {}
+    completion = record.get('completion') or {}
+    placement = record.get('placement') or {}
+    run_id = record.get('run_id')
+    fields = dict(run_id=run_id, job_id=record.get('job_id'), status=record.get('status'),
+                  host=record.get('host'), leg=chosen.get('id') or completion.get('leg') or planned.get('id'),
+                  reason=record.get('reason') or record.get('error') or placement.get('reason'),
+                  head_sha=record.get('final_head') or completion.get('head_sha') or record.get('head_sha')
+                  or (record.get('run_worktree') or {}).get('base_sha') or record.get('base_sha'),
+                  fetch_cmd=record.get('fetch_cmd'), seat_group=record.get('seat_group'))
+    receipt = {key: value[:2048] for key, value in fields.items() if isinstance(value, str) and value}
+    if isinstance(run_id, str) and re.fullmatch(r'run-[A-Za-z0-9]+', run_id):
+        receipt.update(wait_cmd=spawn_command('--state', str(state), 'wait', run_id),
+                       record_path=str(Path(state) / 'runs' / run_id / 'record.json'))
+    if isinstance(record.get('jobs'), list):
+        receipt['jobs'] = [run_receipt(job, state) for job in record['jobs']]
+    children = record.get('seats') or record.get('writers')
+    if isinstance(children, list):
+        receipt['run_ids'] = [child['run_id'] for child in children
+                              if isinstance(child, dict) and isinstance(child.get('run_id'), str)]
+    return receipt
 
 
 def ps_reply(runs):

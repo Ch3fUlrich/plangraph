@@ -100,7 +100,7 @@ def test_explicit_decisions_update_preserves_unrelated_config(tmp_path):
 @pytest.mark.parametrize('explicit_defaults', [False, True])
 def test_setup_only_adds_missing_values_and_is_idempotent(tmp_path, has_decisions, explicit_defaults):
     path = tmp_path / 'keeper.json'
-    original = {'backend': 'sqlite', 'dsn': 'postgresql://custom',
+    original = {'backend': 'postgres', 'dsn': 'postgresql://custom',
                 'bind': '127.0.0.1:9000', 'snapshot': 'custom-snapshot.json',
                 'repos': {'demo': '/fixture/demo'}, 'custom_setting': True}
     if not explicit_defaults:

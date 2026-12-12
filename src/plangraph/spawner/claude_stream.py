@@ -20,6 +20,30 @@ RAW_NAME = 'claude-stream.jsonl'
 RAW_KEEP = 8 * 1024 * 1024
 
 
+def sandbox_init_failed(stream):
+    """Recognize a sandbox initialization failure in Claude's tool-error frames."""
+    for line in stream.splitlines():
+        try:
+            event = json.loads(line)
+        except ValueError:
+            continue
+        if not isinstance(event, dict) or event.get('type') != 'user':
+            continue
+        message = event.get('message')
+        blocks = message.get('content') if isinstance(message, dict) else None
+        for block in blocks if isinstance(blocks, list) else ():
+            if not isinstance(block, dict) or block.get('type') != 'tool_result' or block.get('is_error') is not True:
+                continue
+            body = block.get('content')
+            texts = [body] if isinstance(body, str) else [
+                part.get('text') for part in body if isinstance(part, dict) and part.get('type') == 'text'
+            ] if isinstance(body, list) else []
+            if any(isinstance(text, str) and text.strip().startswith(
+                    'Sandbox is required but failed to initialize:') for text in texts):
+                return True
+    return False
+
+
 def last_stop_reason(stream):
     """Last explicit result or assistant stop, even without usable text or a result."""
     stop = None

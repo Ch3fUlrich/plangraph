@@ -138,6 +138,9 @@ fn scheduled_probe_discovers_user_harnesses_with_manager_path() {
         MANAGER_PATH.to_owned(),
         format!("{}:{MANAGER_PATH}", extra.display()),
     ] {
+        // A reported outage is booked in the state and skipped by the next sweep (220d60ea2),
+        // so each PATH starts from an empty state.
+        let _ = fs::remove_dir_all(home.path().join("state"));
         let (code, reply) = probe(home.path(), &path, true);
         assert_eq!(code, Some(1), "PATH {path}: {reply}");
         let rows = reply["probes"].as_array().unwrap();

@@ -110,15 +110,10 @@ def _slug(value):
 
 def _table_exists(conn, name):
     try:
-        if getattr(conn, "backend", "sqlite") == "postgres":
-            row = conn.execute(
-                "SELECT 1 FROM information_schema.tables WHERE table_name=?"
-                " AND table_schema=current_schema()"
-                " LIMIT 1", (name,)).fetchone()
-        else:
-            row = conn.execute(
-                "SELECT 1 FROM sqlite_master WHERE type='table' AND name=?",
-                (name,)).fetchone()
+        row = conn.execute(
+            "SELECT 1 FROM information_schema.tables WHERE table_name=?"
+            " AND table_schema=current_schema()"
+            " LIMIT 1", (name,)).fetchone()
     except Exception:  # noqa: BLE001 - a missing catalogue is "no table"
         return False
     return row is not None

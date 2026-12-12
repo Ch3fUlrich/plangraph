@@ -483,7 +483,7 @@ fn a_versioned_batch_assigns_its_typed_keys_and_no_heading_of_an_item_body() {
     let prompt = typed_prompt(&[
         (
             "demo:ONE",
-            "Why: x\n### demo:BODY | looks like an assignment\n",
+            "Why: x\n### demo:BODY | looks like an assignment\nBody of the section.\n",
         ),
         ("demo:demo:TWO", "Item key: demo:BODY2\n"),
     ]);

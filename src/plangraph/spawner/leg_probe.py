@@ -11,18 +11,20 @@ import subprocess
 import tempfile
 import time
 
-from plangraph.planner.legs import REVIEW_HYDROGEN
+from plangraph.planner.legs import Leg, REVIEW_HYDROGEN
 from plangraph.routing_support import leg_state
 from plangraph.routing_support.leg_state import leg_key as key
 from plangraph.routing_errors import ParameterRefused
 
-from .host_ready import harness_path
+from plangraph.routing_support.clients import resolve_harness_client
 from .env_redact import harness_limit_line, sandbox_denial
 from .exit_outcome import quota_models
 from .probe_cleanup import LocalLaunchFault, OWNED, ProbeLaunch
 
 PROMPT = 'Create a file ok.txt containing the single word ok, then git add it and git commit -m probe. Do nothing else.'
 REVIEW_PROMPT = 'Reply with the single word OK. Do not create a plan or any other file.'
+REPROBE_LIMITED = 60 * 60
+REPROBE_CODEX_LIMITED = 10 * 60
 
 #: The probe repo and its child commit ignore the operator's global/system git
 #: config (M11): a host commit.gpgsign=true or global core.hooksPath must never
@@ -215,9 +217,10 @@ def _is_review_probe(leg, role=None):
     return 'review' in roles and 'implement' not in roles and 'fix' not in roles
 
 
-def _missing_harness(harness, seconds_elapsed=0.0):
+def _missing_harness(harness, searched, seconds_elapsed=0.0):
+    """Record a host-local refusal without booking provider downtime."""
     return dict(ok=False, state='host-not-ready',
-                reason='host-not-ready: harness missing: ' + harness,
+                reason=f'host-not-ready: harness_not_found {harness} {searched}',
                 infra=True, seconds=seconds_elapsed)
 
 
@@ -226,7 +229,7 @@ def _local_fault_result(fault, start):
                 local_fault=fault.public(), seconds=time.monotonic() - start, stderr_excerpt='')
 
 
-async def probe(runner, leg, *, timeout_s=None, store=None, role=None, quota_reprobe=False):
+async def probe(runner, leg, *, timeout_s=None, store=None, role=None, quota_recovery=None, exact_reply=False):
     """One real commit task (or tiny OK prompt for reviews) in a disposable dir; infra failures book no leg state.
 
     D-3465: a moved caller HEAD reports ``ok=False``, "probe leaked into caller
@@ -241,8 +244,9 @@ async def probe(runner, leg, *, timeout_s=None, store=None, role=None, quota_rep
     start = time.monotonic()
     # Missing executables describe this host, not the remote leg. Check each
     # harness independently, before creating a repo or attempting any leg.
-    if shutil.which(leg.harness, path=harness_path(os.environ)) is None:
-        return _missing_harness(leg.harness, time.monotonic() - start)
+    executable, searched = resolve_harness_client(leg.harness)
+    if executable is None:
+        return _missing_harness(leg.harness, searched, time.monotonic() - start)
     deadline = start + timeout
     launch_state = ProbeLaunch(start, deadline)
     previous = await asyncio.to_thread(_run_logs, runner)
@@ -289,6 +293,7 @@ async def probe(runner, leg, *, timeout_s=None, store=None, role=None, quota_rep
                     role='review' if review_mode else 'implement',
                     model_or_combo=leg.model,
                     client=leg.harness, cwd=root, extra_env=CHILD_ISOLATION,
+                    chosen=leg if isinstance(leg, Leg) else None,
                     writable_dirs=[str(Path(root) / '.git')] if leg.harness == 'codex' and not review_mode else (),
                     watchdog=dict(stall_s=timeout + 60, first_edit_s=timeout + 60,
                                   max_s=timeout + 60, interval=1))
@@ -325,7 +330,8 @@ async def probe(runner, leg, *, timeout_s=None, store=None, role=None, quota_rep
                 exhausted = any(e.get('event') == 'opencode_reasoning_exhausted'
                                 for e in (getattr(job, 'events', None) or ()))
                 answer = (getattr(job, 'stdout', None) or '').strip()
-                answered = answer == 'OK' if quota_reprobe or getattr(leg, 'id', None) == REVIEW_HYDROGEN else bool(answer)
+                strict = exact_reply or quota_recovery is not None or getattr(leg, 'id', None) == REVIEW_HYDROGEN
+                answered = answer == 'OK' if strict else bool(answer)
                 ok = (getattr(job, 'status', None) == 'completed'
                       and not getattr(job, 'exit_code', 0)
                       and answered and not exhausted)
@@ -378,6 +384,8 @@ async def probe(runner, leg, *, timeout_s=None, store=None, role=None, quota_rep
                 ok, reason, infra, excerpt = False, 'probe infra: sandbox denied a write', True, ''
             elif not quota:
                 serving = await asyncio.to_thread(_leg_serving, runner, leg, previous)
+                if leg.harness == 'opencode':
+                    reason = leg_state.harness_error_reason(stderr) or reason
     except asyncio.CancelledError:
         launch_state.cancel()
         raise
@@ -401,7 +409,10 @@ async def probe(runner, leg, *, timeout_s=None, store=None, role=None, quota_rep
     if not infra:
         caller = 'review-probe' if review_mode else 'leg-probe'
         if ok:
-            state.record_probe_pass(key(leg), caller=caller)
+            if quota_recovery:
+                state.record_probe_pass(key(leg), caller=caller, recovered=quota_recovery)
+            else:
+                state.record_probe_pass(key(leg), caller=caller)
         elif quota:
             for model in quota_models(key(leg), leg.harness):
                 state.record_harness_limit(model, quota, caller, harness=leg.harness,
@@ -418,6 +429,32 @@ async def probe(runner, leg, *, timeout_s=None, store=None, role=None, quota_rep
     if serving:
         result['state'] = 'probe_failed_leg_serving'
     return result
+
+
+async def probe_served_legs():
+    """Check this host's active OpenCode legs with its own listing and a tiny model call."""
+    from plangraph.planner.legs import leg_active, spawnable_legs
+    from .runner import SpawnerRunner
+
+    legs = tuple(leg for leg in spawnable_legs() if leg.harness == 'opencode' and leg_active(leg))
+    listing = await asyncio.to_thread(leg_state.LegAdapter.standalone_models)
+    listed = {leg_state.LegAdapter.identity(model) for model in listing}
+    runner = SpawnerRunner()
+    slots = asyncio.Semaphore(4)
+
+    async def check(leg, scratch):
+        """Probe a listed model without writing into the normal quota or liveness store."""
+        if isinstance(listing, leg_state.DiscoveryFailed):
+            return leg.id, dict(served=False, reason=listing.reason)
+        if leg_state.LegAdapter.identity(leg.model) not in listed:
+            return leg.id, dict(served=False, reason='not_listed')
+        async with slots:
+            store = leg_state.LegStateStore(Path(scratch) / (leg.id + '.sqlite'))
+            result = await probe(runner, leg, timeout_s=8, store=store, role='review', exact_reply=True)
+        return leg.id, dict(served=result['ok'], reason='probe_ok' if result['ok'] else result['reason'])
+
+    with tempfile.TemporaryDirectory(prefix='plangraph-served-legs-') as scratch:
+        return dict(await asyncio.gather(*(check(leg, scratch) for leg in legs)))
 
 _INFLIGHT = {}
 
@@ -462,6 +499,7 @@ def route_probe_scope(plan, leg):
 
 
 async def before_launch(runner, leg, role, dry_run, budget=None, *, route_state_reason=None):
+    """Read live admission evidence before spending a model probe."""
     from plangraph.routing_support.liveness import read_leg_model
     from .target import quota_paused
     from .env_redact import redact_output, redact_env_values
@@ -506,8 +544,8 @@ async def before_launch(runner, leg, role, dry_run, budget=None, *, route_state_
     if booked := limit():
         return booked
     skip = admission()
-    if (skip or '').startswith('auth_refused:') or skip == 'not_listed':
-        return skip  # An unlisted model has nothing to run; a probe cannot admit it.
+    if (skip or '').startswith('auth_refused:') or skip in ('not_listed', 'not_served_on_host', 'gateway_unreachable'):
+        return skip  # A model call cannot restore the catalog entry or listener.
     snapshot_error = (skip or '').startswith('leg_state_snapshot_error:')
     if not snapshot_error and (not ttl or role not in ('implement', 'fix')):
         return skip
@@ -571,7 +609,7 @@ def _check_manage_key(runner):
 
 
 async def probe_many(runner, legs=(), all_writers=False, timeout=None, *, all_reviewers=False, role=None):
-    """Probe selected legs and report quota skips separately from probe failures."""
+    """Probe selected legs and report a scheduled outage on its first failing sweep."""
     from plangraph.planner.legs import DEFAULT_LEGS, leg_active, routed_review_legs, spawnable_legs
     SPAWNABLE_LEGS = spawnable_legs()
     ids = {legs} if isinstance(legs, str) else set(legs or ())
@@ -599,43 +637,54 @@ async def probe_many(runner, legs=(), all_writers=False, timeout=None, *, all_re
     if all_reviewers:
         for leg in routed_review_legs():
             add(leg, review=True)
-    path = harness_path(os.environ)
-    if selected and not any(shutil.which(harness, path=path) for harness in {leg.harness for leg in selected}):
-        return dict(ok=False, probes=[dict(id=leg.id, **_missing_harness(leg.harness)) for leg in selected],
+    executables = {harness: resolve_harness_client(harness) for harness in {leg.harness for leg in selected}}
+    if selected and not any(executable for executable, _ in executables.values()):
+        return dict(ok=False, probes=[dict(id=leg.id, **_missing_harness(leg.harness, executables[leg.harness][1]))
+                                     for leg in selected],
                     limited_legs=[])
     manage_key = await asyncio.to_thread(_check_manage_key, runner) if (all_reviewers or role == 'review') else None
     results = []
     state = _store_for(runner)
     state = state.store if getattr(state, 'enabled', False) else state
     scheduled = all_reviewers and not all_writers and not ids
+    reprobed = set()
     for leg in selected:
         model = key(leg)
+        pool = leg_state.quota_key(model)
         status = (state.agy_probe_status(model)
                   if scheduled and leg.harness == 'agy' else state.leg_status(model))
         evidence = status.get('evidence') or {}
         limited = status.get('state') == 'limited'
-        quota_reprobe = False
-        if (limited and scheduled and leg.harness == 'agy' and evidence.get('status') == 429
-                and leg_state.routing_status(status).get('state') == 'limited'):
-            now = time.time()
-            last_attempt = state.last_probe_attempt_ts(model, now=now)
-            if evidence.get('caller') == 'review-probe':
-                last_attempt = max(last_attempt or 0, evidence['ts'])
-            quota_reprobe = last_attempt is None or now - last_attempt >= 3600
-        if limited and not quota_reprobe:
+        reported = (scheduled and status['state'] in ('down', 'reprobe')
+                    and evidence.get('caller') == 'review-probe')
+        recovery = None
+        recovery_interval = (
+            REPROBE_LIMITED if scheduled and leg.harness == 'agy'
+            else REPROBE_CODEX_LIMITED if leg.harness == 'codex' else None)
+        if (limited and recovery_interval is not None and pool not in reprobed
+                and evidence.get('status') == 429 and leg_state.routing_status(status).get('state') == 'limited'):
+            recovery = state.reserve_quota_reprobe(model, recovery_interval, now=time.time())
+        if recovery is None and (limited or pool in reprobed or (reported and status['state'] == 'down')):
             # Same row shape as a probed result (reason/seconds/infra included):
             # every probe-row reader keeps working on skipped rows.
-            results.append(dict(id=leg.id, ok=False, reason='limited', infra=False, seconds=0.0,
-                                skipped='limited',
+            reason = 'limited' if limited else 'down' if reported else 'pool_reprobed'
+            results.append(dict(id=leg.id, ok=False, reason=reason, infra=False, seconds=0.0,
+                                skipped=reason,
                                 reset_at=evidence.get('reset_at')))
             continue
         # Honor the recorded review selection for dual-role legs.
-        probe_role = 'review' if quota_reprobe or role == 'review' or leg.id in review_ids else role
+        probe_role = 'review' if recovery is not None or role == 'review' or leg.id in review_ids else role
         probe_kwargs = {'role': probe_role} if probe_role is not None else {}
-        if quota_reprobe:
-            probe_kwargs['quota_reprobe'] = True
-        results.append(dict(id=leg.id, **await probe(runner, leg, timeout_s=timeout, store=state, **probe_kwargs)))
-    reply = dict(ok=all(row['ok'] for row in results if not row.get('skipped')),
+        if recovery is not None:
+            reprobed.add(pool)
+            probe_kwargs['quota_recovery'] = recovery
+        row = await probe(runner, leg, timeout_s=timeout, store=state, **probe_kwargs)
+        if reported and not row['ok'] and not row.get('infra') and not row.get('skipped'):
+            if row['reason'] != 'probe leaked into caller repo':
+                row['previously_reported'] = True
+        results.append(dict(id=leg.id, **row))
+    reply = dict(ok=all(row['ok'] for row in results
+                        if not row.get('skipped') and not row.get('previously_reported')),
                  probes=results,
                  limited_legs=[row['id'] for row in results if row.get('skipped') == 'limited'])
     if manage_key is not None:

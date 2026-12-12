@@ -1,0 +1,1 @@
+CI: a job `helper` builds the release fleet projection helper once per full run and uploads it with its tree id; the six Python jobs take it when it is there after the time their other setup takes (up to six tries 25 s apart) and build it themselves otherwise. ci-gate needs the job and the computed GO pins it by name.

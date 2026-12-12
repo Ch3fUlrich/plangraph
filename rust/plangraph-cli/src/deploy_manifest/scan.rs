@@ -93,43 +93,49 @@ const EXEC_KEYS: [&str; 7] = [
 /// quoted, `"` and `'` quote (also inside a word), C escapes decode into bytes (`\x2f`, `\057`, `\s`, `\"`,
 /// `\u002f`, `\U0000002f`; `\xc3\xa9` is the two bytes of one character), and only then do the prefix
 /// characters (`@ - : + !`) come off the decoded word.
-fn first_word(value: &str) -> String {
-    systemd_words(value)
-        .into_iter()
-        .next()
-        .unwrap_or_default()
+fn first_word(value: &str) -> Result<String, &'static str> {
+    let bytes = next_word(&mut value.chars().peekable(), true)?.unwrap_or_default();
+    let program = std::str::from_utf8(&bytes).map_err(|_| "invalid UTF-8 in executable path")?;
+    Ok(program
         .trim_start_matches(['@', '-', ':', '+', '!'])
-        .to_owned()
+        .to_owned())
 }
 
-/// Decode whitespace-separated systemd command words, including quotes and escapes.
+/// Decode systemd command words for the host settings check, preserving unknown escapes.
 pub(crate) fn systemd_words(value: &str) -> Vec<String> {
+    let mut chars = value.chars().peekable();
     let mut words = Vec::new();
+    while let Ok(Some(bytes)) = next_word(&mut chars, false) {
+        words.push(String::from_utf8_lossy(&bytes).into_owned());
+    }
+    words
+}
+
+/// Decode one quoted systemd word, rejecting invalid escapes and NUL for an executable.
+fn next_word(chars: &mut Chars<'_>, executable: bool) -> Result<Option<Vec<u8>>, &'static str> {
+    while chars.next_if(|c| c.is_whitespace()).is_some() {}
     let mut bytes = Vec::new();
     let mut quote = None;
-    let mut started = false;
-    let mut chars = value.chars().peekable();
+    let started = chars.peek().is_some();
     while let Some(c) = chars.next() {
         if c.is_whitespace() && quote.is_none() {
-            if started {
-                words.push(String::from_utf8_lossy(&bytes).into_owned());
-                bytes.clear();
-                started = false;
-            }
-            continue;
+            break;
         }
-        started = true;
         match c {
-            '\\' => bytes.extend(unescape(&mut chars)),
+            '\\' => match unescape(chars) {
+                Ok(decoded) => bytes.extend(decoded),
+                Err(_) if executable => return Err("invalid escape in executable path"),
+                Err(original) => bytes.extend(original),
+            },
             c if quote == Some(c) => quote = None,
             '"' | '\'' if quote.is_none() => quote = Some(c),
             c => bytes.extend(c.to_string().into_bytes()),
         }
     }
-    if started {
-        words.push(String::from_utf8_lossy(&bytes).into_owned());
+    if executable && bytes.contains(&0) {
+        return Err("NUL in executable path");
     }
-    words
+    Ok(started.then_some(bytes))
 }
 
 type Chars<'a> = std::iter::Peekable<std::str::Chars<'a>>;
@@ -145,9 +151,9 @@ fn digits(chars: &mut Chars<'_>, radix: u32, max: usize) -> String {
 
 /// One escape sequence after a backslash, as bytes: `\a \b \f \n \r \t \v \s`, `\xHH` and three octal
 /// digits (one byte each), `\uXXXX` and `\UXXXXXXXX` (one character, UTF-8), a quote or backslash as
-/// itself. An unknown or incomplete escape stays as written.
-fn unescape(chars: &mut Chars<'_>) -> Vec<u8> {
-    let kept = |text: String| text.into_bytes();
+/// itself. On invalid input return the original bytes consumed.
+fn unescape(chars: &mut Chars<'_>) -> Result<Vec<u8>, Vec<u8>> {
+    let invalid = |text: String| Err(text.into_bytes());
     let unicode = |hex: &str, want: usize| {
         let ch = (hex.len() == want)
             .then(|| u32::from_str_radix(hex, 16).ok().and_then(char::from_u32))
@@ -155,39 +161,39 @@ fn unescape(chars: &mut Chars<'_>) -> Vec<u8> {
         ch.map(|c| c.to_string().into_bytes())
     };
     match chars.next() {
-        None => b"\\".to_vec(),
-        Some('a') => vec![0x07],
-        Some('b') => vec![0x08],
-        Some('f') => vec![0x0c],
-        Some('n') => vec![b'\n'],
-        Some('r') => vec![b'\r'],
-        Some('t') => vec![b'\t'],
-        Some('v') => vec![0x0b],
-        Some('s') => vec![b' '],
-        Some(c @ ('\\' | '"' | '\'')) => kept(c.to_string()),
+        None => Err(b"\\".to_vec()),
+        Some('a') => Ok(vec![0x07]),
+        Some('b') => Ok(vec![0x08]),
+        Some('f') => Ok(vec![0x0c]),
+        Some('n') => Ok(vec![b'\n']),
+        Some('r') => Ok(vec![b'\r']),
+        Some('t') => Ok(vec![b'\t']),
+        Some('v') => Ok(vec![0x0b]),
+        Some('s') => Ok(vec![b' ']),
+        Some(c @ ('\\' | '"' | '\'')) => Ok(vec![c as u8]),
         Some('x') => {
             let hex = digits(chars, 16, 2);
             match u8::from_str_radix(&hex, 16) {
-                Ok(byte) if hex.len() == 2 => vec![byte],
-                _ => kept(format!("\\x{hex}")),
+                Ok(byte) if hex.len() == 2 => Ok(vec![byte]),
+                _ => invalid(format!("\\x{hex}")),
             }
         }
         Some(c @ '0'..='3') => {
             let oct = format!("{c}{}", digits(chars, 8, 2));
             match u8::from_str_radix(&oct, 8) {
-                Ok(byte) if oct.len() == 3 => vec![byte],
-                _ => kept(format!("\\{oct}")),
+                Ok(byte) if oct.len() == 3 => Ok(vec![byte]),
+                _ => invalid(format!("\\{oct}")),
             }
         }
         Some('u') => {
             let hex = digits(chars, 16, 4);
-            unicode(&hex, 4).unwrap_or_else(|| kept(format!("\\u{hex}")))
+            unicode(&hex, 4).ok_or_else(|| format!("\\u{hex}").into_bytes())
         }
         Some('U') => {
             let hex = digits(chars, 16, 8);
-            unicode(&hex, 8).unwrap_or_else(|| kept(format!("\\U{hex}")))
+            unicode(&hex, 8).ok_or_else(|| format!("\\U{hex}").into_bytes())
         }
-        Some(c) => kept(format!("\\{c}")),
+        Some(c) => invalid(format!("\\{c}")),
     }
 }
 
@@ -207,15 +213,25 @@ pub fn consumers(repo: &Path, unit_files: &BTreeSet<String>) -> Result<BTreeSet<
     let mut out = BTreeSet::new();
     for unit in unit_files {
         let path = repo.join("deploy").join(unit);
-        let text = fs::read_to_string(&path).map_err(|e| format!("{}: {e}", path.display()))?;
-        for line in text.lines() {
+        let bytes = fs::read(&path).map_err(|e| format!("{}: {e}", path.display()))?;
+        let text = std::str::from_utf8(&bytes).map_err(|error| {
+            let line = bytes[..error.valid_up_to()]
+                .iter()
+                .filter(|&&byte| byte == b'\n')
+                .count()
+                + 1;
+            format!("{unit}:{line}: invalid UTF-8 in unit file")
+        })?;
+        for (index, line) in text.lines().enumerate() {
             let Some((key, value)) = line.split_once('=') else {
                 continue;
             };
             if !EXEC_KEYS.contains(&key.trim()) {
                 continue;
             }
-            let program = first_word(value).replacen("%h", "~", 1);
+            let program = first_word(value)
+                .map_err(|error| format!("{unit}:{}: {error}", index + 1))?
+                .replacen("%h", "~", 1);
             if !(program.starts_with('/') || program.starts_with("~/")) {
                 continue;
             }

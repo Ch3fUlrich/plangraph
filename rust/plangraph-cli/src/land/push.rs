@@ -2,6 +2,7 @@
 use super::git;
 use super::train::Manifest;
 use pg_worker_core::run::record_io::atomic_write_private;
+use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
@@ -13,7 +14,7 @@ pub(super) fn is_train_branch(branch: &str) -> bool {
         .is_some_and(|name| !name.is_empty())
 }
 
-fn manifest_path(repo: &Path, branch: &str) -> Result<PathBuf, String> {
+pub(super) fn manifest_path(repo: &Path, branch: &str) -> Result<PathBuf, String> {
     if !is_train_branch(branch) {
         return Err("train push requires a land/train-* branch".into());
     }
@@ -28,14 +29,43 @@ fn manifest_path(repo: &Path, branch: &str) -> Result<PathBuf, String> {
 }
 
 pub(super) fn write_manifest(repo: &Path, branch: &str, manifest: &Manifest) -> Result<(), String> {
+    write_order(repo, branch, manifest, false)
+}
+
+/// Save the order of a fresh combined train without overwriting somebody else's manifest.
+pub(super) fn write_new_manifest(
+    repo: &Path,
+    branch: &str,
+    manifest: &Manifest,
+) -> Result<(), String> {
+    write_order(repo, branch, manifest, true)
+}
+
+/// Persist the part head order that the shared push check consumes.
+fn write_order(repo: &Path, branch: &str, manifest: &Manifest, new: bool) -> Result<(), String> {
     let path = manifest_path(repo, branch)?;
     let mut heads = String::new();
     for part in &manifest.parts {
-        heads.push_str(&part.head);
+        heads.push_str(part.merge_head());
         heads.push('\n');
     }
-    atomic_write_private(&path, heads.as_bytes())
-        .map_err(|e| format!("cannot save push manifest for {branch}: {e}"))
+    let create = || -> std::io::Result<()> {
+        let dir = path
+            .parent()
+            .ok_or_else(|| std::io::Error::other("manifest has no parent"))?;
+        std::fs::create_dir_all(dir)?;
+        let mut file = tempfile::NamedTempFile::new_in(dir)?;
+        file.write_all(heads.as_bytes())?;
+        file.persist_noclobber(&path)?;
+        Ok(())
+    };
+    if new {
+        create()
+    } else {
+        atomic_write_private(&path, heads.as_bytes())
+    }
+    .map_err(|e| format!("cannot save push manifest for {branch}: {e}"))?;
+    super::delivery::record(repo, manifest)
 }
 
 pub(super) fn run(repo: &Path, branch: &str) -> Result<(), String> {
@@ -46,6 +76,12 @@ pub(super) fn run(repo: &Path, branch: &str) -> Result<(), String> {
         ));
     }
     let reference = format!("refs/heads/{branch}");
+    let head = git::out(repo, &["rev-parse", "--verify", &reference])?;
+    if repo.join("tools/ci_select.py").is_file()
+        || git::out(repo, &["cat-file", "-t", "origin/main:tools/ci_select.py"]).is_ok()
+    {
+        pg_worker_core::fast_check_stamp::landing_gate::require_green(repo, &head)?;
+    }
     let local_env = git::out(repo, &["rev-parse", "--local-env-vars"])?;
     // Keep credentials and hook configuration, but keep the push in the chosen checkout.
     let mut command = Command::new("git");
@@ -60,7 +96,7 @@ pub(super) fn run(repo: &Path, branch: &str) -> Result<(), String> {
             "push",
             "--no-follow-tags",
             "origin",
-            &format!("{reference}:{reference}"),
+            &format!("{head}:{reference}"),
         ])
         .status()
         .map_err(|e| format!("train push failed: {e}"))?;

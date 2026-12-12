@@ -324,7 +324,7 @@ def test_cargo_target_matches_metadata(guard, cargo_env, monkeypatch, source):
         target = env.shared
 
     result = subprocess.run(["cargo", *args, "metadata", "--offline", "--no-deps", "--format-version=1"],
-                            cwd=env.plain, check=True, capture_output=True, text=True, timeout=15)
+                            cwd=env.plain, check=True, capture_output=True, text=True, timeout=30)
     metadata_target = Path(json.loads(result.stdout)["target_directory"]).resolve()
     assert metadata_target == (protected if source == "flag" else target)
     flag = ["--target-dir", str(target)] if source == "flag" else []

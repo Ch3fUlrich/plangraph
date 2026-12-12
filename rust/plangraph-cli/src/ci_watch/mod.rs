@@ -31,12 +31,14 @@ mod sweep_match_tests;
 mod sweep_tests;
 #[cfg(test)]
 mod tests;
+mod timing;
+pub(crate) mod train_reds;
 
 use crate::atomic;
 use github::{Gh, Github};
 #[cfg(test)]
 use scan::scan;
-use scan::{scan_and_sweep, store_task};
+use scan::scan_and_sweep;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use std::collections::{BTreeMap, BTreeSet};
@@ -83,6 +85,17 @@ struct Reruns {
     sightings: BTreeSet<String>,
     #[serde(default)]
     newest: BTreeMap<String, u64>,
+    #[serde(default)]
+    train_failures: BTreeMap<String, train_reds::RepoFailures>,
+}
+
+/// Read named recent and recurring train failures for replay in the joined checkout.
+pub(crate) fn train_regressions(home: &Path, repo: &str) -> Result<BTreeSet<String>> {
+    let rows: Reruns = read(&home.join(".local/state/plangraph/ci-watch/reruns.json"))?;
+    Ok(rows
+        .train_failures
+        .get(repo)
+        .map_or_else(BTreeSet::new, train_reds::selected))
 }
 
 fn read<T: serde::de::DeserializeOwned + Default>(path: &Path) -> Result<T> {
@@ -118,6 +131,36 @@ fn load_tasks(path: &Path) -> Result<BTreeMap<String, Task>> {
     }
     Ok(tasks)
 }
+/// Persists a fix task first, so a keeper outage never loses it, then defines it in the keeper.
+fn store_task(
+    path: &Path,
+    tasks: &mut BTreeMap<String, Task>,
+    mut task: Task,
+    define: &mut impl FnMut(&mut Task) -> Result<bool>,
+    output: &mut Vec<String>,
+) -> Result<bool> {
+    let key = task.key.clone();
+    tasks.insert(key.clone(), task.clone());
+    update_tasks(path, |rows| rows.insert(key.clone(), task.clone()))?;
+    let mut pending = false;
+    if !task.keeper_defined {
+        match define(&mut task) {
+            Ok(defined) => task.keeper_defined = defined,
+            Err(error) => {
+                pending = true;
+                output.push(format!(
+                    "keeper delivery pending: {}: {}",
+                    task.key,
+                    logs::scrub(&error)
+                ))
+            }
+        }
+    }
+    tasks.insert(key.clone(), task.clone());
+    update_tasks(path, |rows| rows.insert(key, task))?;
+    Ok(pending)
+}
+
 /// Read-modify-write of the task ledger under its own lock. The scan, the sweep, the main-freeze handler
 /// and the keeper checkpoint each hold a different pass lock, so every change to `tasks.jsonl` goes through
 /// here and none writes back a copy it read before another changed the file.
@@ -142,7 +185,7 @@ fn text<'a>(value: &'a Value, field: &str) -> Result<&'a str> {
         .ok_or_else(|| format!("missing GitHub {field}"))
 }
 
-fn failed(value: &Value) -> bool {
+pub(crate) fn failed(value: &Value) -> bool {
     matches!(
         value["conclusion"].as_str(),
         Some("failure" | "timed_out" | "startup_failure")
@@ -150,6 +193,11 @@ fn failed(value: &Value) -> bool {
 }
 
 pub fn run(home: &Path, env: &BTreeMap<String, String>, args: &[String]) -> Result<()> {
+    if let [flag, rest @ ..] = args {
+        if flag == "--junit-summary" {
+            return timing::publish(rest);
+        }
+    }
     if args.iter().any(|a| {
         !matches!(a.as_str(), "--dry-run" | "--keeper" | "--main-freeze")
             && !a.starts_with("--ack=")
@@ -267,7 +315,7 @@ fn route_or_define(
     if main_freeze_gh::route_owned(dir, task, now)? {
         return Ok(true);
     }
-    if task.pr.is_some() {
+    if task.pr.is_some() || task.head != "main" {
         return Ok(false);
     }
     keeper(task)

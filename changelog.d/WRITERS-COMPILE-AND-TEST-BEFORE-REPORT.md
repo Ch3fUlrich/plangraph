@@ -1,0 +1,1 @@
+- Require a green exact-head stamp before a native writer records passing fast checks.

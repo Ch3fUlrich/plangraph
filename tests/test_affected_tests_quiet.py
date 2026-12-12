@@ -509,7 +509,7 @@ def test_an_early_failing_batch_then_a_passing_batch_through_the_cli(tmp_path, m
         monkeypatch.setenv(key, value)
     monkeypatch.chdir(fixture.tree)
     monkeypatch.setattr(sys, "argv", [str(TOOL), "--base", "HEAD", "--root", str(fixture.tree),
-                                      "--changed", "tests/test_x.py", "--run", "-n", "0"])
+                                      "--changed", "tests/test_x.py", "--local", "--run", "-n", "0"])
     assert tool.main() == 1
     lines = capsys.readouterr().out.rstrip("\n").splitlines()
     assert lines[-1] == "AFFECTED rc=1 batches=2 failed=1", lines[-3:]
@@ -740,3 +740,57 @@ def test_a_disposable_run_writes_no_record_into_the_outer_runs_timeout_dir(tmp_p
     assert result.returncode == 0, result.stdout + result.stderr
     assert list(outer.iterdir()) == []
     assert not (tmp_path / 'outer-outcomes.json').exists()
+
+
+def _run_full_with_stub(tmp_path, monkeypatch, base_args):
+    from contextlib import contextmanager
+
+    fx = Fixture(tmp_path, monkeypatch)
+    fx.write('def test_ok():\n    pass\n')
+    fx.commit()
+    tool = load_tool()
+    recorded = []
+    scratch = tmp_path / 'scratch'
+    scratch.mkdir()
+
+    @contextmanager
+    def stub_affected_pytest():
+        def run_pytest(command, **kwargs):
+            recorded.append((list(command), dict(kwargs.get('env') or {})))
+            return subprocess.CompletedProcess(command, 0)
+
+        yield str(scratch), run_pytest
+
+    monkeypatch.setattr(tool, 'affected_pytest', stub_affected_pytest)
+    monkeypatch.setattr(tool, 'select_tests', lambda *a, **k: pytest.fail('select_tests must not run for --full'))
+    for key, value in fx.env.items():
+        monkeypatch.setenv(key, value)
+    monkeypatch.delenv('PYTEST_TIMEOUT_DIR', raising=False)
+    monkeypatch.chdir(fx.tree)
+    monkeypatch.setattr(sys, 'argv', [str(TOOL), *base_args, '--root', str(fx.tree), '--full', '--run'])
+    assert tool.main() == 0
+    assert len(recorded) == 1
+    cmd, env = recorded[0]
+    assert cmd[-1] == 'tests'
+    assert env.get('PYTEST_TIMEOUT_DIR')
+    assert env.get('AFFECTED_OUTCOMES')
+
+
+def test_full_runs_the_whole_suite_through_the_timeout_harness(tmp_path, monkeypatch):
+    _run_full_with_stub(tmp_path, monkeypatch, ['--base', 'HEAD'])
+
+
+@pytest.mark.parametrize('base_args', [['--base', ''], []], ids=['empty-base', 'absent-base'])
+def test_full_runs_with_empty_or_absent_base(tmp_path, monkeypatch, base_args):
+    _run_full_with_stub(tmp_path, monkeypatch, base_args)
+
+
+def test_native_checks_keep_the_first_failure_for_scoped_replay(fx):
+    """The native check owns the only replay, after checking the test's source path."""
+    fx.env["PG_AFFECTED_SINGLE_ATTEMPT"] = "1"
+    fx.write(FLAKY)
+    fx.commit()
+    result = fx.run()
+    assert result.returncode == 1, result.stdout + result.stderr
+    assert len(fx.invocations()) == 1
+    assert "FAILED tests/test_x.py::test_flaky" in result.stdout

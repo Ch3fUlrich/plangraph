@@ -79,6 +79,9 @@ pub fn parse_args(args: &[OsString]) -> Result<Options, String> {
 }
 
 pub fn run_cli(args: &[OsString]) -> i32 {
+    if matches!(args.first(), Some(flag) if flag == "run") {
+        return release::rollout::run(&args[1..]);
+    }
     if matches!(args.first(), Some(flag) if flag == "--install-env") {
         return unit_env::run(&args[1..]);
     }
@@ -88,8 +91,14 @@ pub fn run_cli(args: &[OsString]) -> i32 {
     if matches!(args.first(), Some(flag) if flag == "--install-release") {
         return release::run(&args[1..]);
     }
+    if matches!(args.first(), Some(flag) if flag == "--refresh-main") {
+        return release::refresh_main::run(&args[1..]);
+    }
     if matches!(args.first(), Some(flag) if flag == "--check-release") {
         return release::check(&args[1..]);
+    }
+    if matches!(args.first(), Some(flag) if flag == "--release-receipts") {
+        return release::fleet::run(&args[1..]);
     }
     if matches!(args.first(), Some(flag) if flag == "--plan-release-restart") {
         return release::plan_restart(&args[1..]);
@@ -107,7 +116,7 @@ pub fn run_cli(args: &[OsString]) -> i32 {
         Ok(options) => options,
         Err(error) => {
             eprintln!("{error}");
-            eprintln!("usage: host-sync [--data-dir PATH] [--bin-dir PATH] | --install-release REPO | --check-release REPO HEAD [--with-keeper-backup] | --plan-release-restart REPO HEAD INVENTORY [--with-keeper-backup] | --apply-release-restart REPO HEAD INVENTORY [--with-keeper-backup] | --install-env FAMILY | --install-host-policy SOURCE | --check-protoc | --install-wsl-guard POLICY HOST");
+            eprintln!("usage: host-sync [--data-dir PATH] [--bin-dir PATH] | --refresh-main REPO [--with-keeper-backup] | --install-release REPO | --check-release REPO HEAD|--current [--with-keeper-backup] | --release-receipts REGISTRY | --plan-release-restart REPO HEAD INVENTORY [--with-keeper-backup] | --apply-release-restart REPO HEAD INVENTORY [--with-keeper-backup] | --install-env FAMILY | --install-host-policy SOURCE | --check-protoc | --install-wsl-guard POLICY HOST");
             return 2;
         }
     };
@@ -128,17 +137,12 @@ pub fn sync(options: &Options, env: &Env) -> (i32, Vec<String>) {
     let mut missing = Vec::new();
     let mut policy_failed = false;
 
-    // A host with the tools already installed still synchronizes the policy
-    // the spawner reads, so every host can answer check-spawn-host.
-    if let Ok(data_dir) = resolve_data_dir(options, env) {
-        let source = policy::source(&data_dir);
-        if source.is_file() {
-            match policy::install(&source, env) {
-                Ok(line) => lines.push(line),
-                Err(error) => {
-                    policy_failed = true;
-                    lines.push(format!("FAIL host policy: {error}"));
-                }
+    for (name, result) in policy::sync_launch_config(options, env) {
+        match result {
+            Ok(line) => lines.push(line),
+            Err(error) => {
+                policy_failed = true;
+                lines.push(format!("FAIL {name}: {error}"));
             }
         }
     }

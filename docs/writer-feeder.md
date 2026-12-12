@@ -31,9 +31,13 @@ under `would_start`. A live tick lists accepted launches under `started`.
 Both lists report `slots` and the `stopped` reason. The feeder stops claiming
 and starting launches after 60 seconds from service entry. A launch already
 started can return a receipt through second 80. Compensation shares the time
-through second 100 among held claims. If the spawner may have started, the feeder
-keeps the claims. A later refusal preserves the
+through second 100 among held claims. If the launch receipt is unreadable and
+time remains in the launch window, the feeder uses `plangraph-spawn ps --local`
+to adopt a unique admission that names the status file reserved for that attempt. If the listing is
+empty, unavailable or ambiguous, the feeder keeps the claims until their leases
+expire. A later refusal preserves the
 successful decision and its earlier launches.
+Set `PLANGRAPH_PYTHON` to choose the adapter interpreter. The default is `python3`.
 There is no LLM in scheduling. Claims never update priority.
 
 ## Activity boundaries
@@ -49,10 +53,10 @@ Selection consumes keeper `/v1/ready?fmt=json&all=1&agent=1&project=plangraph`
 and current spawner `ps` JSON. It never uses a cached keeper snapshot. The current
 slice targets the plangraph repository; `--repo` requires an absolute checkout path and changes that path,
 not the keeper project. The ready response's optional `needs_reconcile` and
-`in_progress` arrays may contain item objects or key strings; these keys are
-excluded even if duplicated in `items`. The current keeper does not yet emit those
-groups: legacy `context.newer_decisions`, and merged `context.work_exists.commits`
-without open lanes, are excluded too. An old "untouched" timestamp alone does not
+`in_progress` arrays may contain item objects or key strings. The feeder excludes
+these keys even if they also appear in `items`. Item context can also exclude
+candidates with newer decisions, superseded premises or contracts, or merged
+commits without open lanes. An old "untouched" timestamp alone does not
 exclude work. Explicit `in_merge_batch`/`merge_batch` metadata also excludes it.
 Non-open item states are excluded.
 Any nonterminal spawner run excludes its identical `item_key`, regardless of role.
@@ -223,12 +227,20 @@ expired or unusable snapshot refuses as `quota_stale` with both ages when availa
 and retains the live capacity line. Explicit facts keep their supplied quota
 fallback when the local reader is unavailable. Invalid or exhausted quota refuses.
 
-For manual planning, run `plangraph batch form [--repo PATH] [--reviews PATH]`.
+For manual planning, run `plangraph batch form [--repo PATH] [--reviews PATH] [--policy PATH]`.
 It reads Keeper ready items and the feeder's live writer inventory, then prints JSON spawn
-cards in priority order. Each proposed batch contains five to twenty related items.
+cards in priority order. Each proposed batch contains five to twenty related items. The command
+loads `deploy/feeder/policy.toml` from the selected checkout by default and uses the configured
+token estimate and batch limit, with the limit bounded to five through twenty.
 The command uses the spec write set when present and otherwise uses the Keeper item's file metadata.
 Groups below five appear under `unbatched` and invalid metadata appears under `skipped`.
 The command makes no claims or launches and runs while the feeder is off.
+
+Spawn checks explicit writer batch cards (cards with `item_keys`) before placement. A card with
+one to four items can carry `batch_reason: "fix-round: <reason>"` for an earlier run or
+`batch_reason: "no-related-ready-item"` when no related item is ready. The second exception
+checks Keeper directly using the batch members' key areas and write sets.
+Cards with more than twenty items are refused.
 
 Policy `batch_max_items` defaults to 6 in both the shipped policy loaded by the feeder service
 and the built-in policy. The range is 1..=50. Set it to 1 for single-item runs. A value outside
@@ -255,11 +267,13 @@ asynchronous spawner. If the launcher never starts, or returns a definitive
 refusal or final failure, the feeder releases only the epochs this attempt
 claimed. Failed compensation is recorded in the event.
 Receipts are parsed before exit codes. Valid queued (exit 5) and unknown (exit 1)
-receipts with a run ID retain their claims and produce `pending`. Missing or
-malformed receipts after the launcher starts leave ownership uncertain, so the
-feeder retains the claims. Accepted receipts are atomically saved beside the
-card so anonymous queued PS records can recover their item, files and host
-after a restart.
+receipts with a run ID retain their claims and produce `pending`. If the
+launcher starts and produces no readable receipt, the feeder can recover an
+admission from the local run listing. The lookup gets at most 20 seconds
+within the original launch window. If it cannot identify a unique admission,
+the claims remain held. Accepted receipts are atomically saved beside the card
+so anonymous queued PS records can recover their item, files and host after
+a restart.
 Unknown or queued `run.status` in a handoff event requires reconciliation before
 execution can be confirmed. The feeder skips unreadable receipt files and prunes
 known terminal receipts only during live ticks with the switch open. Retain
@@ -279,9 +293,12 @@ ignores that switch, makes no claims, checks the Keeper principal for role
 `l1` or `worker`, and reports live Windows RAM probe failures even when cached
 RAM is usable. A healthy eligible tick prints `would_spawn`.
 
-The feeder reads one day of ended writer attempts from Keeper. By default it
-pauses a host after four non-successes among its last six attempts. The pause
-ends when enough unsuccessful attempts leave that window.
+The feeder reads one day of ended writer attempts from Keeper. Until that
+history includes a successful writer on the host, the feeder admits one writer
+at a time and reports `canary_in_progress` while the slot is occupied. By default
+it pauses a host after four non-successes among its last six attempts, including
+writers that end with `no_commit`. The pause ends when enough unsuccessful
+attempts leave that window.
 
 Before the WSL workstation's feeder rollout is approved, keep the timer
 disabled or set `feeder.off`. The host must show positive evidence of one of two states:
@@ -290,3 +307,30 @@ disabled or set `feeder.off`. The host must show positive evidence of one of two
 output, such as `enabled`, `enabled-runtime`, `active` or `activating`, does not count;
 `systemctl --user disable --now pg-feeder.timer` reaches the state), or
 `~/.config/plangraph/feeder.off` exists.
+
+## Batch roster admission
+
+Implement and native writer cards with an explicit batch roster pass through
+`plangraph batch admit` before placement. The check uses the same key and file scope
+matching as the feeder for the no-related-work exception. The spawner returns the
+admission refusal if it cannot run the CLI or verify that exception. See [writer feeder](writer-feeder.md).
+
+## Batch brief rendering
+
+Versioned batch briefs render the item specs before the Run values block. The
+block has a 150-word limit, including the trailers and gate paths. Admission
+identifies the item key when its text contains a Keeper truncation marker or a
+Markdown heading without content. Code examples can quote the marker and heading
+syntax.
+
+Batch formation excludes Keeper rows marked `merged_on_default`.
+
+## Codex pool pace
+
+The live feeder records a Codex pool sample at most once every ten minutes.
+It includes per-window usage and reset times, ready item count, and live and
+waiting runs by leg. When measured usage is below 70% of the elapsed-window
+pace and implementation or unseated review work is ready, oversight reports
+the alert even on ticks with zero admitted runs.
+The feeder fills those places through its usual admission policy. A successful
+Codex quota probe can clear unscoped 429 bookings captured before that call.

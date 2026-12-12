@@ -127,7 +127,8 @@ def test_prompt_only_launcher_cleans_failed_spawn(monkeypatch, tmp_path):
 
 def test_jsonschema_declared_test_dependency():
     requirements = Path("requirements-ci.txt").read_text().splitlines()
-    assert "jsonschema>=4" in requirements  # Draft 2020-12 support, not a runtime dependency.
+    assert any(line.startswith("jsonschema==") and int(line.split("==")[1].split(".")[0]) >= 4
+               for line in requirements)  # Draft 2020-12 support.
 
 
 def test_missing_config_preserves_discovery(monkeypatch):

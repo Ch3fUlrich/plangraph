@@ -11,3 +11,5 @@ Tests cover the shared key, bookings, and routing.
 - `test_agy_quota_states_share_the_gemini_pool`
 
 `LE-HAND-RESEARCH-RUNS-EXHAUSTED-ARGON-REVIEW-QUOTA` stays open for the second batch covering the review reserve and token-budget stop.
+
+The planning skill now points bulk researchers to the shared quota readback before dispatch. The quota fixture checks that Opus and Sonnet stay independent of the Gemini booking and that only booked pools report resets.

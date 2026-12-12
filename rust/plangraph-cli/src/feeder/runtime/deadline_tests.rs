@@ -73,7 +73,7 @@ impl Launch for DeadlineFixture<'_> {
         claims: &BTreeMap<String, u64>,
     ) -> Result<Value, (String, bool)> {
         let work = match self.scenario {
-            "launch" => Some(self.arm(4, 8)),
+            "launch" | "lookup" => Some(self.arm(4, 8)),
             "between" => Some(self.arm(12, 16)),
             _ => None,
         };
@@ -124,6 +124,7 @@ fn deadline_compensates_before_launch_and_retains_after_spawn() {
         "next_claim",
         "fair",
         "malformed",
+        "lookup",
     ] {
         let d = tempfile::tempdir().unwrap();
         let at = |name: &str| d.path().join(name);
@@ -184,11 +185,18 @@ fn deadline_compensates_before_launch_and_retains_after_spawn() {
         script(
             "python3",
             r#"
+    if [ "$1:$2:$3" = "-m:plangraph.spawner.cli:ps" ]; then
+      printf 'lookup\n' >> "$FIXTURE/calls" || exit 1
+      if [ "$SCENARIO" = lookup ]; then /bin/sleep 8; fi
+      printf '{"runs":[]}'
+      exit 0
+    fi
     [ "$1:$2:$3" = "-m:plangraph.spawner.cli:spawn" ] || exit 1
     printf 'launch\n' >> "$FIXTURE/calls" || exit 1
     case "$SCENARIO" in
       launch) /bin/sleep 8; exit 1 ;;
       malformed) printf 'truncated receipt'; exit 0 ;;
+      lookup) /bin/sleep 1.2; printf 'truncated receipt'; exit 0 ;;
       between) /bin/sleep 2.2 ;;
       fair|next_claim) ;;
       *) exit 1 ;;
@@ -261,6 +269,7 @@ fn deadline_compensates_before_launch_and_retains_after_spawn() {
             phase: None,
         };
         let repo = d.path().to_string_lossy();
+        let started_at = Instant::now();
         let row = tick(
             &json!({"items":items}),
             &[],
@@ -279,6 +288,19 @@ fn deadline_compensates_before_launch_and_retains_after_spawn() {
             usize::from(scenario != "claim"),
             "{scenario}: {row}"
         );
+        let lookups = calls.lines().filter(|line| *line == "lookup").count();
+        assert_eq!(
+            lookups,
+            usize::from(matches!(scenario, "malformed" | "lookup")),
+            "{row}"
+        );
+        if scenario == "lookup" {
+            assert!(Instant::now() >= started_at + Duration::from_secs(2));
+            assert!(
+                Instant::now() < started_at + Duration::from_secs(8),
+                "lookup exceeded the shared launch window"
+            );
+        }
         if matches!(scenario, "between" | "next_claim" | "fair") {
             assert_eq!(row["decision"], "spawned", "{row}");
             assert_eq!(row["started"][0]["run"]["run_id"], "fixture-run", "{row}");
@@ -294,7 +316,7 @@ fn deadline_compensates_before_launch_and_retains_after_spawn() {
             assert_eq!(row["error"], true, "{row}");
             let reason = row["reason"].as_str().unwrap();
             assert!(
-                reason.contains(if scenario == "malformed" {
+                reason.contains(if matches!(scenario, "malformed" | "lookup") {
                     "without a JSON run receipt"
                 } else {
                     "tick_deadline"

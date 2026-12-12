@@ -5,6 +5,54 @@ mod feeder_support;
 use feeder_support::*;
 use std::sync::{Arc, Barrier, Mutex};
 
+/// Explicit batch cards pass through the same size check used by spawn.
+#[test]
+fn spawn_batch_admission_checks_size_and_fix_round_reason() {
+    use std::{
+        io::Write,
+        process::{Command, Stdio},
+    };
+    let config = tempfile::NamedTempFile::new().unwrap();
+    let check = |count, reason: Option<&str>| {
+        let keys: Vec<_> = (0..count).map(|i| format!("demo:BATCH-{i}")).collect();
+        let mut child = Command::new(env!("CARGO_BIN_EXE_plangraph"))
+            .args(["batch", "admit"])
+            .env("PLANGRAPH_ENV_FILE", config.path())
+            .stdin(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()
+            .unwrap();
+        write!(
+            child.stdin.take().unwrap(),
+            "{}",
+            json!({"item_keys":keys,"batch_reason":reason})
+        )
+        .unwrap();
+        child.wait_with_output().unwrap()
+    };
+    for count in [0, 1, 21] {
+        let output = check(count, None);
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        assert_eq!(output.status.code(), Some(2), "{stderr}");
+        assert!(
+            stderr.contains(&format!("batch_size: {count} items, 5 to 20 required")),
+            "{stderr}"
+        );
+    }
+    assert!(check(5, None).status.success());
+    assert!(
+        check(1, Some("fix-round: continue the earlier review fixes"))
+            .status
+            .success()
+    );
+    assert!(!check(1, Some("fix-round: ")).status.success());
+    assert!(
+        !check(21, Some("fix-round: continue the earlier review fixes"))
+            .status
+            .success()
+    );
+}
+
 #[test]
 fn related_ready_items_launch_one_batch_under_each_default_policy() {
     let items = vec![
@@ -302,6 +350,7 @@ fn an_active_batch_run_excludes_open_items_of_every_family_it_holds() {
         host: "dell".into(),
         status: "running".into(),
         role: "implement".into(),
+        leg_id: String::new(),
         files: vec!["src/a.rs".into()],
     };
     let picked = pick(&ready(items), &[run], &Policy::default()).unwrap();

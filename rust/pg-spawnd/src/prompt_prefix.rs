@@ -13,6 +13,12 @@ pub(crate) enum PrependError {
 /// argv or env is refused, because changing only one copy would split them.
 pub(crate) fn prepend(launch: &mut LaunchSpec, prefix: &str) -> Result<(), PrependError> {
     let old = launch.prompt.as_deref().ok_or(PrependError::Missing)?;
+    rewrite(launch, format!("{prefix}{old}"))
+}
+
+/// Replace a prepared prompt in the same verified carrier.
+pub(crate) fn rewrite(launch: &mut LaunchSpec, text: String) -> Result<(), PrependError> {
+    let old = launch.prompt.as_deref().ok_or(PrependError::Missing)?;
     if !old.is_empty()
         && launch
             .argv
@@ -22,7 +28,6 @@ pub(crate) fn prepend(launch: &mut LaunchSpec, prefix: &str) -> Result<(), Prepe
     {
         return Err(PrependError::Exposed);
     }
-    let text = format!("{prefix}{old}");
     if launch.stdin.as_deref() == Some(old) {
         launch.stdin = Some(text.clone());
     } else {

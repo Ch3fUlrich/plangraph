@@ -201,9 +201,12 @@ fn an_expired_delivery_cannot_clear_its_replacements_claim() {
 fn a_delivery_command_is_killed_at_its_lease() {
     use super::batch_failure::{Deliver, FailureRecord};
     let dir = tempfile::tempdir().unwrap();
-    let script = dir.path().join("slow.sh");
-    pg_worker_core::executable_test_support::write_executable(&script, "#!/bin/sh\nsleep 30\n");
-    let _env = ENV.lock().unwrap();
+    let script = pg_worker_core::executable_test_support::write_ready_script(
+        dir.path(),
+        "slow.sh",
+        "#!/bin/sh\n[ \"$#\" -gt 0 ] || exit 0\nexec /bin/sleep 30\n",
+    );
+    let env = ENV.lock().unwrap();
     std::env::set_var("CI_WATCH_DELIVER_CMD", &script);
     let record = FailureRecord {
         id: "f1".into(),
@@ -219,17 +222,21 @@ fn a_delivery_command_is_killed_at_its_lease() {
         escalated: false,
         claim: None,
     };
+    let lease_secs = 4;
     let started = std::time::Instant::now();
     let r = CommandDeliver {
         dir: dir.path(),
-        lease_secs: 1,
+        lease_secs,
     }
     .send("w1", &record);
     std::env::remove_var("CI_WATCH_DELIVER_CMD");
-    assert!(r.unwrap_err().contains("lease"));
+    drop(env);
+    assert_eq!(r.unwrap_err(), "delivery command exceeded its lease");
+    let elapsed = started.elapsed();
     assert!(
-        started.elapsed() < std::time::Duration::from_secs(10),
-        "it did not wait for the 30 second command"
+        (std::time::Duration::from_secs(lease_secs)..std::time::Duration::from_secs(10))
+            .contains(&elapsed),
+        "delivery elapsed {elapsed:?} for a {lease_secs}s lease"
     );
 }
 
@@ -464,10 +471,10 @@ fn preparation_time_counts_against_the_deliverys_deadline_and_a_spent_budget_nev
     use super::batch_failure::{Deliver, FailureRecord};
     let dir = tempfile::tempdir().unwrap();
     let marker = dir.path().join("ran");
-    let script = dir.path().join("mark.sh");
-    pg_worker_core::executable_test_support::write_executable(
-        &script,
-        format!("#!/bin/sh\ntouch {}\n", marker.display()),
+    let script = pg_worker_core::executable_test_support::write_ready_script(
+        dir.path(),
+        "mark.sh",
+        "#!/bin/sh\n[ \"$#\" -gt 0 ] || exit 0\n: > \"${2%/*}/ran\"\n",
     );
     let _env = ENV.lock().unwrap();
     std::env::set_var("CI_WATCH_DELIVER_CMD", &script);

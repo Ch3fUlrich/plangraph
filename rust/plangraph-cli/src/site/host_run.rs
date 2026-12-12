@@ -5,21 +5,30 @@
 //! exit code, removes the worktree and exits nonzero when any command failed. Host route,
 //! WSL distribution and checkout root come from the host registry; the rest from the
 //! `[host_run]` table of the site config.
-use super::config::{expand, HostRun, SiteConfig};
-use pg_worker_core::host_command;
+use super::config::{expand, SiteConfig};
+
+mod script;
 use pg_worker_core::host_profile::{
     home_form, Drive,
     DriveRole::{Build, Worktree},
 };
 use pg_worker_core::hosts::{HostEntry, HostRegistry, Transport};
+use pg_worker_core::run::record::new_run_id;
+use pg_worker_core::{cargo_cache, cargo_pool, host_command};
+pub use script::{script, sh_quote, Plan};
 use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 
-const USAGE: &str = "usage: plangraph host-run [--host ID] CHECKOUT CMD [CMD...]";
+const USAGE: &str =
+    "usage: plangraph host-run [--host ID] [--run-key KEY] [--full-output] CHECKOUT CMD [CMD...]";
+const CONNECTED: &str = "PLANGRAPH_HOST_RUN_CONNECTED";
+const CLIENT_STREAM_FD: i32 = 3;
 
 pub struct Request {
     pub host: Option<String>,
+    pub run_key: Option<String>,
+    pub full_output: bool,
     pub checkout: PathBuf,
     pub commands: Vec<String>,
 }
@@ -29,10 +38,28 @@ pub fn parse(args: &[String]) -> Result<Request, String> {
         [flag, id, rest @ ..] if flag == "--host" => (Some(id.clone()), rest),
         _ => (None, args),
     };
+    let (run_key, rest) = match rest {
+        [flag, key, rest @ ..] if flag == "--run-key" => {
+            if key.is_empty()
+                || key.len() > 80
+                || !key.bytes().all(|c| c.is_ascii_alphanumeric() || c == b'-')
+            {
+                return Err("invalid host-run key".into());
+            }
+            (Some(key.clone()), rest)
+        }
+        _ => (None, rest),
+    };
+    let (full_output, rest) = match rest {
+        [flag, rest @ ..] if flag == "--full-output" => (true, rest),
+        _ => (false, rest),
+    };
     match rest {
         [checkout, commands @ ..] if !commands.is_empty() && !checkout.starts_with('-') => {
             Ok(Request {
                 host,
+                run_key,
+                full_output,
                 checkout: checkout.into(),
                 commands: commands.to_vec(),
             })
@@ -41,23 +68,7 @@ pub fn parse(args: &[String]) -> Result<Request, String> {
     }
 }
 
-/// Single-quoted for a POSIX shell.
-pub fn sh_quote(value: &str) -> String {
-    format!("'{}'", value.replace('\'', "'\\''"))
-}
-
-/// A configured remote value goes inside double quotes so `$HOME` expands; refuse anything
-/// that could end the quotes or start a command substitution.
-fn remote_value(key: &str, value: &str) -> Result<String, String> {
-    if value.is_empty() || value.contains(['"', '`', '\\', '\n', '\r']) || value.contains("$(") {
-        return Err(format!(
-            "site config host_run.{key} has characters host-run refuses"
-        ));
-    }
-    Ok(format!("\"{value}\""))
-}
-
-/// The worktree and bundle name: the checkout directory name, reduced to safe characters.
+/// A readable worktree label derived from the checkout directory name.
 pub fn run_name(checkout: &Path) -> String {
     let base = checkout
         .file_name()
@@ -65,6 +76,7 @@ pub fn run_name(checkout: &Path) -> String {
         .unwrap_or_default();
     let name: String = base
         .chars()
+        .take(80)
         .map(|c| {
             if c.is_ascii_alphanumeric() || "._-".contains(c) {
                 c
@@ -80,79 +92,50 @@ pub fn run_name(checkout: &Path) -> String {
     }
 }
 
-pub struct Plan<'a> {
-    pub root: &'a str,
-    pub name: &'a str,
-    /// Commit id or the ref the bundle is fetched into.
-    pub git_ref: &'a str,
-    /// Remote path of the uploaded bundle, when HEAD is not on the base ref.
-    pub bundle: Option<&'a str>,
-    pub commands: &'a [String],
+/// Execute one host-run command with a shared target lease and the pool's CPU budget.
+pub(super) fn build_step(limit: &str, script: &str) -> Result<i32, String> {
+    let limit: usize = limit
+        .parse()
+        .map_err(|_| "host-run build limit is invalid")?;
+    let primary = PathBuf::from(
+        std::env::var_os("CARGO_TARGET_DIR").ok_or("host-run build target is missing")?,
+    );
+    let primary = std::path::absolute(primary).map_err(|error| error.to_string())?;
+    std::fs::create_dir_all(&primary).map_err(|error| error.to_string())?;
+    let _lease = cargo_cache::try_shared_lease(&primary)
+        .map_err(|error| error.to_string())?
+        .ok_or("host-run build target is exclusively leased")?;
+    let mut command = Command::new("bash");
+    command.args(["-c", script]).stdin(Stdio::null());
+    cargo_pool::configure_build_command(
+        &mut command,
+        &primary,
+        cargo_pool::host_cores(),
+        Some(limit),
+    )
+    .map_err(|error| error.to_string())?;
+    #[cfg(unix)]
+    if std::env::var_os(CONNECTED).is_some() {
+        return pg_worker_core::stall::status_with_cancel(&mut command, client_disconnected)
+            .map(|status| status.code().unwrap_or(1))
+            .map_err(|error| error.to_string());
+    }
+    let status = pg_worker_core::stall::spawn_retrying(&mut command)
+        .and_then(|mut child| child.wait())
+        .map_err(|error| error.to_string())?;
+    Ok(status.code().unwrap_or(1))
 }
 
-/// The script the host's shell reads on stdin.
-pub fn script(cfg: &HostRun, plan: &Plan) -> Result<String, String> {
-    let (remote, branch) = cfg
-        .base
-        .split_once('/')
-        .filter(|(r, b)| !r.is_empty() && !b.is_empty())
-        .ok_or("site config host_run.base must be REMOTE/BRANCH")?;
-    let work = remote_value(
-        "work_dir",
-        &format!("{}/host-run-{}", cfg.work_dir, plan.name),
-    )?;
-    let target = remote_value("target_dir", &cfg.target_dir)?;
-    let mut path = String::new();
-    for dir in &cfg.path_prepend {
-        let quoted = remote_value("path_prepend", dir)?;
-        path.push_str(quoted.trim_matches('"'));
-        path.push(':');
-    }
-    // A profile checkout may start with $HOME, which the host's shell expands.
-    let root = if plan.root.starts_with("$HOME/") {
-        remote_value("checkout", plan.root)?
-    } else {
-        sh_quote(plan.root)
+/// The framed script exhausts all client input. Readability or a hangup now means the stream ended.
+#[cfg(unix)]
+fn client_disconnected() -> bool {
+    let mut input = libc::pollfd {
+        fd: CLIENT_STREAM_FD,
+        events: libc::POLLIN,
+        revents: 0,
     };
-    let mut s = String::from("set -e\n");
-    s += &format!(
-        "cd {root}\ngit fetch -q {} {}\n",
-        sh_quote(remote),
-        sh_quote(branch)
-    );
-    if let Some(bundle) = plan.bundle {
-        s += &format!(
-            "git fetch -q {} +HEAD:{}\n",
-            sh_quote(bundle),
-            sh_quote(plan.git_ref)
-        );
-    }
-    s += &format!("W={work}\ngit worktree remove --force \"$W\" 2>/dev/null || true\n");
-    s += &format!(
-        "git worktree add -q --detach \"$W\" {}\ncd \"$W\"\nset +e\n",
-        sh_quote(plan.git_ref)
-    );
-    s += &format!(
-        "export CARGO_TARGET_DIR={target} CARGO_BUILD_JOBS={} PATH=\"{path}$PATH\"\n",
-        cfg.jobs
-    );
-    s += "echo \"host-run HEAD $(git log --oneline -1)\"\nfails=0\nL=$(mktemp)\n";
-    for command in plan.commands {
-        s += &format!(
-            "echo {}\n( {command}\n) >\"$L\" 2>&1\nrc=$?\ntail -n {} \"$L\"\necho \"== rc=$rc\"\n[ \"$rc\" = 0 ] || fails=$((fails+1))\n",
-            sh_quote(&format!("== {command}")),
-            cfg.tail_lines
-        );
-    }
-    s += &format!("rm -f \"$L\"\ncd \"$HOME\"\ngit -C {root} worktree remove --force \"$W\"\n");
-    if let Some(bundle) = plan.bundle {
-        s += &format!("rm -f {}\n", sh_quote(bundle));
-    }
-    s += &format!(
-        "echo \"host-run done commands={} failed=$fails\"\n[ \"$fails\" = 0 ]\n",
-        plan.commands.len()
-    );
-    Ok(s)
+    // SAFETY: input points to one initialized pollfd and the zero timeout never blocks.
+    (unsafe { libc::poll(&mut input, 1, 0) }) > 0
 }
 
 /// How a command reaches the host: argv prefix before the remote program, empty for local.
@@ -187,17 +170,33 @@ fn git(checkout: &Path, args: &[&str]) -> Result<std::process::Output, String> {
     c.output().map_err(|e| format!("git: {e}"))
 }
 
-fn feed(mut command: Command, input: &[u8]) -> Result<i32, String> {
+enum InputEnd {
+    Eof,
+    ClientLifetime,
+}
+
+/// Send a bundle to EOF or a framed script whose input stays open while the client lives.
+fn feed(mut command: Command, input: &[u8], end: InputEnd) -> Result<i32, String> {
     let mut child = command
         .stdin(Stdio::piped())
         .spawn()
         .map_err(|e| format!("cannot start the host shell: {e}"))?;
-    child
-        .stdin
-        .take()
-        .ok_or("no stdin")?
+    let mut stdin = child.stdin.take().ok_or("no stdin")?;
+    stdin
         .write_all(input)
         .map_err(|e| format!("cannot send to the host: {e}"))?;
+    let _connection = match end {
+        InputEnd::Eof => {
+            drop(stdin);
+            None
+        }
+        InputEnd::ClientLifetime => {
+            stdin
+                .write_all(&[0])
+                .map_err(|e| format!("cannot finish the host script: {e}"))?;
+            Some(stdin)
+        }
+    };
     let status = child.wait().map_err(|e| e.to_string())?;
     Ok(status.code().unwrap_or(1))
 }
@@ -318,9 +317,14 @@ pub fn run(home: &Path, cfg: &SiteConfig, req: &Request) -> Result<Outcome, Stri
     )?
     .status
     .success();
-    let name = run_name(&req.checkout);
-    let git_ref = format!("refs/host-run/{name}");
-    let bundle_path = format!("/tmp/plangraph-host-run-{name}.bundle");
+    let run_id = new_run_id();
+    let label = req
+        .run_key
+        .clone()
+        .unwrap_or_else(|| run_name(&req.checkout));
+    let name = format!("{label}-{run_id}");
+    let git_ref = format!("refs/host-run/{run_id}");
+    let bundle_path = format!("/tmp/plangraph-host-run-{run_id}.bundle");
     if !on_base {
         let local = tempfile::Builder::new()
             .suffix(".bundle")
@@ -336,12 +340,25 @@ pub fn run(home: &Path, cfg: &SiteConfig, req: &Request) -> Result<Outcome, Stri
         }
         let bytes = std::fs::read(local.path()).map_err(|e| e.to_string())?;
         let target = format!("of={bundle_path}");
-        let code = feed(command(&prefix, &["dd", &target, "status=none"]), &bytes)?;
+        let code = feed(
+            command(&prefix, &["dd", &target, "status=none"]),
+            &bytes,
+            InputEnd::Eof,
+        )?;
         if code != 0 {
             return Err(format!("bundle upload to {} failed (exit {code})", host.id));
         }
     }
-    let text = script(
+    // Read commands from a separate descriptor so Bash can leave the client stream alone.
+    let mut text = format!(
+        "export {CONNECTED}=1; IFS= read -r -d '' body && exec bash /dev/fd/4 4<<<\"$body\"; exit \"$?\"\n"
+    );
+    for key in ["CARGO_BUILD_JOBS", "RUST_TEST_THREADS"] {
+        if let Ok(value) = std::env::var(key) {
+            text += &format!("export {key}={}\n", sh_quote(&value));
+        }
+    }
+    text += &script(
         &effective,
         &Plan {
             root: &root,
@@ -349,9 +366,17 @@ pub fn run(home: &Path, cfg: &SiteConfig, req: &Request) -> Result<Outcome, Stri
             git_ref: if on_base { &head } else { &git_ref },
             bundle: (!on_base).then_some(bundle_path.as_str()),
             commands: &req.commands,
+            full_output: req.full_output,
         },
     )?;
-    let exit = feed(command(&prefix, &["bash", "-s"]), text.as_bytes())?;
+    if text.contains('\0') {
+        return Err("host-run script contains a NUL byte".into());
+    }
+    let exit = feed(
+        command(&prefix, &["bash", "-s"]),
+        text.as_bytes(),
+        InputEnd::ClientLifetime,
+    )?;
     Ok(Outcome {
         host: host.id.clone(),
         head,

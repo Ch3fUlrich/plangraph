@@ -5,7 +5,7 @@ Snapshot HTTP 401/403 responses are `auth_refused`, distinct from
 URL, HTTP status, and caller's `PLANGRAPH_PRINCIPAL` (or `unknown` when unset),
 never the key or response body. The adapter returns `down` with
 `auth_refused` evidence and a detailed reason. Auth refusal clears
-cached successful health and bypasses transport retries and recovery probes. A model absent from `opencode models --standalone` (run without the management token variables) is `not_listed` and is returned before any model-run probe; a discovery that fails (timeout, missing binary) is a `leg_state_snapshot_error`, which keeps the retry-then-probe recovery.
+cached successful health and bypasses transport retries and recovery probes. OpenCode discovery uses the same host [harness lookup](lean-review-harness.md#harness-lookup) as launch and removes the management token variables. An absent model is `not_listed`. An absent executable is `harness_missing` with the harness name and searched path. Other discovery failures keep the `leg_state_snapshot_error` retry-then-probe recovery.
 Routing candidates and saved run plans expose `auth_refused` and its evidence;
 an already planned leg records the detailed refusal in its attempt skip reason.
 
@@ -40,6 +40,11 @@ and liveness-probe or unparsed failure evidence still expires to `reprobe` after
 six hours (24 hours for `agy` probe failures). Expired probe failures cannot
 complete a fresh down streak, and a later probe failure never hides an active
 provider reset.
+
+An explicit or scheduled Codex probe can reserve one recovery call per leg
+every ten minutes. An exact successful reply retires the unscoped 429
+bookings captured before the call. Newer and account-scoped bookings continue
+to apply.
 
 Resolver results include state/evidence on every candidate (including excluded
 limited candidates) and the selected leg. MCP catalog queries retain limited
@@ -138,8 +143,9 @@ ordinary successes and failures omit the key, rather than returning null.
 
 D-5966 / D-6310 Antigravity quotas use `agy:<model>` across efforts. D-6952 pools
 Argon and Hydrogen under `agy:gemini-4-hydrogen`. Bookings under legacy Argon and
-Hydrogen keys with either separator and any effort remain readable. Neon and
-Antigravity Sonnet retain their own quotas. Native CLI models use this local
+Hydrogen keys with either separator and any effort remain readable. Neon,
+Antigravity Sonnet, and Antigravity Opus each use a separate quota pool, and
+bookings apply only within that pool. Native CLI models use this local
 evidence independently of the aggregate gateway snapshot.
 Explicit provider resets (including `agy` and `opencode-go`) survive the six-hour
 probe-failure TTL and the 24-hour flat `down_s` cap until their stated `reset_at`.
@@ -154,17 +160,22 @@ harness-aware quota key as dispatch. The helper lives in routing support;
 
 Scheduled review probes (`--all-reviewers`, `caller='review-probe'`, source `review-liveness-probe`) probe every active leg the review route can offer (`planner.legs.routed_review_legs`, in `REVIEW_ORDER`) with a tiny `OK` prompt under `role='review'`; one failed review probe immediately books the leg `down` for `PLANGRAPH_LEG_DOWN_S` in the shared SQLite store, and `LegAdapter.leg_status` lets a stored booking beat a healthy gateway snapshot only when it is a `down` booking whose `evidence.caller` is `review-probe`, so failed review legs are not offered by the route until a passing probe restores them; `limited`/`expired` bookings and `down` bookings by other callers do not override the snapshot. While the leg is serving, `record_probe_fail` books `probe_failed_leg_serving` with no down window, so a failed probe then books nothing down. `pg-spawnd check-manage-key` checks key presence (`len > 0` without reading key bytes) and records one `missing_manage_key` alert under `state/alerts/manage-key.json` at probe time.
 
+Routing checks the listener of the rendered MiMo or OmniRoute launch endpoint
+when the provider snapshot is unavailable or came from another host or port.
+A closed listener reports `gateway_unreachable` and blocks the fallback
+model probe. Listener evidence expires with the snapshot cache.
+
 ## AGY quota scope
 
 An Antigravity 429, including `Individual quota reached`, applies to the quota
 of the model that made the call and retains its account and combo scope. A quota
 booking for either Argon or Hydrogen limits both. Probe failures apply only to
 the model probed. Historical account-wide events cannot establish a model limit.
-The scheduled review sweep re-probes limited AgY models at most once per hour
-with a one-word `OK` request. The probe does not exercise real quota, so a
-pass from a probe caller (`leg-probe`, `review-probe`) never clears a 429 or
-harness-limit window that is still running (`leg_status`, for every leg, not
-only AgY); a real successful call (`runner:gateway-response`) or the reset does.
+The scheduled review sweep reserves one request per limited Antigravity pool per
+hour, including when sweeps overlap. Its one-word `OK` reply retires the
+unscoped 429 bookings captured before the request. Bookings for a named account
+or combo need a successful response from that scope. Bookings recorded during
+the request remain in force. Ordinary probe passes record liveness only.
 A probe 429 rebooks the window. The run watchdog books a confirmed harness-limit
 refusal on the run's leg at once, before the run is reaped (also when the exit, a cancel or stall verdict, or an external cancel comes before the confirmation), so concurrent spawns
 see it at admission; the leg loop then does not book that run again. Route quota states include the latest probe attempt as `last_probe_at`

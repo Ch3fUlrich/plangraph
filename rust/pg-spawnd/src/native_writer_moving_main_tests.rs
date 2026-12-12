@@ -29,7 +29,7 @@ impl Driver for FastCheckFlow {
         let red = self.host.cwd.join("fixture-red");
         if let Some(session) = session {
             assert_eq!(session, "fixture-session");
-            assert!(self.reviews.is_empty());
+            assert_eq!(self.reviews, [self.red_head.as_str()]);
             let failed = self.failed.as_ref().unwrap();
             assert_eq!(failed["head"], self.red_head);
             assert!(prompt.contains(&self.red_head));
@@ -67,8 +67,7 @@ impl Driver for FastCheckFlow {
         self.host.stamped(head)
     }
     fn review(&mut self, head: &str, _: Option<&Value>) -> Result<Value, String> {
-        assert_ne!(head, self.red_head);
-        assert!(self.host.stamped(head));
+        assert!(!self.host.stamped(head));
         self.reviews.push(head.into());
         Ok(json!({"head":head,"verdict":"ACCEPT","text":"fixture review","run_id":"fixture"}))
     }
@@ -95,7 +94,13 @@ fn fast_check_output_reaches_the_same_writer_before_review() {
     let record = json!({"run_id":"run-check-flow","role":"implement"});
     let record = native_writer::run(&mut driver, record, "fixture brief");
     assert_eq!(record["exit_code"], 0, "{record}");
-    assert_eq!(driver.reviews, [record["final_head"].as_str().unwrap()]);
+    assert_eq!(
+        driver.reviews,
+        [
+            driver.red_head.as_str(),
+            record["final_head"].as_str().unwrap()
+        ]
+    );
     assert!(!driver.host.stamped(&driver.red_head));
 }
 
@@ -163,17 +168,17 @@ impl Driver for MovingMain {
         self.host.has_commits_beyond(base, head)
     }
     fn fast_checks(&mut self, head: &str) -> Result<(), String> {
-        self.host.fast_checks(head)?;
-        if self.race {
-            self.race = false;
-            self.advance_main();
-        }
-        Ok(())
+        self.host.fast_checks(head)
     }
     fn stamped(&mut self, head: &str) -> bool {
         self.host.stamped(head)
     }
     fn review(&mut self, head: &str, previous: Option<&Value>) -> Result<Value, String> {
+        assert!(!self.host.stamped(head));
+        if self.race {
+            self.race = false;
+            self.advance_main();
+        }
         self.host.review(head, previous)
     }
     fn gates(&mut self) -> Result<(), String> {

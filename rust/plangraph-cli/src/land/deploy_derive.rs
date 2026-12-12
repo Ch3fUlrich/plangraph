@@ -45,6 +45,7 @@ pub struct Touch {
 pub struct Derived {
     pub families: BTreeMap<String, Family>,
     pub touches: Vec<Touch>,
+    pub items: BTreeSet<String>,
 }
 
 /// The unit file a changed path ships without a manifest (the keeper's rule).
@@ -409,10 +410,14 @@ pub fn derive_range(repo: &Path, base: &str, head: &str) -> Result<Derived, Stri
             derived.families.insert(family.name.clone(), family);
         }
     }
+    let commit_list = commits(repo, base, head)?;
+    for (_, _, body, _) in &commit_list {
+        derived.items.extend(trailers(body, "Plan-Item"));
+    }
     if shipped.is_empty() {
         return Ok(derived);
     }
-    for (sha, merge, body, paths) in commits(repo, base, head)? {
+    for (sha, merge, body, paths) in commit_list {
         let families: BTreeSet<String> = paths
             .iter()
             .filter_map(|p| shipped.get(p))

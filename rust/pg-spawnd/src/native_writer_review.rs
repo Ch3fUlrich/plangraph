@@ -1,6 +1,6 @@
-//! Review rounds of the native writer: fast checks with a per-head stamp, then one
-//! spawner review run on the exact head, its verdict read from the run record.
+//! Native writer reviews, short gates and exact-head evidence.
 use super::{context, review_group, Host};
+pub(crate) use crate::native_review_verdict::review_verdict;
 use crate::{late_review, native_writer::Driver};
 use pg_worker_core::review_split::REVIEW_OUTPUT_SECTION;
 use pg_worker_core::run::record_io::atomic_write_private;
@@ -12,11 +12,7 @@ use std::{
     path::{Path, PathBuf},
 };
 
-pub(super) fn scrub_words() -> Option<PathBuf> {
-    std::env::var_os("HOME")
-        .map(|home| Path::new(&home).join(".config/plangraph/scrub-words.txt"))
-        .filter(|path| path.is_file())
-}
+pub(super) use pg_spawnd::head_gate::scrub_words;
 #[rustfmt::skip]
 pub(super) fn native_skips(stdout: &str, stderr: &str) -> String {
     const CODEX: [&str; 3] = [
@@ -98,6 +94,65 @@ impl Host {
             }),
         )
     }
+    /// Bound the post-check change against the accepted commit and its protected paths.
+    pub(super) fn check_fix_within_review(
+        &self,
+        accepted: &str,
+        fixed: &str,
+    ) -> Result<bool, String> {
+        let oid =
+            |value: &str| value.len() == 40 && value.bytes().all(|byte| byte.is_ascii_hexdigit());
+        if !oid(accepted) || !oid(fixed) {
+            return Ok(false);
+        }
+        self.git(&[
+            "--no-replace-objects",
+            "merge-base",
+            "--is-ancestor",
+            accepted,
+            fixed,
+        ])?;
+        let source = self.git(&[
+            "--no-replace-objects",
+            "show",
+            &format!("{accepted}:tools/ci_commit_gate.py"),
+        ])?;
+        let patterns = pg_spawnd::brief_gate_paths::parse(&source)?;
+        let mut protected = vec![
+            "--no-replace-objects",
+            "diff",
+            "--name-only",
+            "--no-renames",
+            accepted,
+            fixed,
+            "--",
+        ];
+        protected.extend(patterns.iter().map(String::as_str));
+        if !self.git(&protected)?.is_empty() {
+            return Ok(false);
+        }
+        let stats = self.git(&[
+            "--no-replace-objects",
+            "diff",
+            "--numstat",
+            "-z",
+            "--no-renames",
+            "--no-ext-diff",
+            "--no-textconv",
+            accepted,
+            fixed,
+            "--",
+        ])?;
+        let lines = stats.split_terminator('\0').try_fold(0usize, |total, row| {
+            let mut columns = row.splitn(3, '\t');
+            let added = columns.next()?.parse::<usize>().ok()?;
+            let removed = columns.next()?.parse::<usize>().ok()?;
+            columns.next()?;
+            total.checked_add(added)?.checked_add(removed)
+        });
+        Ok(lines.is_some_and(|total| total <= 50))
+    }
+
     /// Fast-checks stamp of `head`, in the worktree's own git directory.
     pub(super) fn stamp(&self, head: &str) -> Result<PathBuf, String> {
         if head.len() != 40 || !head.bytes().all(|b| b.is_ascii_hexdigit()) {
@@ -123,103 +178,57 @@ impl Host {
         &self,
         words: Option<&Path>,
     ) -> Result<(String, Vec<pg_worker_core::fast_check_stamp::Check>), String> {
-        let mut log = String::new();
-        let mut ran = Vec::new();
         let pin = self.base_pin();
-        self.check_item_trailers(&pin)?;
-        let range = |extra: &[&str]| {
-            let mut args: Vec<String> = extra.iter().map(|s| s.to_string()).collect();
-            args.extend(["--base".into(), pin.clone(), "--head".into(), "HEAD".into()]);
-            args
+        let head = self.git(&["rev-parse", "HEAD"])?;
+        let keys = self.gate_item_keys()?;
+        let gate = pg_spawnd::head_gate::Gate {
+            cwd: &self.cwd,
+            base: &pin,
+            head: &head,
+            keys: &keys,
+            words,
         };
-        let mut gates: Vec<(&str, Vec<String>)> = vec![
-            ("check_file_size.py", vec![]),
-            ("check_new_code_lang.py", vec![]),
-            ("check_changelog_docs.py", vec![]),
-            ("ci_commit_gate.py", range(&["check"])),
-        ];
-        if let Some(words) = words {
-            let mut args = range(&[]);
-            args.extend(["--words".into(), words.to_string_lossy().into_owned()]);
-            gates.push(("preflight_private_scrub.py", args));
-        }
-        for (gate, args) in gates {
-            let path = self.cwd.join("tools").join(gate);
-            if !path.is_file() {
-                continue;
-            }
-            let mut command = self.command(if cfg!(windows) { "python" } else { "python3" });
-            command.arg(path).args(args).current_dir(&self.cwd);
-            let policy_gate = gate == "check_new_code_lang.py";
-            if policy_gate {
-                command.env("CLASS_SEARCH_BASE", &pin);
-            }
-            #[cfg(target_os = "linux")]
-            let _policy_lease =
-                if policy_gate && self.cwd.join("rust/pg-policy/Cargo.toml").is_file() {
+        pg_spawnd::head_gate::run_with(
+            &gate,
+            |program| self.command(program),
+            |command| {
+                #[cfg(target_os = "linux")]
+                if self.cwd.join("rust/pg-policy/Cargo.toml").is_file() {
                     let build = self.cargo_build()?;
-                    self.apply_cargo_build(&mut command)?;
-                    Some(
+                    if let Some(slot) = self.cargo_slot.get() {
+                        super::cargo::configure_build(command, &build, &slot.path)?;
+                        return Ok(None);
+                    }
+                    super::cargo::configure_build(command, &build, &build.primary)?;
+                    let lease =
                         pg_worker_core::cargo_cache::build_writer_lease(&build, &build.primary)
-                            .map_err(|e| format!("{gate}: {e}"))?,
-                    )
-                } else {
-                    None
-                };
-            // Both streams of a passing gate are evidence too (a skipped check is reported
-            // on stderr).
-            let started = std::time::Instant::now();
-            let result = command.output().map_err(|e| format!("{gate}: {e}"))?;
-            let both = format!(
-                "{}{}",
-                String::from_utf8_lossy(&result.stdout),
-                String::from_utf8_lossy(&result.stderr)
-            );
-            if !result.status.success() {
-                return Err(format!(
-                    "{gate}: command failed ({}):\nstdout: {}\nstderr: {}",
-                    result.status,
-                    String::from_utf8_lossy(&result.stdout).trim(),
-                    String::from_utf8_lossy(&result.stderr).trim()
-                ));
-            }
-            log.push_str(&format!("== {gate} ({})\n{both}\n", result.status));
-            ran.push(pg_worker_core::fast_check_stamp::Check {
-                label: gate.trim_end_matches(".py").replace('_', "-"),
-                rc: 0,
-                seconds: started.elapsed().as_secs_f64(),
-            });
-        }
-        Ok((log, ran))
-    }
-    fn check_item_trailers(&self, pin: &str) -> Result<(), String> {
-        let assigned = context::item_keys(&self.brief);
-        let range = format!("{pin}..HEAD");
-        let mut args = vec![
-            "log",
-            "-z",
-            "--format=%H%x00%(trailers:key=Plan-Item,valueonly,unfold)",
-            &range,
-        ];
-        // A base refresh can import upstream commits after the original pin.
-        let upstream = self
-            .git(&["rev-parse", "--verify", "refs/remotes/origin/main"])
-            .ok()
-            .map(|sha| format!("^{sha}"));
-        args.extend(upstream.as_deref());
-        args.push("--");
-        let log = self.git(&args)?;
-        let mut records = log.split_terminator('\0');
-        while let (Some(commit), Some(trailers)) = (records.next(), records.next()) {
-            for item in trailers.lines().map(str::trim) {
-                if !assigned.iter().any(|key| key == item) && !item.is_empty() {
-                    return Err(format!(
-                        "commit {commit}: Plan-Item outside writer brief: {item}"
-                    ));
+                            .map_err(|e| format!("check_new_code_lang.py: {e}"))?;
+                    return Ok(Some(Box::new(lease)));
                 }
-            }
+                let _ = command;
+                Ok(None)
+            },
+        )
+    }
+
+    /// Collect the brief's keys and the typed steering admissions for this run.
+    fn gate_item_keys(&self) -> Result<Vec<String>, String> {
+        let mut assigned = context::item_keys(&self.brief);
+        if self.record_path.is_file() {
+            let mut writer = crate::records::read_record_file(&self.record_path)
+                .map_err(|error| error.into_error_data().message.into_owned())?;
+            let directory = self
+                .record_path
+                .parent()
+                .ok_or("writer record directory missing")?;
+            crate::native_writer_scope::verify_request(
+                &writer,
+                &directory.join("native-request.json"),
+            )?;
+            crate::native_steer::project_admissions(directory, &mut writer)?;
+            assigned.extend(crate::native_writer_scope::admitted_keys(&writer));
         }
-        Ok(())
+        Ok(assigned)
     }
     /// Item-context evidence of the versioned review brief, from the writer brief and the
     /// exact diff: item keys, whole done criteria, invariants, both SHAs, the public symbols
@@ -318,6 +327,10 @@ impl Host {
             format!("[review-skill]\n{skill}\n[/review-skill]\n\n")
         };
         let mut prompt = format!("{TOOLS_ONLY_OPEN}Your working directory is a disposable checkout of the head under review (no push). Open callers, tests and docs to verify each finding; run read-only commands and the tests a finding depends on; never edit. Use the inherited shared CARGO_TARGET_DIR. To read the review diff, run:\ngit diff {diff_base} {head}\n{TOOLS_ONLY_CLOSE}\n\n{skill_block}{versioned}\n\nWriter brief (item keys and Done-when lines):\n{}\n\nWriter families of {base}..{head} (every one is excluded from this review): {}.\n", self.brief, families.join(", "));
+        let required_tests = self.tests_for_head(base, head)?;
+        let mut inventory = String::new();
+        pg_spawnd::batch_writer_brief::include_required_tests(&mut inventory, &required_tests)?;
+        prompt.push_str(&inventory);
         let messages = self.git(&[
             "log",
             "--reverse",
@@ -338,7 +351,7 @@ impl Host {
             Some((prev, text)) => prompt.push_str(&format!("The previous review judged head {prev}. Review the whole change {base}..{head} from the recorded destination and check that every earlier HIGH and MED finding is fixed or refuted with evidence.\n----- previous review -----\n{text}\n----- end of previous review -----\n")),
             None => prompt.push_str(&format!("The diff is base {base}..head {head}.\n")),
         }
-        prompt.push_str(&format!("{REVIEW_OUTPUT_SECTION}Name each finding as file:line. Include one TEST-GAMING: line and a FILES READ: line using the seat's required formats. End with the line HEAD: {head} and then the line VERDICT: ACCEPT or VERDICT: REQUEST_CHANGES.\n"));
+        prompt.push_str(&format!("{REVIEW_OUTPUT_SECTION}Name each finding as file:line and end it with ` - ENTRY POINT path:line` naming the caller or command that triggers the defect. Include one TEST-GAMING: line and a FILES READ: line using the seat's required formats. End with the line HEAD: {head} and then the line VERDICT: ACCEPT or VERDICT: REQUEST_CHANGES.\n"));
         Ok(prompt)
     }
     /// One review run through the spawner, role review with every writer family of the range excluded,
@@ -353,7 +366,13 @@ impl Host {
         let prev =
             previous.and_then(|review| Some((review["head"].as_str()?, review["text"].as_str()?)));
         let writer = crate::records::read_record_file(&self.record_path).unwrap_or(Value::Null);
-        let checked = &writer["fast_checks"]["review_base"];
+        let readiness = &writer["review_ready"];
+        let admitted = if readiness["head"] == head && readiness["status"] == "passed" {
+            readiness
+        } else {
+            &writer["fast_checks"]
+        };
+        let checked = &admitted["review_base"];
         let (diff_base, pending) =
             if checked.is_null() && writer["review_base"]["upstream_floor"].is_null() {
                 (
@@ -368,7 +387,7 @@ impl Host {
                         != self.git(&["rev-parse", "--verify", "refs/remotes/origin/main"])?
                 {
                     return Ok(json!({"status":"base_stale", "head":head,
-                    "reason":"base_stale: native review basis changed after fast checks"}));
+                    "reason":"base_stale: native review basis changed after preparation"}));
                 }
                 let diff_base = checked["diff_base"]
                     .as_str()
@@ -402,7 +421,7 @@ impl Host {
             &[super::WRITER_MODEL],
             &trusted_python,
         )?;
-        let max_min = 60;
+        let max_min = 60_u32;
         let brief_keys = context::item_keys(&self.brief);
         let item = writer["item_key"].as_str().or(match brief_keys.as_slice() {
             [key] => Some(key.as_str()),
@@ -411,9 +430,13 @@ impl Host {
         let mut card = json!({"estimate_tokens":300000, "max_min":max_min, "stall_min":20,
             "repository_review_required":true, "review_workspace":true,
             "native_writer_run":self.run_id,
+            "required_review_pair":self.review_override.is_none(),
             "diff_ref":{"repo":self.repo, "base":diff_base, "head":head}});
         if let Some(item) = item {
             card["item_key"] = json!(item);
+        }
+        if self.lab.enabled {
+            self.lab_review_card(&mut card, diff_base, head)?;
         }
         let review_command = |host: &Self| {
             let mut command = host.command(&host.review_cli[0]);
@@ -458,6 +481,33 @@ impl Host {
             self.review_prompt((base, diff_base), head, prev, &families, &versioned, &skill)?;
         let prompt_path = self.reviews.join(format!("review-{tag}.prompt.txt"));
         atomic_write_private(&prompt_path, prompt.as_bytes()).map_err(|e| e.to_string())?;
+        if pg_worker_core::review_split::needs_review_parts(&self.cwd, base, head)? {
+            card["diff_ref"]["base"] = json!(base);
+            card["review_criteria_digest"] =
+                json!(pg_worker_core::review_split::digest(self.brief.as_bytes()));
+            if let Some(previous) = previous {
+                card["review_previous_head"] = previous["head"].clone();
+            }
+            let prompt =
+                self.review_prompt((base, base), head, prev, &families, &versioned, &skill)?;
+            let group = pg_worker_core::review_split::dispatch_review_parts(
+                &self.cwd,
+                card,
+                &prompt,
+                &families,
+                u64::from(max_min) * 60,
+                false,
+            )?;
+            let paths = crate::review_citation::diff_paths(&self.cwd, Some(base), head);
+            return review_group::verdict(
+                &self.state,
+                &group,
+                head,
+                &paths,
+                &families,
+                self.python_src.as_deref(),
+            );
+        }
         let serialized_card = card.to_string();
         let mut command = review_command(self);
         command
@@ -600,6 +650,19 @@ pub(crate) fn review_record_verdict(
     paths: &[String],
     expected_leg: Option<&str>,
 ) -> Result<Value, String> {
+    if record["review_group"]["manifest_digest"].is_string() {
+        return Err("a split review seat requires a joined receipt".into());
+    }
+    scoped_review_record_verdict(state, record, head, paths, expected_leg)
+}
+
+pub(super) fn scoped_review_record_verdict(
+    state: &Path,
+    record: &Value,
+    head: &str,
+    paths: &[String],
+    expected_leg: Option<&str>,
+) -> Result<Value, String> {
     if record["head_sha"] != head || !record["host"].as_str().is_some_and(|host| !host.is_empty()) {
         return Err("review worker returned no exact-head receipt with host".into());
     }
@@ -647,37 +710,6 @@ pub(crate) fn review_record_verdict(
     Ok(verdict)
 }
 
-/// Structured verdict of one review text bound to `head`: the last VERDICT line decides and
-/// must be canonical; a `HEAD: <sha>` line naming another head, or an ACCEPT that names no
-/// changed file, is `no_verdict`.
-pub(crate) fn review_verdict(text: &str, head: &str, paths: &[String]) -> Value {
-    let weak = |reason: &str| json!({"verdict":"no_verdict","status":"no_verdict","reason":reason,"head":head,"text":text});
-    let other_head = text.lines().any(|line| {
-        line.trim()
-            .strip_prefix("HEAD: ")
-            .is_some_and(|sha| sha.len() == 40 && sha != head)
-    });
-    if other_head {
-        return weak("review names another head");
-    }
-    let Some(line) = text
-        .lines()
-        .rev()
-        .find(|l| l.to_ascii_uppercase().contains("VERDICT"))
-    else {
-        return weak("no verdict line");
-    };
-    let verdict = match line.trim() {
-        "VERDICT: ACCEPT" => "ACCEPT",
-        "VERDICT: REQUEST_CHANGES" | "VERDICT: REJECT" => "REQUEST_CHANGES",
-        _ => return weak("non-canonical verdict line"),
-    };
-    if verdict == "ACCEPT" && !crate::review_artifacts::has_repository_evidence(text, paths) {
-        return weak("weak_verdict");
-    }
-    let tested = crate::review_test_evidence::reported(text).is_some();
-    json!({"verdict":verdict,"head":head,"text":text,"tested":tested})
-}
 /// Spawner CLI argv prefix for review runs; PLANGRAPH_NATIVE_REVIEW_CLI (a JSON string
 /// array) replaces the default `python3 -m plangraph.spawner.cli`.
 pub(super) fn review_cli() -> Result<Vec<String>, String> {

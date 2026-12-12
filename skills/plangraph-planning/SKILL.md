@@ -189,6 +189,8 @@ ops:
 2. Spawn researchers by card via plangraph-spawn in the route table's order, from different providers.
    Use 2-3 prompt angles; each researcher returns at most 15 bullets plus sources, not a transcript.
    Put a static token cap on the card; use the registry policy block and `docs/PLANNER-KIT.md` for budgets.
+   Before bulk research, run `python -m plangraph.spawner.cli route --role research --card @card.json --json`.
+   Read `agy_quota_states` for the shared Argon and Hydrogen pool and its booked reset before dispatch.
    These output limits do not replace the registry's staffing or routing policy.
 3. Merge into one plan with phases, tasks, edges and risks.
    Briefs say why the work exists, what it unblocks and what the last attempt did.
@@ -370,3 +372,5 @@ research and review. If only Claude is available, record that coverage in the re
 - [ ] Reviewers cheap and cross-family; failures become fix-tasks (max 2) then escalate
 - [ ] Done reports, error records and the phase digest filed; plan-graph states updated
 - [ ] Accepted plan: the session switches to oversight (`skills/plangraph-oversight/SKILL.md`)
+
+Run `plangraph router ruling-row ROW.txt` before recording a ruling or proposing a change about the system's cause, size or time. Use the structured citation in [Routing](../../docs/routing.md#checking-measured-rulings).

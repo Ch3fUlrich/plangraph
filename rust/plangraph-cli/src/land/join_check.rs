@@ -1,15 +1,191 @@
-//! `land-train join-check`: replay a linear batch onto the train head in a private scratch checkout and
-//! run the entry-set checks on the combined tree, leaving the caller's repository untouched.
+//! Replay a linear batch onto the train head and check the joined tree in a private checkout.
 use super::cut_gate::{pin_env, resolve};
 use super::git;
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
-use std::process::Command;
+use std::process::{Command, Output};
+use std::time::{Duration, Instant};
 
 const CMD: &str = "join-check";
 
 /// Maximum number of combined output lines returned when entry-set checks fail.
 const TAIL_LINES: usize = 40;
+pub(super) const JOINED_DEADLINE: Duration = Duration::from_secs(600);
+
+/// Dispatch an exact joined tree to the strongest available registered build host.
+pub(super) fn dispatch(
+    home: &Path,
+    repo_id: &str,
+    source: &str,
+    base: &str,
+    head: &str,
+    budget: Duration,
+    recurring: &BTreeSet<String>,
+) -> Result<(), String> {
+    if budget.is_zero() {
+        return Err("joined check deadline exhausted".into());
+    }
+    let bytes = serde_json::to_vec(recurring).map_err(|error| error.to_string())?;
+    // Registry transports share a restrictive argv alphabet, including on WSL.
+    let tests: String = bytes.iter().map(|value| format!("{value:02x}")).collect();
+    let mut cmd = Command::new(std::env::current_exe().map_err(|error| error.to_string())?);
+    cmd.args(["fast-checks", "--dispatch", "--registry"])
+        .arg(home.join(".config/plangraph/hosts.json"))
+        .args([
+            "--repo",
+            repo_id.rsplit('/').next().unwrap_or(repo_id),
+            "--",
+            "plangraph",
+            "land-train",
+            "joined-tree",
+            "--repo",
+            ".",
+            "--source",
+            source,
+            "--base",
+            base,
+            "--head",
+            head,
+            "--tests",
+            &tests,
+        ]);
+    let output = pg_worker_core::host_command::capture(&mut cmd, budget)
+        .map_err(|error| error.to_string())?;
+    check_output(output)
+}
+
+/// Preserve diagnostics from both output streams for attribution in the calling train or intake.
+pub(super) fn check_output(output: Output) -> Result<(), String> {
+    if output.status.success() {
+        return Ok(());
+    }
+    Err(crate::ci_watch::logs::scrub(&format!(
+        "{}\n{}",
+        String::from_utf8_lossy(&output.stdout),
+        String::from_utf8_lossy(&output.stderr)
+    )))
+}
+
+/// Verify an exact candidate tree before opening its CI pull request.
+pub(super) fn train_candidate(
+    home: &Path,
+    repo: &Path,
+    repo_id: &str,
+    manifest: &super::train::Manifest,
+) -> Result<(), String> {
+    let source = format!("refs/heads/land/train-{}", manifest.build);
+    let recurring = crate::ci_watch::train_regressions(home, repo_id)?;
+    dispatch(
+        home,
+        repo_id,
+        &source,
+        &manifest.base,
+        &manifest.train_sha,
+        JOINED_DEADLINE,
+        &recurring,
+    )
+    .map_err(|failure| {
+        let parts = manifest
+            .parts
+            .iter()
+            .map(|part| format!("#{} at {}", part.pr, part.head))
+            .collect::<Vec<_>>()
+            .join(", ");
+        let origins: Vec<_> = manifest
+            .parts
+            .iter()
+            .filter(|part| {
+                let base = part.own_base.as_deref().unwrap_or(&manifest.base);
+                super::build::part_paths(repo, base, &part.head, part.parent.as_ref()).is_ok_and(
+                    |paths| {
+                        paths
+                            .iter()
+                            .any(|path| failure.contains(String::from_utf8_lossy(path).as_ref()))
+                    },
+                )
+            })
+            .collect();
+        let attribution = match origins.as_slice() {
+            [part] => format!("part #{} at {}", part.pr, part.head),
+            _ => format!("including parts {parts}"),
+        };
+        format!(
+            "joined pre-CI check failed on {} ({attribution}):\n{failure}",
+            manifest.train_sha
+        )
+    })
+}
+
+/// Fetch the advertised candidate and run the fixed and affected checks in private scratch space.
+pub(super) fn tree_cli(
+    flags: &BTreeMap<String, String>,
+    python: &dyn Fn() -> Command,
+) -> Result<Vec<String>, String> {
+    let need = |key| {
+        flags
+            .get(key)
+            .ok_or_else(|| format!("joined-tree: missing --{key}"))
+    };
+    let repo = Path::new(need("repo")?);
+    let source = need("source")?;
+    let base = need("base")?;
+    let head = need("head")?;
+    if !super::chain::full_sha(base)
+        || !super::chain::full_sha(head)
+        || !(source == "refs/heads/alpha" || source.starts_with("refs/heads/land/train-"))
+    {
+        return Err("joined-tree: expected exact commits and an alpha or train source".into());
+    }
+    let encoded = need("tests")?;
+    if encoded.len() > 100_000
+        || encoded.len() % 2 != 0
+        || !encoded.bytes().all(|b| b.is_ascii_hexdigit())
+    {
+        return Err("joined-tree: invalid test inventory encoding".into());
+    }
+    let bytes = (0..encoded.len())
+        .step_by(2)
+        .map(|i| u8::from_str_radix(&encoded[i..i + 2], 16))
+        .collect::<Result<Vec<_>, _>>()
+        .map_err(|error| error.to_string())?;
+    let recurring: BTreeSet<String> =
+        serde_json::from_slice(&bytes).map_err(|error| error.to_string())?;
+    if !recurring
+        .iter()
+        .all(|test| crate::ci_watch::train_reds::replayable(test))
+    {
+        return Err("joined-tree: invalid replay selector".into());
+    }
+    let start = Instant::now();
+    git::out(
+        repo,
+        &[
+            "fetch",
+            "--no-tags",
+            "--no-write-fetch-head",
+            "origin",
+            source,
+        ],
+    )?;
+    let candidate = git::Checkout::new(repo, head)?;
+    super::join_regressions::run(
+        candidate.path(),
+        recurring,
+        python,
+        JOINED_DEADLINE.saturating_sub(start.elapsed()),
+    )?;
+    let budget = JOINED_DEADLINE.saturating_sub(start.elapsed());
+    if budget.is_zero() {
+        return Err("joined check deadline exhausted".into());
+    }
+    let mut cmd = Command::new(std::env::current_exe().map_err(|error| error.to_string())?);
+    cmd.current_dir(candidate.path())
+        .args(["fast-checks", "--owned-worktree", "--base", base]);
+    let output = pg_worker_core::host_command::capture(&mut cmd, budget)
+        .map_err(|error| error.to_string())?;
+    check_output(output)?;
+    Ok(vec![format!("joined check passed for {head}")])
+}
 
 /// Verification hook executed against the joined scratch checkout.
 pub(super) trait Checks {
@@ -80,6 +256,11 @@ pub(super) fn join(
     let train_head = resolve(CMD, repo, train_head)?;
     let batch_base = resolve(CMD, repo, batch_base)?;
     let batch_head = resolve(CMD, repo, batch_head)?;
+    if !git::is_ancestor(repo, &batch_base, &batch_head)? {
+        return Err(format!(
+            "join refused: batch base {batch_base} is not an ancestor of batch head {batch_head}"
+        ));
+    }
     let range = format!("{batch_base}..{batch_head}");
     let commits = git::commits(repo, &range)?;
     if commits.is_empty() {
@@ -195,4 +376,25 @@ pub fn run_cli(
         "join ok: {count} commits checked on {}, checks passed (scratch head not retained)",
         short(&train_head),
     )])
+}
+
+#[test]
+fn rejects_an_unrelated_batch_base_before_replay() {
+    use super::build_tests::g;
+    let repo = tempfile::tempdir().unwrap();
+    let path = repo.path();
+    g(path, &["init", "-q"]);
+    g(path, &["commit", "--allow-empty", "-qm", "train"]);
+    let head = g(path, &["commit-tree", "HEAD^{tree}", "-m", "batch"]);
+    let train = g(path, &["rev-parse", "HEAD"]);
+    let checks = EntrySet {
+        script: Path::new("unused"),
+        python: &|| panic!("checks must not run for a divergent base"),
+    };
+    let error = join(path, &train, &train, &head, &checks).unwrap_err();
+    assert_eq!(
+        error,
+        format!("join refused: batch base {train} is not an ancestor of batch head {head}")
+    );
+    assert_eq!(g(path, &["rev-parse", "HEAD"]), train);
 }

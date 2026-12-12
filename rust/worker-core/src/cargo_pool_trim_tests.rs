@@ -398,3 +398,22 @@ fn variant_fallback_keeps_the_newest_and_obeys_its_deadline() {
     assert!(debug.join("build/foo-2222222222222222").exists());
     assert!(!old.exists(), "{report:?}");
 }
+
+/// The pool's whole-profile and unit removals both honor project protection.
+#[test]
+#[cfg(unix)]
+fn protected_project_cargo_pool_is_retained_in_apply_and_dry_run() {
+    let tmp = tempfile::tempdir().unwrap();
+    let primary = primary(&tmp.path().join("basic-analysis"));
+    let (slot, unit) = review_slot(&primary, "protected");
+    for apply in [false, true] {
+        let mut report = Report::default();
+        enforce_review_slots(&primary, std::slice::from_ref(&slot), 1, apply, &mut report).unwrap();
+        assert!(unit.join("output").is_file());
+        assert!(report.actions.is_empty());
+        assert!(report
+            .skipped
+            .iter()
+            .any(|line| line.contains("protected project")));
+    }
+}

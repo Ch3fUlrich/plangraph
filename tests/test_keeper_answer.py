@@ -193,27 +193,3 @@ def test_http_and_mcp_doors(w, tmp_path):
 
 def test_event_type_registered():
     assert "answered" in schema.EVENT_TYPES
-
-
-def test_old_database_gains_answered_lock(tmp_path):
-    """A DB created before 'answered' locked nothing on it; opening upgrades the triggers."""
-    path = tmp_path / "old.db"
-    kdb.open_db(path, create=True).close()
-    raw = sqlite3.connect(str(path))
-    names = [r[0] for r in raw.execute(
-        "SELECT name FROM sqlite_master WHERE type='trigger' AND name LIKE 'trg_%locked%'")]
-    for name in names:
-        sql = raw.execute("SELECT sql FROM sqlite_master WHERE name=?", (name,)).fetchone()[0]
-        raw.execute(f"DROP TRIGGER {name}")
-        raw.execute(sql.replace(",'answered'", ""))
-    raw.commit()
-    assert all("'answered'" not in r[0] for r in raw.execute(
-        "SELECT sql FROM sqlite_master WHERE type='trigger' AND name LIKE 'trg_%locked%'"))
-    raw.close()
-    for _ in range(2):  # the second open is a no-op
-        conn = kdb.open_db(path)
-        rows = conn.execute("SELECT name,sql FROM sqlite_master WHERE type='trigger'"
-                            " AND name LIKE 'trg_%locked%'").fetchall()
-        assert len(rows) == len(names) == 10
-        assert all("'answered'" in r["sql"] for r in rows)
-        conn.close()

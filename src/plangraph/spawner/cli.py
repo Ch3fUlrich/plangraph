@@ -206,16 +206,21 @@ def _exception_record(service, exc, role, card=None):
 def _supervise():
     payload = json.loads(sys.stdin.readline())
     service = SpawnService(state=payload.pop('state'))
+    def acknowledge(record):
+        """Publish the supervisor's first receipt while it keeps ownership of the queue."""
+        if not sys.stdout.closed:
+            print(json.dumps(record), flush=True)
+            sys.stdout.close()
+    service._report_writer_queue = acknowledge
     async def run():
         try:
             record = await admitted_spawn(service, payload)
         except Exception as exc:
             record = _exception_record(service, exc, payload.get('role', 'implement'), payload.get('card'))
-            print(json.dumps(record), flush=True)
+            acknowledge(record)
             print(_status_line(record), file=sys.stderr, flush=True)
             return run_exit_code(record)
-        print(json.dumps(record), flush=True)
-        sys.stdout.close()
+        acknowledge(record)
         for run in spawn_runs(record):
             if run['run_id'] in service.tasks:
                 await service.tasks[run['run_id']]
@@ -305,8 +310,10 @@ def main(argv=None):
             p.add_argument('--seats', action='store_true', help='role review: spawn every seat route picks (per writer part)')
             p.add_argument('--parent-session', type=_session_name,
                            help='session (<role>-NNNN) whose fleet inbox gets the run end; default FLEET_SESSION_NAME')
-    commands.add_parser('ps').add_argument('--all-hosts', action='store_true',
-                                           help='no-op alias: plain ps already includes configured SSH hosts')
+    p = commands.add_parser('ps')
+    p.add_argument('--all-hosts', action='store_true',
+                   help='no-op alias: plain ps already includes configured SSH hosts')
+    p.add_argument('--local', action='store_true', help="read only this host's run records")
     p = commands.add_parser('runs', help='read host lifecycle transitions')
     p.add_argument('--changed-since', required=True, type=json.loads, metavar='CURSOR_JSON')
     p.add_argument('--review-fleet', action='store_true', help=argparse.SUPPRESS)
@@ -341,9 +348,16 @@ def main(argv=None):
     p = commands.add_parser('steer', help='queue a native writer message read from standard input')
     p.add_argument('run_id')
     p.add_argument('--host', help='configured target host when the run has no local receipt')
+    p.add_argument('--add-item', action='append', default=[])
+    p.add_argument('--decision')
+    commands.add_parser('verify-writer-scope', help=argparse.SUPPRESS)
     p = commands.add_parser('resume', help='resume a native writer on its recorded host')
     p.add_argument('run_id')
     p.add_argument('--prompt-file', required=True, type=Path)
+    p.add_argument('--add-item', action='append', default=[])
+    p.add_argument('--decision')
+    p = commands.add_parser('recheck', help='review and run checks on the native writer’s saved head')
+    p.add_argument('run_id')
     args = parser.parse_args(argv)
     if getattr(args, 'parent_session', None):
         # notify.annotate_parent reads it where the record is created, in this process or a supervisor.
@@ -374,6 +388,20 @@ def main(argv=None):
     if args.verb == 'launch-spec':
         from . import launch_spec
         return launch_spec.main(sys.stdin.buffer, sys.stdout, sys.stderr)
+    if args.verb == 'verify-writer-scope':
+        from .notify import KeeperSink
+        try:
+            scope = json.loads(sys.stdin.read(131073))
+            parent, items = scope['parent'], scope['items']
+            if (not isinstance(parent, str) or not parent or not isinstance(items, list)
+                    or not 1 <= len(items) <= 50 or any(not isinstance(key, str) or not key for key in items)):
+                raise ValueError('scope verification needs the writer parent and item keys')
+            KeeperSink().verify_writer_scope(parent, items)
+        except (ValueError, OSError, TypeError, KeyError) as exc:
+            print(str(exc), file=sys.stderr)
+            return 2
+        print(json.dumps({'ok': True}))
+        return 0
     service = SpawnService(state=args.state)
     try:
         if args.verb == 'probe':
@@ -393,6 +421,8 @@ def main(argv=None):
                     if row.get('skipped') == 'limited':
                         # reset_iso guards legacy out-of-range reset_at values.
                         print(f"{row['id']} skipped=limited until {reset_iso(row.get('reset_at'))}")
+                    elif row.get('skipped') == 'down':
+                        print(f"{row['id']} skipped=down until {reset_iso(row.get('reset_at'))}")
                     else:
                         print(f"{row['id']} ok={row['ok']} {row['reason']} {row['seconds']:.2f}s")
             rows = result['probes']
@@ -400,11 +430,12 @@ def main(argv=None):
                 return 3
             return 0 if result['ok'] else 1
         from .bench_entry import benchmark_options
+        preview_flags = {"dry_run": True} if getattr(args, "dry_run", False) else {}
         try:
             options = benchmark_options(args.require_bench, args.bench_db) if args.verb in ('route', 'spawn') else {}
         except Exception as exc:
             if args.verb in ('route', 'spawn'):
-                service.save_refusal(exc, args.role, card=args.card)
+                service.save_refusal(exc, args.role, card=args.card, **preview_flags)
             raise
         if args.verb == 'route':
             from .prompt_input import workspace_review
@@ -445,18 +476,18 @@ def main(argv=None):
             try:
                 refuse_card_sandbox(args.card)   # before model resolution or any supervisor start
             except SpawnRefused as exc:
-                service.save_refusal(exc, args.role, card=args.card)
+                service.save_refusal(exc, args.role, card=args.card, **preview_flags)
                 raise
             if args.model is not None:
                 from plangraph.planner.routing import validate_model
                 try:
                     validate_model(args.model)
                 except Exception as exc:
-                    service.save_refusal(exc, args.role, card=args.card)
+                    service.save_refusal(exc, args.role, card=args.card, **preview_flags)
                     raise
             if not args.card:
                 exc = SpawnRefused('spawn by card; card required')
-                service.save_refusal(exc, args.role, card=args.card)
+                service.save_refusal(exc, args.role, card=args.card, **preview_flags)
                 raise exc
             from .prompt_input import resolve_prompt, review_source_cwd, workspace_review
             from .target import strict_pin
@@ -469,7 +500,7 @@ def main(argv=None):
                 from .prompt_guard import admit_prompt
                 if args.role == 'implement': admit_prompt(prompt, SpawnRefused)
             except SpawnRefused as exc:
-                service.save_refusal(exc, args.role, card=args.card)
+                service.save_refusal(exc, args.role, card=args.card, **preview_flags)
                 raise
             payload = dict(card=args.card, prompt=prompt, role=args.role, writer_families=args.writer_family,
                 review_of=args.review_of, model=args.model, review_scope=args.review_scope,
@@ -479,13 +510,13 @@ def main(argv=None):
             try:
                 admit_review_scope(args.card, args.role, args.review_scope)
             except SpawnRefused as exc:
-                service.save_refusal(exc, args.role, card=args.card)
+                service.save_refusal(exc, args.role, card=args.card, **preview_flags)
                 raise
             from .inline_diff import refuse_empty_diff
             try:
                 refuse_empty_diff(args.card, args.role, dry_run=args.dry_run)
             except SpawnRefused as exc:
-                service.save_refusal(exc, args.role, card=args.card)
+                service.save_refusal(exc, args.role, card=args.card, **preview_flags)
                 raise
             # Explicit model/leg overrides intentionally bypass routing, not admission.
             # Reviews that can move must route on the admitted worker, where legs may differ.
@@ -494,7 +525,7 @@ def main(argv=None):
             if (not args.model and not args.leg and not movable_review and args.role != 'check'
                     and (args.card or {}).get('run_kind') != 'native-codex'):
                 # service.route saves the refusal record itself (one record per route error).
-                service.route(args.card, args.role, args.writer_family, args.review_of, **options)
+                service.route(args.card, args.role, args.writer_family, args.review_of, **options, **preview_flags)
             if args.dry_run:
                 result = asyncio.run(service.spawn(**payload, wait_seconds=None))
             elif (live_runner(getattr(service, 'runner', None)) and _start_supervisor is subprocess.Popen
@@ -651,7 +682,9 @@ raise SystemExit(code)
                 _wait_runs(service, result, args.wait)
         elif args.verb == 'ps':
             from .remote_ps import list_runs
-            result = {'runs': list_runs(service.ps()['runs'])}
+            result = service.ps()
+            if not args.local:
+                result = {'runs': list_runs(result['runs'])}
         elif args.verb == 'runs':
             from .remote_ps import changed_runs
             result = changed_runs(service.state, args.changed_since, review_fleet=args.review_fleet)
@@ -663,16 +696,26 @@ raise SystemExit(code)
             result = harness_report(service.ps()['runs'], hours=args.hours)
         elif args.verb == 'cancel':
             result = asyncio.run(service.cancel(args.run_id))
+            if (result.get('run_kind') == 'native-codex' and result.get('status') == 'cancelled'
+                    and result.get('session_id') and result.get('cwd')):
+                from .notify import spawn_command
+                state = ('--state', str(args.state)) if args.state else ()
+                result['resume_cmd'] = spawn_command(*state, 'resume', args.run_id, '--prompt-file', 'PROMPT_FILE')
         elif args.verb == 'steer':
             from .remote_ps import steer_run
-            result = steer_run(service, args.run_id, sys.stdin.read(16385), args.host)
+            scope = dict(add_items=args.add_item, decision=args.decision) if args.add_item or args.decision else {}
+            result = steer_run(service, args.run_id, sys.stdin.read(16385), args.host, **scope)
         elif args.verb == 'resume':
             from .remote_ps import MAX_OUTPUT, resume_run
             with args.prompt_file.open('rb') as source:
                 prompt = source.read(MAX_OUTPUT + 1)
             if len(prompt) > MAX_OUTPUT:
                 raise ValueError('resume prompt must contain between 1 byte and 1 MiB of text')
-            result = resume_run(service, args.run_id, prompt.decode('utf-8'))
+            scope = dict(add_items=args.add_item, decision=args.decision) if args.add_item or args.decision else {}
+            result = resume_run(service, args.run_id, prompt.decode('utf-8'), **scope)
+        elif args.verb == 'recheck':
+            from .remote_ps import resume_run
+            result = resume_run(service, args.run_id, '', recheck=True)
         elif args.verb == 'wait':
             result = asyncio.run(service.wait(args.run_id, timeout=args.timeout))
         else:

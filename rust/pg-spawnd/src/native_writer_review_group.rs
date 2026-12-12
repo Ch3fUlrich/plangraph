@@ -157,6 +157,9 @@ pub(crate) fn verdict(
     writers: &[String],
     python_src: Option<&Path>,
 ) -> Result<Value, String> {
+    if group["manifest"].is_object() {
+        return super::review_part_join::verdict(state, group, head, writers);
+    }
     let ids = run_ids(group)?;
     let group_id = group_id(group)?;
     let seats = seats(group)?;

@@ -601,8 +601,31 @@ def changed_runs(state, bookmark, *, transport=query_host, review_fleet=False):
 
 
 def refreshed_remotely(record):
-    """Runs whose record the placing host refreshes from the target: native Codex, reviews, checks."""
-    return record.get('run_kind') == 'native-codex' or record.get('role') in ('review', 'check')
+    """Select records whose terminal evidence lives on the target."""
+    return (record.get('run_kind') == 'native-codex' or record.get('role') in ('review', 'check')
+            or isinstance(record.get('placed_checkout'), str))
+
+
+def placed_checkout_receipt(record, host):
+    """Expose the final commit and a fetch command from the worker's registered Git store."""
+    from urllib.parse import quote
+    head = (record.get('completion') or {}).get('head_sha')
+    if not isinstance(head, str) or not re.fullmatch(r'[0-9a-f]{40}|[0-9a-f]{64}', head):
+        return record
+    branch = (record.get('run_worktree') or {}).get('branch')
+    if not isinstance(branch, str) or not branch:
+        return record
+    if wsl_distro(host):
+        # The step plan carries the repository path without Windows shell quoting.
+        argv = ['git', 'bundle', 'create', '-', 'refs/heads/' + branch]
+        remote, body = invocation(host, '', [{'argv': argv}], cwd=record['placed_checkout'])
+        sender = shlex.join(['printf', '%s', body.decode('utf-8')])
+        ssh = shlex.join(['ssh', '--', host['ssh'], remote])
+        fetch = (f'(bundle=$(mktemp) && trap \'rm -f -- "$bundle"\' EXIT && '
+                 f'{sender} | {ssh} > "$bundle" && git fetch -- "$bundle" {head})')
+        return dict(record, head_sha=head, fetch_cmd=fetch)
+    repository = 'ssh://' + host['ssh'] + quote(record['placed_checkout'], safe='/')
+    return dict(record, head_sha=head, fetch_cmd=shlex.join(['git', 'fetch', '--', repository, head]))
 
 
 def native_receipt(record):
@@ -628,7 +651,7 @@ def native_receipt(record):
     return record
 
 
-def native_result(record, *, verb='result', message=None, seat_group=None):
+def native_result(record, *, verb='result', message=None, seat_group=None, scope_json=False):
     """Run a bounded native control request on the overflow target."""
     from plangraph.keeper.credential_guard import mask
     try:
@@ -649,6 +672,8 @@ def native_result(record, *, verb='result', message=None, seat_group=None):
         argv = (['pg-spawnd', f'{verb}-local', run_id, *state_args]
                 if verb in ('steer', 'resume') else
                 ['python3', '-m', 'plangraph.spawner.cli', *state_args, verb, run_id])
+        if scope_json and verb == 'steer':
+            argv += ['--scope-json']
         if seat_group is not None:
             if verb != 'result' or not re.fullmatch(r'seats-[0-9a-f]{32}', seat_group):
                 raise ValueError('invalid remote review group request')
@@ -690,6 +715,10 @@ def native_result(record, *, verb='result', message=None, seat_group=None):
             remote_round = remote.get('resume_number')
             if type(remote_round) is not int or remote_round < record['resume_number']:
                 raise ValueError('receipt predates the acknowledged resume')
+        if checkout := record.get('placed_checkout'):
+            from .notify import spawn_command
+            remote = placed_checkout_receipt(dict(remote, placed_checkout=checkout,
+                                                   wait_cmd=spawn_command('wait', run_id)), host)
         return native_receipt(dict(remote, host=record['host'], overflow_remote=True,
                     overflow_reason=record.get('overflow_reason'), placement=record.get('placement')))
     except (OSError, ValueError, KeyError, TypeError, subprocess.SubprocessError):
@@ -701,24 +730,32 @@ def native_result(record, *, verb='result', message=None, seat_group=None):
         return native_receipt(dict(record, remote_query_error='host query failed'))
 
 
-def resume_run(service, run_id, prompt):
+def resume_run(service, run_id, prompt, *, recheck=False, add_items=(), decision=None):
     """Resume a recorded native writer on its owning host and save the current round."""
     from plangraph.fleet_snapshot import _projection_binary
 
     prior = service.result(run_id)
-    pins = ('host', 'session_id', 'cwd', 'final_head')
+    pins = ('host', 'session_id', 'cwd')
+    head = prior.get('final_head')
+    cancelled = prior.get('status') == 'cancelled'
     round_number = prior.get('resume_number', 0)
     if (prior.get('run_kind') != 'native-codex' or prior.get('role') != 'implement'
-            or not all(isinstance(prior.get(key), str) and prior[key] for key in pins)):
+            or not all(isinstance(prior.get(key), str) and prior[key] for key in pins)
+            or not ((isinstance(head, str) and head) or (cancelled and head is None))):
         raise ValueError('resume requires a native writer record with host, session, worktree and head')
-    if (prior.get('status') not in ('completed', 'failed') or prior.get('ended') is None
+    if (prior.get('status') not in ('completed', 'failed', 'cancelled') or prior.get('ended') is None
             or type(round_number) is not int or not 0 <= round_number < 2**64 - 1):
         raise ValueError('native writer has no ended round to resume')
-    if not prompt.strip() or len(prompt.encode()) > MAX_OUTPUT or '\0' in prompt:
+    if recheck:
+        if prompt or not isinstance(head, str) or not re.fullmatch(r'[0-9a-fA-F]{40}', head):
+            raise ValueError('recheck needs the recorded head and an empty prompt')
+    elif not prompt.strip() or len(prompt.encode()) > MAX_OUTPUT or '\0' in prompt:
         raise ValueError('resume prompt must contain between 1 byte and 1 MiB of text')
 
-    request = json.dumps({**{key: prior[key] for key in pins},
-                          'resume_number': round_number, 'prompt': prompt})
+    request = json.dumps({**{key: prior[key] for key in pins}, 'final_head': head,
+                          'resume_number': round_number, 'prompt': prompt,
+                          **({'recheck': True} if recheck else {}),
+                          **({'add_items': list(add_items), 'decision': decision} if add_items or decision else {})})
     remote = bool(prior.get('overflow_remote') or prior.get('origin_receipt'))
     if remote:
         ack = native_result(prior, verb='resume', message=request)
@@ -742,7 +779,7 @@ def resume_run(service, run_id, prompt):
     if not remote or current.get('resume_number', 0) >= new_round:
         return current
 
-    previous = dict(head=prior['final_head'], status=prior['status'],
+    previous = dict(head=head, status=prior['status'],
                     started=prior.get('started'), ended=prior['ended'],
                     exit_code=prior.get('exit_code'))
     running = dict(prior, status='running', started=started, overflow_remote=True,
@@ -756,7 +793,7 @@ def resume_run(service, run_id, prompt):
     return running
 
 
-def steer_run(service, run_id, message, host=None):
+def steer_run(service, run_id, message, host=None, *, add_items=(), decision=None):
     """Route a steer to its target using the native run receipt or named host."""
     from plangraph.fleet_snapshot import _projection_binary
     refused = lambda reason: dict(run_id=run_id, ok=False, steered=False, error=reason)
@@ -764,13 +801,19 @@ def steer_run(service, run_id, message, host=None):
         return refused('unknown run id')
     if not isinstance(message, str) or not message.strip() or len(message.encode()) > 16384 or '\0' in message:
         return refused('steer message must contain between 1 byte and 16 KiB of text')
+    typed = bool(add_items or decision is not None)
+    if typed and not isinstance(add_items, (list, tuple)):
+        return refused('add_items must be an array of item keys')
+    wire = json.dumps(dict(message=message, add_items=list(add_items), decision=decision)) if typed else message
     try:
         record = service.result(run_id)
     except ValueError:
         record = None
     if record and not (record.get('overflow_remote') or record.get('origin_receipt')) and host in (None, record.get('host')):
-        reply = subprocess.run([_projection_binary(), 'steer-local', run_id, '--state', str(service.state)],
-                               input=message.encode(), capture_output=True, timeout=10)
+        argv = [_projection_binary(), 'steer-local', run_id, '--state', str(service.state)]
+        if typed:
+            argv.append('--scope-json')
+        reply = subprocess.run(argv, input=wire.encode(), capture_output=True, timeout=30 if typed else 10)
         if reply.returncode:
             return refused('local steer command failed')
         try:
@@ -784,7 +827,8 @@ def steer_run(service, run_id, message, host=None):
         if len(hosts) != 1:
             return refused('steer host is ambiguous' if hosts else 'unknown run id')
         host = hosts.pop()
-    return native_result(dict(run_id=run_id, host=host), verb='steer', message=message)
+    return native_result(dict(run_id=run_id, host=host), verb='steer', message=wire,
+                         **({'scope_json': True} if typed else {}))
 
 
 def collect_local(state):

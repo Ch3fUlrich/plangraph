@@ -1,11 +1,4 @@
-"""SQLite and Postgres must produce the same event chain and the same item state.
-
-The same deterministic operation sequence (injected clock, fake verifiers, fixed
-principals) is replayed on both backends; every event row, the chain head and the
-cached item rows must be identical.  The workload includes the design-3 verbs (``state_set`` events and the cards,
-attempts, decisions, questions, answers and budget rows).  Needs a Postgres server: set
-``PG_DSN`` (CI provides one); skipped otherwise.  The chain-only part also runs on SQLite alone.
-"""
+"""Exercise deterministic event hashes and persisted schema behavior on PostgreSQL."""
 from contextlib import closing
 import json
 import os
@@ -21,58 +14,45 @@ DSN = os.environ.get("PG_DSN")
 needs_pg = pytest.mark.skipif(not DSN, reason="PG_DSN not set (Postgres service container)")
 
 
-def assert_plain_event_type(conn, backend):
-    """Read the persisted schema independently of the application's event vocabulary."""
-    if backend == "sqlite":
-        sql = conn.execute(
-            "SELECT sql FROM sqlite_master WHERE type='table' AND name='events'"
-        ).fetchone()[0]
-        column_types = {row[1]: row[2] for row in conn.execute("PRAGMA table_info(events)")}
-        assert column_types["type"] == "TEXT"
-        assert "CHECK" not in sql.upper(), sql
-    else:
-        column_type = conn.execute(
-            "SELECT format_type(atttypid, atttypmod) FROM pg_catalog.pg_attribute"
-            " WHERE attrelid='events'::regclass AND attname='type'"
-        ).fetchone()[0]
-        checks = conn.execute(
-            "SELECT pg_get_constraintdef(oid) FROM pg_catalog.pg_constraint"
-            " WHERE conrelid='events'::regclass AND contype='c'"
-        ).fetchall()
-        assert column_type == "text"
-        assert checks == [], checks
+def assert_plain_event_type(conn):
+    """Read the persisted schema independently of the event vocabulary."""
+    column_type = conn.execute(
+        "SELECT format_type(atttypid, atttypmod) FROM pg_catalog.pg_attribute"
+        " WHERE attrelid='events'::regclass AND attname='type'"
+    ).fetchone()[0]
+    checks = conn.execute(
+        "SELECT pg_get_constraintdef(oid) FROM pg_catalog.pg_constraint"
+        " WHERE conrelid='events'::regclass AND contype='c'"
+    ).fetchall()
+    assert column_type == "text"
+    assert checks == [], checks
 
-
-@pytest.mark.parametrize("backend", ["sqlite", pytest.param("postgres", marks=needs_pg)])
+@needs_pg
 def test_pre_audience_keeper_upgrade_appends_and_replays_all_four_event_types(
-        tmp_path, monkeypatch, backend):
-    from plangraph.keeper import auth, db, db_pg, schema, schema_pg
+        tmp_path, monkeypatch):
+    from plangraph.keeper import auth, db, db_pg, schema_pg
     from plangraph.keeper.store import Store
 
     path = tmp_path / "keeper.db"
     namespace = "t_event_feed_" + uuid.uuid4().hex[:12]
-    options = dict(backend=backend, dsn=DSN, schema=namespace)
+    options = dict(backend="postgres", dsn=DSN, schema=namespace)
     try:
         with monkeypatch.context() as prior:
-            if backend == "sqlite":
-                prior.setattr(db, "SCHEMA", schema.SCHEMA.removesuffix(schema.EVENT_AUDIENCE_DDL))
-            else:
-                prior.setattr(schema_pg, "MIGRATIONS",
-                              tuple(step for step in schema_pg.MIGRATIONS if step.version <= 15))
+            prior.setattr(schema_pg, "MIGRATIONS",
+                          tuple(step for step in schema_pg.MIGRATIONS if step.version <= 15))
             with closing(db.open_db(path, create=True, **options)) as old:
-                assert_plain_event_type(old, backend)
+                assert_plain_event_type(old)
                 with Store(old)._write():
                     auth.add_principal(old, "router", "router", [])
                     auth.add_principal(old, "lead", "l1", ["demo"])
                     cursor, old_hash = keeper_events.append_event(
                         old, "2026-11-20T00:00:00Z", "router", "router",
                         None, None, "outage_recorded")
-        if backend == "postgres":
-            import psycopg
-            with psycopg.connect(DSN, autocommit=True) as raw:
-                assert db_pg.migrate(raw, namespace) == list(range(16, schema_pg.LATEST + 1))
+        import psycopg
+        with psycopg.connect(DSN, autocommit=True) as raw:
+            assert db_pg.migrate(raw, namespace) == list(range(16, schema_pg.LATEST + 1))
         with closing(db.open_db(path, **options)) as conn:
-            assert_plain_event_type(conn, backend)
+            assert_plain_event_type(conn)
             store = Store(conn)
             router = auth.get_principal(conn, "router")
             lead = auth.get_principal(conn, "lead")
@@ -91,10 +71,9 @@ def test_pre_audience_keeper_upgrade_appends_and_replays_all_four_event_types(
             assert keeper_events.read_events(conn)[0]["hash"] == old_hash
             assert keeper_events.verify_integrity(conn) == []
     finally:
-        if backend == "postgres":
-            import psycopg
-            with psycopg.connect(DSN, autocommit=True) as raw:
-                raw.execute(f'DROP SCHEMA IF EXISTS "{namespace}" CASCADE')
+        import psycopg
+        with psycopg.connect(DSN, autocommit=True) as raw:
+            raw.execute(f'DROP SCHEMA IF EXISTS "{namespace}" CASCADE')
 
 
 @needs_pg
@@ -203,11 +182,6 @@ def dump(w):
     return rows, items
 
 
-def dump_tables(w):
-    return {name: [dict(r) for r in w.conn.execute(f"SELECT * FROM {name} ORDER BY {order}")]
-            for name, order in _TABLES.items()}
-
-
 #: head of ``replay_legacy`` as produced before the design-3 work (schema v9 code): the hash
 #: chain of every pre-existing event kind must stay byte-identical.
 #:
@@ -232,20 +206,9 @@ LEGACY_HEAD = (14, "00dfd9c16be699bf9a07599a2d51aacab4d364429ead24ecebb0fa6f2cab
 LEGACY_TAIL = (15, "7ed407b056670f8bb12168f794ae7baf8c5effa5ce4c04e7a459977a3ae270c7")
 
 
-def test_replay_chain_verifies_on_sqlite(tmp_path):
-    w = World(tmp_path, backend="sqlite")
-    replay(w)
-    assert keeper_events.verify_chain(w.conn) == []
-    assert keeper_events.verify_integrity(w.conn) == []
-    rows, _ = dump(w)
-    assert [r["seq"] for r in rows] == list(range(1, len(rows) + 1))
-    assert "state_set" in {r["type"] for r in rows}
-    assert rows[LEGACY_PREFIX[0] - 1]["hash"] == LEGACY_PREFIX[1]   # prefix unchanged
-    assert rows[LEGACY_HEAD[0] - 1]["hash"] == LEGACY_HEAD[1]       # legacy prefix unchanged
-
-
+@needs_pg
 def test_existing_event_kinds_hash_exactly_as_before(tmp_path):
-    w = World(tmp_path, backend="sqlite")
+    w = World(tmp_path, backend="postgres", dsn=DSN)
     replay_legacy(w)
     rows, _ = dump(w)
     assert rows[LEGACY_PREFIX[0] - 1]["hash"] == LEGACY_PREFIX[1]
@@ -255,35 +218,6 @@ def test_existing_event_kinds_hash_exactly_as_before(tmp_path):
     assert rows[-1]["type"] == "item_defined"
     assert rows[-1]["payload"]["dropped_cancelled_dependency"] == rows[-2]["key"]
     assert "state_set" not in {r["type"] for r in rows}
-
-
-@needs_pg
-def test_same_ops_give_identical_events_and_items(tmp_path):
-    lite_dir = tmp_path / "lite"
-    lite_dir.mkdir()
-    lite = World(lite_dir, backend="sqlite")
-    pg_dir = tmp_path / "pg"
-    pg_dir.mkdir()
-    pg = World(pg_dir, backend="postgres", dsn=DSN)
-    replay(lite)
-    replay(pg)
-    rows_l, items_l = dump(lite)
-    rows_p, items_p = dump(pg)
-    assert len(rows_l) == len(rows_p) > 10
-    assert "state_set" in {r["type"] for r in rows_l}
-    assert [(r["seq"], r["hash"]) for r in rows_l] == [(r["seq"], r["hash"]) for r in rows_p]
-    for left, right in zip(rows_l, rows_p):
-        assert left == right, (left["seq"], left["type"])
-    assert rows_l[-1]["hash"] == rows_p[-1]["hash"]          # the chain head
-    assert rows_p[LEGACY_HEAD[0] - 1]["hash"] == LEGACY_HEAD[1]
-    tables_l, tables_p = dump_tables(lite), dump_tables(pg)
-    assert tables_l["cards"] and tables_l["attempts"] and tables_l["answers"]
-    assert json.dumps(tables_l, sort_keys=True) == json.dumps(tables_p, sort_keys=True)
-    assert items_l.keys() == items_p.keys()
-    for key in items_l:
-        assert json.dumps(items_l[key], sort_keys=True) == json.dumps(items_p[key], sort_keys=True), key
-    assert keeper_events.verify_chain(pg.conn) == []
-    assert keeper_events.verify_integrity(pg.conn) == []
 
 
 @needs_pg
@@ -305,23 +239,9 @@ def test_design3_triggers_refuse_tampering(tmp_path):
 
 
 @needs_pg
-def test_text_ordering_matches_sqlite(tmp_path):
-    names = ["demo:B", "demo:a", "demo:A-1", "demo:_x", "demo:Z", "demo:b-2", "demo:a.1"]
-    out = []
-    for backend, dsn in (("sqlite", None), ("postgres", DSN)):
-        d = tmp_path / backend
-        d.mkdir()
-        w = World(d, backend=backend, dsn=dsn)
-        w.store.create_items(w.p("router"), [
-            defn(n.split(":", 1)[1], [], kind="goal") for n in names])
-        out.append([i["key"] for i in w.store._all_items()])
-    assert out[0] == out[1]
-
-
-@pytest.mark.parametrize("backend", ["sqlite", pytest.param("postgres", marks=needs_pg)])
-def test_a_non_ascii_item_id_is_refused_by_both_stores(tmp_path, backend):
+def test_a_non_ascii_item_id_is_refused_by_both_stores(tmp_path):
     # Ids are ASCII-only (store_input._normalise): the collation tests above can not use them.
-    w = World(tmp_path, backend=backend, dsn=DSN if backend == "postgres" else None)
+    w = World(tmp_path, backend="postgres", dsn=DSN)
     for bad in ("\u00e9", "a\u00e9", "\u0661"):
         with pytest.raises(Refused, match="id must match") as exc:
             w.store.create_items(w.p("router"), [defn(bad, [], kind="goal")])

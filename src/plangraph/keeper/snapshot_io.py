@@ -4,7 +4,6 @@ from __future__ import annotations
 import json
 import logging
 import os
-import sqlite3
 import tempfile
 import threading
 import time
@@ -54,21 +53,16 @@ class SnapshotPublication:
         if (self.source is None or conn is self._writer or getattr(conn, "_raw", conn) is self._writer_session
                 or _database_source(conn) != self.source or not conn.in_transaction):
             raise RuntimeError("snapshot requires a separate committed reader of the configured database")
-        if self.source[0] == "postgres":
-            receipt = conn.execute("SELECT current_schema(), current_setting('transaction_read_only'), "
-                                   "current_setting('transaction_isolation')").fetchone()
-            if tuple(receipt[i] for i in range(3)) != (self.source[1], "on", "repeatable read"):
-                raise RuntimeError("snapshot requires a read-only repeatable read transaction")
+        receipt = conn.execute("SELECT current_schema(), current_setting('transaction_read_only'), "
+                               "current_setting('transaction_isolation')").fetchone()
+        if tuple(receipt[i] for i in range(3)) != (self.source[1], "on", "repeatable read"):
+            raise RuntimeError("snapshot requires a read-only repeatable read transaction")
 
 
 def _database_source(conn):
     info = getattr(getattr(conn, "_raw", None), "info", None)
     if info is not None:
         return "postgres", conn.schema, info.host, info.hostaddr, info.port, info.dbname, info.user
-    if isinstance(conn, sqlite3.Connection):
-        row = conn.execute("SELECT file FROM pragma_database_list WHERE name='main'").fetchone()
-        if row and row[0]:
-            return "sqlite", Path(row[0]).resolve()
     # An adapter without source metadata can still handle requests, but cannot publish.
     return None
 
@@ -112,7 +106,7 @@ def _capture(server, store, principal):
 def _write(server, snapshot, publication, ticket, hosts=None):
     path = Path(server.config.snapshot)
     try:
-        from ..fleet_snapshot import load_fleet
+        from ..fleet_snapshot import PG_SPAWND_MISSING, load_fleet
         load = timing.measured(part="fleet_ms")(load_fleet)
         if publication is None:
             snapshot["fleet"] = load(server.store)
@@ -121,11 +115,21 @@ def _write(server, snapshot, publication, ticket, hosts=None):
                 hosts = server.store.list_bus_hosts()
             snapshot["fleet"] = load(None, registry=hosts, projection=publication.fleet)
     except Exception as exc:  # noqa: BLE001 - optional fleet must never fail a snapshot
-        # Exception messages can contain private store paths; use a fixed summary.
-        logging.getLogger(__name__).warning(
-            "Fleet snapshot projection failed: %s: projection unavailable", type(exc).__name__)
-        snapshot["fleet"] = None
-        snapshot["fleet_error"] = "projection_failed"
+        if (
+            publication is not None
+            and not hosts
+            and getattr(server, "bus_registry", None) is None
+            and isinstance(exc, RuntimeError)
+            and str(exc).startswith(PG_SPAWND_MISSING)
+        ):
+            # A clean standalone keeper without pg-spawnd or configured bus hosts has no fleet to project.
+            snapshot["fleet"] = None
+        else:
+            # Exception messages can contain private store paths; use a fixed summary.
+            logging.getLogger(__name__).warning(
+                "Fleet snapshot projection failed: %s: projection unavailable", type(exc).__name__)
+            snapshot["fleet"] = None
+            snapshot["fleet_error"] = "projection_failed"
     key = getattr(server.config, "signing_key", None)
     if publication is None:
         _publish(path, snapshot, key)

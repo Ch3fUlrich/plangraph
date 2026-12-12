@@ -1,5 +1,7 @@
 #![cfg(target_os = "linux")]
 
+#[path = "../../test_support/keeper_postgres.rs"]
+mod keeper_postgres;
 mod spawn_attempt_delivery;
 #[path = "../../test_support/python.rs"]
 mod test_python;

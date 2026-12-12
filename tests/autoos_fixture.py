@@ -1,27 +1,15 @@
 #!/usr/bin/env python3
-"""Vendored AutoOS data for the routing-registry skill guards.
+"""Parsers for the routing-registry skill guards (apply.sh's argument loop,
+apply.ps1's param() block, PowerShell string/comment masking).
 
-The skill documents AutoOS code (tools/registry.py, the OmniRoute appliers)
-that stays in AutoOS until AUTOOS-INTO-PLANGRAPH moves it. CI has no AutoOS
-checkout, so the guards read a copy of exactly what they check:
-tests/fixtures/autoos/routing_registry.json holds apply.sh's argument loop,
-apply.ps1's param() block, every `registry.py render [<target>] --help` text,
-and the skill's script paths that exist in AutoOS. With PLANGRAPH_AUTOOS_ROOT
-set, the guards read the checkout instead and a drift test compares the two.
-
-Refresh after the skill or the AutoOS tools change:
-
-    PLANGRAPH_AUTOOS_ROOT=~/code/AutoOS python3 tests/autoos_fixture.py
-"""
-import json
+The vendored AutoOS copy these once fed retired with OMNIROUTE-HOME
+(2026-12-10): the OmniRoute code lives in this checkout and the guards read
+it live (tests/routing_registry_skill_lib.py)."""
 import os
 import re
 import subprocess
 import sys
-from pathlib import Path
 
-FIXTURE = (Path(__file__).resolve().parent / "fixtures" / "autoos"
-           / "routing_registry.json")
 _SH_LOOP_RE = re.compile(r"(?ms)^while \[\[ \$# -gt 0 \]\]; do\n.*?^done$")
 
 
@@ -108,40 +96,3 @@ def render_help(autoos, *args):
     # argparse defaults print absolute paths: keep the host's out of the copy
     return run.stdout.replace(str(autoos), "<autoos>") \
         if run.returncode == 0 else ""
-
-
-def build_live(autoos, script_paths):
-    """The fixture content as read from the AutoOS checkout `autoos`."""
-    omni = autoos / "configuration" / "omniroute"
-    top = render_help(autoos)
-    m = re.search(r"\{([\w,-]+)\}", re.sub(r"\s+", " ", top))
-    targets = m.group(1).split(",") if m else []
-    helps = {"": top}
-    helps.update({t: render_help(autoos, t) for t in targets})
-    return {
-        "autoos_sha": subprocess.run(
-            ["git", "rev-parse", "HEAD"], cwd=str(autoos),
-            capture_output=True, encoding="utf-8").stdout.strip(),
-        "apply_sh_argloop": sh_argloop(
-            (omni / "apply.sh").read_text(encoding="utf-8")),
-        "apply_ps1_param": ps1_param(
-            (omni / "apply.ps1").read_text(encoding="utf-8")),
-        "render_help": helps,
-        "script_paths": sorted(s for s in script_paths
-                               if (autoos / s).is_file()),
-    }
-
-
-def load():
-    return json.loads(FIXTURE.read_text(encoding="utf-8"))
-
-
-if __name__ == "__main__":
-    from routing_registry_skill_lib import AUTOOS, _script_paths, _skill_files
-    if AUTOOS is None:
-        sys.exit("set PLANGRAPH_AUTOOS_ROOT to an AutoOS checkout")
-    named = {s for p in _skill_files() for s in _script_paths(p)}
-    FIXTURE.parent.mkdir(parents=True, exist_ok=True)
-    FIXTURE.write_text(json.dumps(build_live(AUTOOS, named), indent=1,
-                                  sort_keys=True) + "\n", encoding="utf-8")
-    print("wrote %s" % FIXTURE)

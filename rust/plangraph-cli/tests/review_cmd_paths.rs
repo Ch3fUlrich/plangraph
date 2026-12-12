@@ -1,3 +1,5 @@
+#![cfg(unix)]
+
 mod review_support;
 use review_support::*;
 use std::{fs, process::Command};
@@ -41,7 +43,8 @@ fn newline_file_name_is_refused_before_any_seat() {
     let head = git(&work, &["rev-parse", "HEAD"]);
     let (out, log) = review_in_repo(&work, tmp.path(), &base, &head);
     assert!(!out.status.success());
-    assert!(String::from_utf8_lossy(&out.stderr).contains("invalid diff path"));
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert!(stderr.contains("invalid Git diff path"), "{stderr}");
     assert!(!fs::read_to_string(&log)
         .map(|l| l.contains("\"spawn\""))
         .unwrap_or(false));
@@ -124,13 +127,15 @@ fn dry_run_spawn_rows(mode: &str) -> Vec<serde_json::Value> {
 
 #[test]
 fn build_capable_leg_review_is_placed_on_a_worker_host_not_the_repo_checkout() {
-    let rows = dry_run_spawn_rows("agy_build");
-    assert_eq!(rows.len(), 1, "{rows:?}");
     // The card asks for a review workspace and names no cwd, so the spawner places the
     // checkout on a worker host (the review host only as its logged last resort).
-    assert_eq!(rows[0]["review_workspace"], true, "{rows:?}");
-    assert_eq!(rows[0]["repository_review_required"], true, "{rows:?}");
-    assert!(rows[0]["cwd"].is_null(), "{rows:?}");
+    for mode in ["agy_build", "opencode_tools"] {
+        let rows = dry_run_spawn_rows(mode);
+        assert_eq!(rows.len(), 1, "{rows:?}");
+        assert_eq!(rows[0]["review_workspace"], true, "{rows:?}");
+        assert_eq!(rows[0]["repository_review_required"], true, "{rows:?}");
+        assert!(rows[0]["cwd"].is_null(), "{rows:?}");
+    }
 }
 
 #[test]

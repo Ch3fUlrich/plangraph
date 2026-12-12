@@ -1,9 +1,8 @@
-//! The lesson catalogue (`lessons/catalogue.jsonl`): search it before researching an incident,
-//! and count recurrences so a lesson that comes back twice gets its keeper item reopened.
+//! Search the lesson archive and record new recurrences in Keeper.
 
 mod reopen;
 
-use crate::atomic;
+use crate::ci_watch::keeper::{self, SliceKeeper};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use std::path::{Path, PathBuf};
@@ -39,7 +38,7 @@ const NON_EMPTY: [&str; 7] = [
     "class",
 ];
 
-/// One catalogue line. Field order is the file's order, so a rewritten line keeps its layout.
+/// One read-only catalogue line with historical occurrence data.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct Lesson {
     pub key: String,
@@ -89,8 +88,10 @@ pub fn run(args: &[String]) -> i32 {
         Err(reason) => return usage(&reason),
     };
     match rest.split_first() {
-        Some((command, terms)) if command == "search" => search_cli(&catalogue, terms),
-        Some((command, rest)) if command == "seen" => seen_cli(&catalogue, rest),
+        Some((command, terms)) if command == "search" => catalogue
+            .map_or_else(find_catalogue, Ok)
+            .map_or_else(|reason| usage(&reason), |path| search_cli(&path, terms)),
+        Some((command, rest)) if command == "seen" => seen_cli(catalogue.as_deref(), rest),
         _ => usage("missing command"),
     }
 }
@@ -100,8 +101,8 @@ fn usage(reason: &str) -> i32 {
     2
 }
 
-/// Take `--catalogue PATH` out of the arguments; without it, walk up from the working directory.
-fn split_catalogue(args: &[String]) -> Result<(PathBuf, Vec<String>), String> {
+/// Take the optional catalogue path out of the command arguments.
+fn split_catalogue(args: &[String]) -> Result<(Option<PathBuf>, Vec<String>), String> {
     let mut rest = Vec::new();
     let mut catalogue = None;
     let mut iter = args.iter();
@@ -114,10 +115,7 @@ fn split_catalogue(args: &[String]) -> Result<(PathBuf, Vec<String>), String> {
             rest.push(arg.clone());
         }
     }
-    match catalogue {
-        Some(path) => Ok((path, rest)),
-        None => find_catalogue().map(|path| (path, rest)),
-    }
+    Ok((catalogue, rest))
 }
 
 fn find_catalogue() -> Result<PathBuf, String> {
@@ -128,12 +126,10 @@ fn find_catalogue() -> Result<PathBuf, String> {
         .ok_or_else(|| format!("no {CATALOGUE} above the working directory; pass --catalogue"))
 }
 
-fn load(path: &Path) -> Result<(String, Vec<Lesson>), String> {
+fn load(path: &Path) -> Result<Vec<Lesson>, String> {
     let text =
         std::fs::read_to_string(path).map_err(|error| format!("{}: {error}", path.display()))?;
-    let lessons =
-        parse_catalogue(&text).map_err(|reason| format!("{}: {reason}", path.display()))?;
-    Ok((text, lessons))
+    parse_catalogue(&text).map_err(|reason| format!("{}: {reason}", path.display()))
 }
 
 fn search_cli(catalogue: &Path, args: &[String]) -> i32 {
@@ -153,10 +149,17 @@ fn search_cli(catalogue: &Path, args: &[String]) -> i32 {
     if terms.is_empty() {
         return usage("search needs at least one term");
     }
-    let lessons = match load(catalogue) {
-        Ok((_, lessons)) => lessons,
+    let mut lessons = match load(catalogue) {
+        Ok(lessons) => lessons,
         Err(reason) => return usage(&reason),
     };
+    if let Ok(counts) = keeper_http().and_then(|http| http.incident_counts()) {
+        for lesson in &mut lessons {
+            if let Some(count) = counts.get(&lesson.key) {
+                lesson.recurrences = *count;
+            }
+        }
+    }
     let ranked = rank(&lessons, &terms);
     if ranked.is_empty() {
         eprintln!("lessons: no lesson matches {}", terms.join(" "));
@@ -223,16 +226,19 @@ fn render(place: usize, lesson: &Lesson) -> String {
     out
 }
 
-fn seen_cli(catalogue: &Path, args: &[String]) -> i32 {
+/// Record a recurrence through Keeper and render any lifecycle follow-up.
+fn seen_cli(catalogue: Option<&Path>, args: &[String]) -> i32 {
     let (key, note) = match args {
         [key, flag, note] if flag == "--note" && !note.trim().is_empty() => (key, note),
         [flag, note, key] if flag == "--note" && !note.trim().is_empty() => (key, note),
         _ => return usage("seen needs <key> --note <text>"),
     };
-    match seen(catalogue, key, note) {
+    match seen(catalogue, key, note.trim()) {
         Ok(lesson) => {
             println!("{} recurrences {}", lesson.key, lesson.recurrences);
-            if lesson.recurrences >= REOPEN_AT {
+            if matches!(lesson.keeper_state.as_str(), "done" | "cancelled")
+                || (lesson.keeper_state == "in_review" && lesson.recurrences >= REOPEN_AT)
+            {
                 println!("reopen: {}", reopen::command(&lesson, note));
             }
             0
@@ -244,30 +250,80 @@ fn seen_cli(catalogue: &Path, args: &[String]) -> i32 {
     }
 }
 
-/// Count one recurrence of `key` (a full key, or an id unique across projects) and record the
-/// dated note. Only that line is rewritten; every other line keeps its bytes.
-pub fn seen(catalogue: &Path, key: &str, note: &str) -> Result<Lesson, String> {
-    let (text, lessons) = load(catalogue)?;
-    let index = find(&lessons, key)?;
-    let mut lesson = lessons[index].clone();
-    lesson.recurrences += 1;
-    let today = chrono::Utc::now().format("%Y-%m-%d");
-    lesson.notes.push(format!("{today}: {}", note.trim()));
-    let line = serde_json::to_string(&lesson).map_err(|error| error.to_string())?;
-    let mut out = String::with_capacity(text.len() + line.len());
-    for (number, original) in text.lines().enumerate() {
-        out.push_str(if number == index {
-            line.as_str()
-        } else {
-            original
-        });
-        out.push('\n');
+/// Append an incident to an active Keeper item. Locked items return a successor proposal.
+fn seen(catalogue: Option<&Path>, key: &str, note: &str) -> Result<Lesson, String> {
+    let archive = catalogue
+        .map(Path::to_owned)
+        .or_else(|| find_catalogue().ok())
+        .and_then(|path| load(&path).ok())
+        .unwrap_or_default();
+    let key = if key.contains(':') {
+        key
+    } else {
+        &archive[find(&archive, key)?].key
+    };
+    let mut http = keeper_http()?;
+    let item = http
+        .show(key)?
+        .ok_or_else(|| format!("{key} is unknown to Keeper"))?;
+    let canonical = item["key"]
+        .as_str()
+        .filter(|key| pg_worker_core::run::record::valid_item_key(key))
+        .ok_or("keeper did not supply the item key")?;
+    let state = item["state"]
+        .as_str()
+        .ok_or("keeper did not supply the item state")?;
+    let recurrences = keeper::incident_count(&item)?
+        .checked_add(1)
+        .ok_or("too many incidents")?;
+    if !matches!(state, "done" | "cancelled") {
+        http.incident(canonical, note)?;
     }
-    atomic::write_keeping_permissions(catalogue, out.as_bytes())
-        .map_err(|error| format!("{}: {error}", catalogue.display()))?;
+    let mut lesson = archive
+        .into_iter()
+        .find(|lesson| lesson.key == canonical)
+        .unwrap_or_else(|| from_keeper(canonical, &item));
+    lesson.keeper_state = state.to_owned();
+    lesson.recurrences = recurrences;
     Ok(lesson)
 }
 
+/// Connect using the same Keeper settings as the other CLI writers.
+fn keeper_http() -> Result<keeper::Http, String> {
+    let env = ["PG_URL", "PG_TOKEN_FILE"]
+        .into_iter()
+        .filter_map(|name| {
+            std::env::var(name)
+                .ok()
+                .map(|value| (name.to_owned(), value))
+        })
+        .collect();
+    keeper::http(&env)
+}
+
+/// Supply the successor text for an item that exists only in Keeper.
+fn from_keeper(key: &str, item: &Value) -> Lesson {
+    let description = item["description"].as_str().unwrap_or_default();
+    Lesson {
+        key: key.to_owned(),
+        title: item["title"].as_str().unwrap_or(key).to_owned(),
+        symptom: description.to_owned(),
+        cause: description.to_owned(),
+        fix: item["done_criteria"]
+            .as_str()
+            .unwrap_or_default()
+            .to_owned(),
+        enforced_by: None,
+        keeper_state: String::new(),
+        class: String::new(),
+        merged_into: None,
+        first_seen: None,
+        recurrences: 0,
+        notes: Vec::new(),
+    }
+}
+
+/// Resolve a legacy bare lesson ID using the archive.
 fn find(lessons: &[Lesson], key: &str) -> Result<usize, String> {
     if let Some(index) = lessons.iter().position(|lesson| lesson.key == key) {
         return Ok(index);

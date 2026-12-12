@@ -97,7 +97,7 @@ def test_native_rpc_wait_reports_only_settled_refusals(tmp_path, monkeypatch):
         request = {'jsonrpc': '2.0', 'id': 1, 'method': 'tools/call', 'params': {
             'name': 'plangraph_agent_spawn', 'arguments': {
                 'card': {'run_kind': 'native-codex', 'repo': str(tmp_path)},
-                'prompt': 'fixture', 'wait_seconds': 0.1,
+                'prompt': 'fixture', 'wait_seconds': 0.1, 'verbose': True,
             }}}
         pending = await server.handle_rpc_request(request)
         assert 'error' not in pending, pending
@@ -136,3 +136,36 @@ def test_mcp_spawn_refusal_names_the_card(tmp_path, monkeypatch):
                                      {'card': card, 'prompt': 'review', 'role': 'review', 'host': 'elsewhere'}))
     saved = server.service.result(refused.value.run_id)
     assert saved['status'] == 'refused' and saved['diff_head'] == 'b2' and len(saved['card_hash']) == 64
+
+
+def test_run_receipts_are_compact_and_verbose_retains_the_record(tmp_path, monkeypatch):
+    from unittest.mock import AsyncMock
+
+    server = MCPSpawnerServer(state=tmp_path)
+    record = dict(run_id='run-fixture', status='completed', host='worker', chosen_leg={'id': 'fixture'},
+                  plan={'legs': [{'id': str(i)} for i in range(200)]},
+                  completion={'head_sha': 'abc'}, wait_cmd='plangraph-spawn wait run-fixture')
+    for name in ('spawn', 'refresh_result', 'cancel'):
+        monkeypatch.setattr(server.service, name, AsyncMock(return_value=record))
+
+    async def run():
+        for verb in ('spawn', 'status', 'result', 'cancel'):
+            for verbose in (False, True):
+                arguments = (dict(card={'estimate_tokens': 1000}, prompt='fixture') if verb == 'spawn'
+                             else dict(run_id=record['run_id']))
+                if verbose:
+                    arguments['verbose'] = True
+                response = await server.handle_rpc_request(dict(jsonrpc='2.0', id=1, method='tools/call',
+                    params=dict(name='plangraph_agent_' + verb, arguments=arguments)))
+                raw = response['result']['content'][0]['text']
+                value = json.loads(raw)
+                if verbose:
+                    assert value == record
+                else:
+                    assert len(raw.splitlines()) <= 40
+                    assert value['run_id'] == record['run_id']
+                    assert value['leg'] == 'fixture'
+                    assert value['head_sha'] == 'abc'
+                    assert value['record_path'].endswith('/run-fixture/record.json')
+                    assert 'plan' not in value
+    asyncio.run(run())

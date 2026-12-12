@@ -44,15 +44,18 @@ Read before a landing, a close, or a keeper verb.
   claims) and l1 role (`claim`, `define`, `incident`, `evidence`, `release`, `heartbeat`; a claim
   holds a 2 h lease). `define --file` takes `{"items": [{"project", "id", ...}]}`; a new item
   needs a goal reaching it through `depends_on`; add the gate edge yourself.
+- When a brief produces definition JSON, run `pg define --check --file FILE` before
+  submission so Keeper reports invalid rows before applying the batch.
+  Source: `rust/plangraph-cli/tests/keeper_define_check.rs::define_check_reports_batch_errors_without_creating_items_or_events`.
 - Closing after a rollout is one command, run once per train, never a reason to wait:
   `plangraph land-train finish --pr <n> --previous-main <sha> --data-repo <data checkout>
   --deploy host=<h>,unit=<u> --note 'rollout done, schema <n>'` with `PG_LAND_KEEPER_ROUTER` and
   `PG_LAND_KEEPER_L1` set to the two keeper CLI wrappers. The dry run prints the GO row (next
   D-id, GO-KEYS from the train commits) and the `go-row check` answer; add `--apply` to open and
-  merge the data PR, write the deploy rows and run `close-merged` per key (docs/landing-train.md,
-  "Close a landed train"). A `Live:` clause in the done criteria is checked on the live host
-  first. `FLAGGED seats_missing` means the reviewer families were not witnessed: close, and
-  record the backfill as a lesson.
+  merge the data PR, write the deploy rows and run one `plangraph merge-close` pass as the system
+  keeper principal. See the [landing train guide](../../../docs/landing-train.md#close-a-landed-train).
+  Check any `Live:` clause on the live host first. `FLAGGED seats_missing` means the reviewer
+  families were not witnessed: close, and record the backfill as a lesson.
 - Wait for CI with `plangraph wait ci --pr <n>`: it ends with the run, also while `gh` fails
   (the REST runs of the head decide), and a run of failed reads is a named error, not a timeout.
 - Report merged-but-not-live items as deploy debt instead of spending turns on them.

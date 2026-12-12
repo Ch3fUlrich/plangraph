@@ -18,7 +18,7 @@ import pytest
 from plangraph.planner.legs import DEFAULT_LEGS
 from plangraph.planner.routing import SpawnPlan
 from plangraph.spawner import claude_stream
-from plangraph.spawner.runner import SpawnerRunner, spawn_service
+from plangraph.spawner.runner import JobInfo, SpawnerRunner, spawn_service
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "tools"))
 import seat_verdict as sv  # noqa: E402
@@ -135,7 +135,7 @@ def fake_claude(tmp_path, lines, exit_code=0):
     return factory
 
 
-def run_review(tmp_path, monkeypatch, lines, exit_code=0):
+def run_review(tmp_path, monkeypatch, lines, exit_code=0, *, fallback=False):
     """Drive the production dispatch path for the claude Haiku leg and return (record, run dir)."""
     # Stream rendering must not depend on RAM used by concurrent native builds.
     monkeypatch.setattr('plangraph.spawner.seat_spawn.resources', lambda service: (0, 16000))
@@ -152,7 +152,20 @@ def run_review(tmp_path, monkeypatch, lines, exit_code=0):
     async def run():
         runner = SpawnerRunner(process_factory=fake_claude(tmp_path, lines, exit_code), default_cwd=str(tmp_path))
         service = spawn_service(runner, tmp_path / "state")
-        monkeypatch.setattr(service, "_route", lambda *a, **k: SpawnPlan((leg,), (), "test", (), ()))
+        legs = (leg,)
+        if fallback:
+            alternate = next(l for l in DEFAULT_LEGS if l.id == "opencode-go-deepseek-v4-flash")
+            legs = (*legs, alternate)
+            spawn = runner.spawn
+
+            async def dispatch(**kwargs):
+                if kwargs["model_or_combo"] == alternate.model:
+                    return JobInfo("alternate", "completed", "review", alternate.model, role="review",
+                                   exit_code=0, stdout="FILES READ: src/lib.rs\nVERDICT: REQUEST_CHANGES\n")
+                return await spawn(**kwargs)
+
+            monkeypatch.setattr(runner, "spawn", dispatch)
+        monkeypatch.setattr(service, "_route", lambda *a, **k: SpawnPlan(legs, (), "test", (), ()))
         record = await service.spawn(card={"estimate_tokens": 1000}, prompt="review this", role="review",
                                      writer_families=("mimo",), wait_seconds=None)
         return record, service._path(record["run_id"]).parent
@@ -194,3 +207,22 @@ def test_a_failed_claude_run_keeps_its_raw_stdout_for_diagnosis(tmp_path, monkey
     assert record["status"] == "failed"
     assert record["attempts"][-1]["stdout_tail"].splitlines() == lines
     assert not (run_dir / "claude-stream.jsonl").exists()
+
+
+@pytest.mark.parametrize("fallback", [False, True])
+def test_claude_bridge_failure_does_not_count_as_a_review_verdict(tmp_path, monkeypatch, fallback):
+    """A structured sandbox tool error invalidates the seat and lets the next leg run."""
+    failure = "Sandbox is required but failed to initialize: Failed to create bridge sockets after 5 attempts."
+    frame = ev(type="user", message={"role": "user", "content": [
+        {"type": "tool_result", "is_error": True, "tool_use_id": "toolu_0", "content": failure}
+    ]})
+    lines = transcript("Couldn't run tests.\nVERDICT: REQUEST_CHANGES", tool_turn=True)
+    lines.insert(-3, frame)
+    record, _ = run_review(tmp_path, monkeypatch, lines, fallback=fallback)
+    first = record["attempts"][0]
+    assert (first["status"], first["skip_reason"]) == ("failed", "seat_env_failed")
+    if fallback:
+        assert record["chosen_leg"]["id"] == "opencode-go-deepseek-v4-flash"
+        assert record["status"] == "completed"
+    else:
+        assert record["status"] == "failed" and record["reason"] == "seat_env_failed"

@@ -192,7 +192,8 @@ def test_glob_semantics():
 
 
 def test_shipped_manifest_passes_on_this_tree(capsys):
-    assert mp.main(["--no-words", "--source", str(ROOT), "--check", "--no-gitleaks"]) == 0
+    assert mp.main(["--no-words", "--source", str(ROOT), "--check", "--no-gitleaks",
+                    "--rules", str(ROOT / "tools/split/scrub_ci.toml")]) == 0
     assert "check ok" in capsys.readouterr().out
 
 

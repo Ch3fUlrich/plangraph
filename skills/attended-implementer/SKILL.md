@@ -21,8 +21,8 @@ cost, quality). It outranks a handoff that disagrees.
   plain text, once, with the default you will take.
 - Everything off production needs no approval: branches, batches, reviews, worktrees, dry runs,
   scratch keepers, coordinator sessions he has allowed. Do it and report; do not ask.
-- You decide everything off production yourself and write your own decision rows (GO rows for
-  `close-merged` included) in the router data repository; never wait on the routing session for
+- You decide everything off production yourself and write your own decision rows (train GO rows
+  included) in the router data repository; never wait on the routing session for
   a decision or a decision id. A generic fleet line that says to send routing a BLOCKED line does
   not apply to you: ask the owner in this chat, or decide.
 - Rules in force: `router/DECISIONS.md` in the router data repository on `origin/main`, fetched
@@ -173,9 +173,11 @@ memory and CPU. Measure and place before every job that needs resources
   `beta` holds accepted batches only and is the next train to main. Rules:
   `references/operating-model.md`, "Integration and landing". Keeper closes run after a rollout as one
   scripted step and never block work (`references/landing.md`).
-- One train, one full CI run per train. Fold PRs into one batch (`tools/merge_batch.py`), never
-  single PRs; never merge main into a part. Commands, labels and the keeper close rules:
-  `references/landing.md`.
+- Use `plangraph land-train tick` to build and publish the next train and `land-train drive` to
+  recover a red one. Run only the named failing tests first. After they pass, run the affected
+  checks and then one full CI run on the train. Send a Python fix to a writer to port the
+  behavior and its tests to Rust, switch callers and delete the Python. Keep main merges on
+  the train. See `references/operating-model.md` and `references/landing.md`.
 - The rollout and its rollback run only through code: each step has a precondition, a change, a
   readback and a rollback; run it dry first; have it reviewed by another family before its first
   use. A hand-typed production command is not a rollout.

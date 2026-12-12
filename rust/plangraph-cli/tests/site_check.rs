@@ -10,6 +10,62 @@ use std::os::unix::fs::{symlink, PermissionsExt};
 use std::path::Path;
 use std::process::Command;
 
+/// Product command failures emit one redacted telemetry row and one routing alert each.
+#[test]
+fn kit_replacement_failures_share_the_routing_outbox() {
+    let dir = tempfile::tempdir().unwrap();
+    let state = dir.path().join("state");
+    let run = |args: &[&str]| {
+        Command::new(env!("CARGO_BIN_EXE_plangraph"))
+            .args(args)
+            .env("HOME", dir.path())
+            .env("XDG_STATE_HOME", &state)
+            .output()
+            .unwrap()
+    };
+    let train = run(&["land-train", "check"]);
+    assert_eq!(train.status.code(), Some(3));
+    assert!(String::from_utf8_lossy(&train.stderr).contains("missing --repo"));
+    for args in [
+        &["review", "--repo"],
+        &["host-sync", "--invalid-fixture-argument"],
+    ] {
+        assert_eq!(run(args).status.code(), Some(2), "{args:?}");
+    }
+    assert!(run(&["review", "--help"]).status.success());
+    let state = state.join("plangraph");
+    let log = fs::read_to_string(state.join("site-commands.jsonl")).unwrap();
+    let expected = ["land-train-check", "review", "host-sync", "review"];
+    let commands: Vec<_> = log
+        .lines()
+        .map(|line| serde_json::from_str::<serde_json::Value>(line).unwrap())
+        .collect();
+    assert_eq!(commands.len(), expected.len());
+    for (row, command) in commands.iter().zip(expected) {
+        assert_eq!(row["command"], command);
+    }
+    let mut alerts = Vec::new();
+    for entry in fs::read_dir(state.join("watchdog/outbox")).unwrap() {
+        let raw = fs::read_to_string(entry.unwrap().path()).unwrap();
+        assert!(!raw.contains("--invalid-fixture-argument"));
+        let event: serde_json::Value = serde_json::from_str(&raw).unwrap();
+        assert_eq!(event["recipient"], "routing");
+        alerts.push((
+            event["command"].as_str().unwrap().to_owned(),
+            event["exit"].as_i64().unwrap(),
+        ));
+    }
+    alerts.sort();
+    assert_eq!(
+        alerts,
+        [
+            ("host-sync".to_owned(), 2),
+            ("land-train-check".to_owned(), 3),
+            ("review".to_owned(), 2),
+        ]
+    );
+}
+
 /// A non-executable file (mode 0644).
 fn write(path: &Path, text: &str) {
     fs::create_dir_all(path.parent().unwrap()).unwrap();
@@ -126,14 +182,55 @@ fn the_cli_fails_on_findings_and_passes_a_clean_home() {
     assert_eq!(out.status.code(), Some(1), "{stdout}");
     assert_eq!(
         stdout,
-        "UNMANAGED script ~/.local/bin/a.sh\nUNMANAGED script ~/.local/bin/b.sh\n... +1 more\nsite-check: unmanaged=3 (script=3) installed=0 allowed=0 dirs=1 missing_dirs=0\n"
+        "UNMANAGED script ~/.local/bin/a.sh\nUNMANAGED script ~/.local/bin/b.sh\n... +1 more\nsite-check: unmanaged=3 (script=3) installed=0 allowed=0 dirs=1 missing_dirs=0\nRUST-BUILD rust-build .config/plangraph/rust-build.env drift manifest\n"
     );
     for name in ["a.sh", "b.sh", "c.sh"] {
         fs::remove_file(home.join(".local/bin").join(name)).unwrap();
     }
+    // A host that never ran `setup apply` has no Rust build settings; the first run named the drift.
+    let (code, _) = plangraph_cli::setup::run_selected(
+        home,
+        plangraph_cli::setup::MANIFEST,
+        plangraph_cli::setup::Mode::Apply,
+        Some("rust-build"),
+    );
+    assert_eq!(code, 0);
     let clean = doctor(home);
     assert_eq!(clean.status.code(), Some(0));
     let log = fs::read_to_string(home.join("xdg/plangraph/site-commands.jsonl")).unwrap();
     assert_eq!(log.lines().count(), 2);
     assert!(log.contains("\"command\":\"doctor-site\""));
+}
+
+#[test]
+fn site_check_reads_schema_1_and_schema_2_receipts() {
+    let dir = tempfile::tempdir().unwrap();
+    let state = dir.path();
+    let sha1 = "a".repeat(64);
+    let sha2 = "b".repeat(64);
+    write(
+        &state.join("release-built-tree.json"),
+        &serde_json::json!({
+            "schema": 1, "build_head": "h", "rust_tree": "t",
+            "binaries": {"plangraph": sha1}
+        })
+        .to_string(),
+    );
+    write(
+        &state.join("release-keeper-built-tree.json"),
+        &serde_json::json!({
+            "schema": 2, "build_head": "h", "rust_tree": "t",
+            "binaries": {"pg-keeper-backup": {"sha256": sha2, "release_stamp": "s"}}
+        })
+        .to_string(),
+    );
+    let found = plangraph_cli::site::check::receipted(state);
+    assert_eq!(
+        found.get("plangraph").map(String::as_str),
+        Some(sha1.as_str())
+    );
+    assert_eq!(
+        found.get("pg-keeper-backup").map(String::as_str),
+        Some(sha2.as_str())
+    );
 }

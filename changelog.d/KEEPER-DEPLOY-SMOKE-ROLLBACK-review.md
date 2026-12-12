@@ -1,0 +1,1 @@
+- **KEEPER-DEPLOY-SMOKE-ROLLBACK:** Rehearse a same-schema drop-in transition with post-restart Keeper claim, release, decisions and dry-run close probes, and restore the previous checkout if a probe fails.

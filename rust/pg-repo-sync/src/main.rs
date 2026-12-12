@@ -1,5 +1,6 @@
 mod drift;
 mod hooks;
+mod preserve;
 mod refresh;
 use drift::text;
 use std::{
@@ -8,7 +9,12 @@ use std::{
     process::ExitCode,
 };
 
-fn sync(repo: &Path) -> Result<(), String> {
+/// Fast-forward the default branch, optionally saving tracked edits under the worktree lock.
+fn sync(repo: &Path, preserve: bool) -> Result<(), String> {
+    let _lock = preserve
+        .then(|| pg_worker_core::worktree::mutation_lock(repo))
+        .transpose()
+        .map_err(|error| format!("recovery worktree lock: {error}"))?;
     if !text(repo, &["fetch", "-q", "--prune", "origin"]).is_ok() {
         return Err("fetch-failed".into());
     }
@@ -29,35 +35,49 @@ fn sync(repo: &Path) -> Result<(), String> {
         _ => {}
     }
     let flags = text(repo, &["ls-files", "-v", "-z"]).map_err(|_| "tracked-changes")?;
-    let status = text(
-        repo,
-        &[
-            "status",
-            "--porcelain=v1",
-            "--untracked-files=no",
-            "--ignore-submodules=untracked",
-        ],
-    )
-    .map_err(|_| "tracked-changes")?;
-    if !status.is_empty()
-        || flags.split('\0').any(|e| {
-            e.as_bytes()
-                .first()
-                .is_some_and(|b| *b == b'S' || b.is_ascii_lowercase())
-        })
-    {
+    if flags.split('\0').any(|entry| {
+        entry
+            .as_bytes()
+            .first()
+            .is_some_and(|b| *b == b'S' || b.is_ascii_lowercase())
+    }) {
+        return Err("tracked-changes".into());
+    }
+    let dirty = tracked_changes(repo)?;
+    if !preserve && dirty {
         return Err("tracked-changes".into());
     }
     let target = format!("refs/remotes/origin/{default}");
+    let target = if preserve {
+        text(repo, &["rev-parse", "--verify", &target]).map_err(|_| "fetch-failed")?
+    } else {
+        target
+    };
     let behind = text(repo, &["rev-list", "--count", &format!("HEAD..{target}")])
         .ok()
         .and_then(|s| s.parse::<u64>().ok())
         .ok_or("diverged")?;
+    if (preserve || behind != 0)
+        && text(repo, &["merge-base", "--is-ancestor", "HEAD", &target]).is_err()
+    {
+        return Err("diverged".into());
+    }
+    if dirty {
+        preserve::tracked(repo, &default)?;
+        if tracked_changes(repo)? {
+            return Err("concurrent checkout change; recovery branch retained".into());
+        }
+    }
     if behind == 0 {
         return Ok(());
     }
-    if text(repo, &["merge-base", "--is-ancestor", "HEAD", &target]).is_err() {
-        return Err("diverged".into());
+    if preserve
+        && text(repo, &["symbolic-ref", "--quiet", "--short", "HEAD"])
+            .ok()
+            .as_deref()
+            != Some(default.as_str())
+    {
+        return Err("concurrent branch change".into());
     }
     if text(
         repo,
@@ -77,6 +97,21 @@ fn sync(repo: &Path) -> Result<(), String> {
     }
 }
 
+/// Read tracked checkout status without making untracked user files part of the repair.
+fn tracked_changes(repo: &Path) -> Result<bool, String> {
+    text(
+        repo,
+        &[
+            "status",
+            "--porcelain=v1",
+            "--untracked-files=no",
+            "--ignore-submodules=untracked",
+        ],
+    )
+    .map(|status| !status.is_empty())
+    .map_err(|_| "tracked-changes".into())
+}
+
 fn run() -> Result<bool, &'static str> {
     let mut repos = Vec::new();
     let mut excludes = Vec::new();
@@ -84,6 +119,7 @@ fn run() -> Result<bool, &'static str> {
     let mut policy = drift::Policy::default();
     let mut check_config = false;
     let mut also_sync = false;
+    let mut preserve_tracked = false;
     let (mut refresh_prs, mut notify) = (None, None);
     let mut args = env::args_os().skip(1);
     while let Some(arg) = args.next() {
@@ -94,6 +130,7 @@ fn run() -> Result<bool, &'static str> {
                 PathBuf::from(args.next().ok_or("missing exclude")?)
                     .canonicalize().map_err(|_| "invalid exclude")?),
             Some("--sync") => also_sync = true,
+            Some("--preserve-tracked") => preserve_tracked = true,
             Some("--refresh-prs") => refresh_prs = Some(args.next().ok_or("missing GitHub repository")?.to_string_lossy().into_owned()),
             Some("--notify") => notify = Some(PathBuf::from(args.next().ok_or("missing notifier")?)),
             Some("--check-config") => check_config = true,
@@ -103,6 +140,12 @@ fn run() -> Result<bool, &'static str> {
             _ => return Err("usage: pg-repo-sync --repo PATH --check-config --host ID --allow-name NAME --allow-email EMAIL"),
         }
     }
+    if preserve_tracked
+        && (repos.len() != 1 || !roots.is_empty() || check_config || refresh_prs.is_some())
+    {
+        return Err("--preserve-tracked requires one explicit --repo and no other operation");
+    }
+    let repair_repo = preserve_tracked.then(|| repos[0].clone());
     if refresh_prs.is_some() != notify.is_some()
         || (refresh_prs.is_some()
             && (repos.len() != 1 || !roots.is_empty() || (check_config && !also_sync)))
@@ -151,6 +194,9 @@ fn run() -> Result<bool, &'static str> {
     .map_err(|_| "hook checkout discovery failed")?;
     let mut alerts = false;
     for repo in repos {
+        if repair_repo.as_ref().is_some_and(|repair| repair != &repo) {
+            continue;
+        }
         if fs::symlink_metadata(repo.join(".repo-sync-pin")).is_ok()
             || repo.canonicalize().is_ok_and(|p| excludes.contains(&p))
         {
@@ -189,7 +235,7 @@ fn run() -> Result<bool, &'static str> {
                 alerts |= live.is_err();
                 continue;
             }
-            if let Err(reason) = sync(&repo) {
+            if let Err(reason) = sync(&repo, preserve_tracked) {
                 if check_config {
                     println!(
                         "ALERT host={} path={:?} reason={}",

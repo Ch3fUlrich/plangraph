@@ -1,7 +1,7 @@
 use pg_ctx::nav::{self, BuildOptions, NavResult, Pin, ScipInput};
 use std::path::PathBuf;
 
-const USAGE: &str = "usage: pg-ctx nav [--commit REV --index IDENTITY] <symbol|path|key> | nav-build [--commit REV] [--scip FILE | --scip-at PREFIX FILE]... [--links FILE] [--rules FILE]";
+const USAGE: &str = "usage: pg-ctx nav [--commit REV --index IDENTITY] <symbol|path|key> | nav-build [--commit REV] [--default] [--scip FILE | --scip-at PREFIX FILE]... [--links FILE] [--rules FILE]";
 
 fn navigate(cwd: &std::path::Path, mut args: impl Iterator<Item = String>) -> NavResult<String> {
     let (mut commit, mut index, mut key) = (None, None, None);
@@ -38,6 +38,10 @@ fn run() -> NavResult<()> {
         Some("nav-build") => {
             let mut options = BuildOptions::default();
             while let Some(flag) = args.next() {
+                if flag == "--default" && !options.publish_default {
+                    options.publish_default = true;
+                    continue;
+                }
                 let value = args.next().ok_or(USAGE)?;
                 match flag.as_str() {
                     "--commit" if options.commit.is_none() => options.commit = Some(value),

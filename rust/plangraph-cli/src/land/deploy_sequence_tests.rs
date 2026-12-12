@@ -1,3 +1,6 @@
+#[path = "deploy_sequence_landed_tests.rs"]
+mod landed;
+
 #[path = "deploy_sequence_authority_tests.rs"]
 mod authorization;
 #[path = "deploy_sequence_host_tests.rs"]

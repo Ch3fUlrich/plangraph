@@ -152,6 +152,24 @@ pub fn success_without_id_preserves_selected_id(launcher: &Launcher) {
     assert_dry_run(&s, &next);
 }
 
+/// Resume a real fixture record with a conflicting permission mode and refuse before launch.
+pub fn recorded_permission_mode_mismatch_is_refused(launcher: &Launcher) {
+    let s = Sandbox::new(launcher);
+    let mut saved = record(&s, LOCAL, SID);
+    saved["permission_mode"] = json!("default");
+    let path = format!("state/{RECORD}");
+    s.write_json(&path, saved.clone());
+    let out = s.launch(NAME).arg("--respawn").output().unwrap();
+    let stderr = s.normalize(&out.stderr);
+    assert_eq!(out.status.code(), Some(2), "{stderr}");
+    assert!(
+        stderr.contains("resume --permission-mode differs from the launch record"),
+        "{stderr}"
+    );
+    assert!(!s.path("child.json").exists());
+    assert_eq!(s.json(&path), saved);
+}
+
 fn assert_resume_args(s: &Sandbox) {
     let child = s.json("child.json");
     let argv = child["argv"].as_array().unwrap();

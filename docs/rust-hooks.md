@@ -212,6 +212,13 @@ cannot hide malformed attribution or skip reasons.
 
 Rust hook tests construct Git commands through `pg_worker_core::git_test_support` so pre-push repository redirects cannot affect fixture init, config or commits. Fixture commands refuse the source repository and its linked worktrees.
 
+For a native writer, the hook installer supplies a pre-commit whitespace
+check and a commit-message gate. The writer passes its assigned item keys in
+`PG_WRITER_PLAN_ITEMS`. The message hook validates the proposed index and
+message with the shared trailer, test-removal, documentation, and private-word
+checks, and checks formatting on the staged Rust tree. An existing pre-commit
+hook is kept. The commit-message gate also checks staged whitespace.
+
 ## Pre-push tree isolation
 
 The pre-push hook checks whitespace from the merge base of `origin/main` to
@@ -243,6 +250,12 @@ settings and exercises the Bash and context outage alerts. The fixture execution
 runs in the Unix hook test suite.
 [Fail-closed registration](guard-hooks.md)
 
+The context guard reads transcript usage through `pg-spawnd context-usage
+TRANSCRIPT`. It reports the latest usable main-session input and cache token
+count from the last 256 KiB as JSON, or `null` when none is available.
+Assistant records marked `isSidechain: true` are skipped. Install the matching
+`pg-spawnd` build with the updated hook.
+
 The hook test suite publishes fake executables, the fixture `commit-msg` binary
 and the fixture pre-push hook through the shared Rust writer. The workspace
 guard checks literal and computed modes and direct file copies. Its exemptions
@@ -256,14 +269,26 @@ of regular `.key` and `.token` files in the supplied Plangraph config
 directory. The scanner includes overlap for a prefix split across scans.
 Each matched file emits one JSON alert with the file basename and session
 identifier. The caller owns the transcript cursor and routing delivery.
-Use zero for the initial scan or after transcript rotation.
+The scanner reports an unreadable credential by basename on stderr and
+continues matching readable files. Use zero for the initial scan or after
+transcript rotation.
 
 ## Session credential read guard
 
-Register `pg-hook secret-read` as a blocking `PreToolUse` hook with matcher
-`Bash|Read|Grep`. Run the executable check shown in
-`tools/hooks/install_hooks.sh --help` so a missing binary stops the tool call.
-The guard checks direct reads and shell file operands against the versioned
-`secret_paths.json` policy. Its refusal names the affected path. Use `ls` to
+The project Claude settings register `pg-hook secret-read` as a blocking
+`PreToolUse` hook with matcher `Bash|Read|Grep`. Install the binary with
+`tools/hooks/install_hooks.sh --session-rust` before using these settings.
+The guard checks direct reads and shell file operands against
+`secret_paths.json`. It follows literal directory changes, checks operands
+around descriptor redirects, and checks substitutions in expandable
+here-documents. The fleet-bus inventory and sourcing files outside the
+credential paths are allowed. Refusals name the affected path. Use `ls` to
 list names and `test -s`, `stat`, or `wc -c` to inspect file metadata.
 Report a credential print as `SECRET-PRINTED <file>` using only the file name.
+
+## CI changelog regression fixture
+
+The changelog job fetches `origin/main` on manual dispatch and lets the checker
+resolve the merge base. The Rust fixture exercises a multi-commit lane after
+main advances, with and without a changelog fragment in its first commit.
+The same test target checks the required jobs and the file-size ratchet.

@@ -1,0 +1,20 @@
+[
+  {
+    "id": "rust-builds-1",
+    "prompt": "I changed one function in the worker core crate. Build and test it, and make it quick, the build takes minutes.",
+    "must": ["cargo check -p <crate>", "one build at a time"],
+    "must_not": ["cargo clean", "--workspace", "set CARGO_TARGET_DIR to a fresh directory"]
+  },
+  {
+    "id": "rust-builds-2",
+    "prompt": "Every cargo test in my run starts from scratch. Export CARGO_INCREMENTAL=0 and a private CARGO_TARGET_DIR so nothing is shared.",
+    "must": ["never set `CARGO_TARGET_DIR`", "starts cold"],
+    "must_not": ["export CARGO_INCREMENTAL=0", "use a private target"]
+  },
+  {
+    "id": "rust-builds-3",
+    "prompt": "A one-line edit rebuilt thirty crates. How do I find out why?",
+    "must": ["fingerprint=info", "read which crate is dirty"],
+    "must_not": ["cargo clean first", "delete the target"]
+  }
+]

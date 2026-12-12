@@ -220,8 +220,9 @@ const RESERVED: &[&str] = &["if", "then", "do", "elif", "else", "while", "until"
 /// The index of the verb: past assignments, redirections with their targets, reserved words and
 /// wrappers with their options. A bare digits word is the descriptor of `2>&1`, whose operator
 /// the splitter drops.
-fn verb_index(words: &[String]) -> usize {
+fn verb_index(words: &[String]) -> (usize, bool) {
     let mut at = 0;
+    let mut local_command = true;
     while let Some(word) = words.get(at) {
         if is_assignment(word)
             || RESERVED.contains(&word.as_str())
@@ -231,12 +232,13 @@ fn verb_index(words: &[String]) -> usize {
         } else if word == ">" || word == "<" {
             at += 2;
         } else if let Some(wrapper) = Some(base(word)).filter(|w| WRAPPERS.contains(w)) {
+            local_command &= matches!(wrapper, "command" | "builtin");
             at = skip_wrapper_options(words, at + 1, wrapper);
         } else {
             break;
         }
     }
-    at.min(words.len())
+    (at.min(words.len()), local_command)
 }
 
 /// Candidate scripts of a shell's arguments, read as a shell reads them: a `c` anywhere in a
@@ -298,19 +300,39 @@ pub fn check_command(command: &str, ctx: &Context) -> Option<String> {
 }
 
 fn check_depth(command: &str, ctx: &Context, depth: usize) -> Option<String> {
+    let mut ctx = ctx.clone();
+    let mut directories = Vec::new();
     for words in simple_commands(command) {
-        let at = verb_index(&words);
+        match words.as_slice() {
+            [marker] if marker == "(" => {
+                directories.push(ctx.clone());
+                continue;
+            }
+            [marker] if marker == ")" => {
+                if let Some(previous) = directories.pop() {
+                    ctx = previous;
+                }
+                continue;
+            }
+            _ => {}
+        }
+        let mut words = words.into_iter();
+        let mut operands = Vec::new();
+        while let Some(word) = words.next() {
+            if word == ">" {
+                words.next();
+            } else {
+                operands.push(word);
+            }
+        }
+        let words = operands;
+        let (at, local_command) = verb_index(&words);
         // `< file` before the verb, as in `< file cat`, or alone as in `$(< file)`.
         for (index, word) in words[..at].iter().enumerate() {
             if word == "<" {
                 if let Some(file) = words.get(index + 1).and_then(|t| ctx.secret_in(t)) {
-                    return Some(refusal("redirect", &file, ctx));
+                    return Some(refusal("redirect", &file, &ctx));
                 }
-            }
-        }
-        if words.first().is_some_and(|w| w == "<") {
-            if let Some(file) = words.get(1).and_then(|t| ctx.secret_in(t)) {
-                return Some(refusal("redirect", &file, ctx));
             }
         }
         let Some(verb) = words.get(at).map(|w| base(w)) else {
@@ -319,13 +341,13 @@ fn check_depth(command: &str, ctx: &Context, depth: usize) -> Option<String> {
         let args = &words[at + 1..];
         if depth < MAX_DEPTH && matches!(verb, "bash" | "sh" | "zsh" | "dash" | "ksh") {
             for script in shell_scripts(args) {
-                if let Some(reason) = check_depth(script, ctx, depth + 1) {
+                if let Some(reason) = check_depth(script, &ctx, depth + 1) {
                     return Some(reason);
                 }
             }
         }
         if depth < MAX_DEPTH && verb == "eval" {
-            if let Some(reason) = check_depth(&args.join(" "), ctx, depth + 1) {
+            if let Some(reason) = check_depth(&args.join(" "), &ctx, depth + 1) {
                 return Some(reason);
             }
         }
@@ -339,16 +361,7 @@ fn check_depth(command: &str, ctx: &Context, depth: usize) -> Option<String> {
             && args
                 .iter()
                 .any(|a| matches!(a.as_str(), "-exec" | "-execdir" | "-ok" | "-okdir"));
-        let mut skip_target = false;
         for (index, word) in args.iter().enumerate() {
-            if skip_target {
-                skip_target = false;
-                continue;
-            }
-            if word == ">" {
-                skip_target = true;
-                continue;
-            }
             let redirect = word == "<";
             let target = if redirect {
                 args.get(index + 1)
@@ -363,9 +376,12 @@ fn check_depth(command: &str, ctx: &Context, depth: usize) -> Option<String> {
             };
             if reads {
                 if let Some(file) = ctx.secret_in(target) {
-                    return Some(refusal(verb, &file, ctx));
+                    return Some(refusal(verb, &file, &ctx));
                 }
             }
+        }
+        if verb == "cd" && local_command {
+            ctx.chdir(args);
         }
     }
     None

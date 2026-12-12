@@ -84,7 +84,7 @@ pub(crate) fn report(
                    "free_mb":cell.latest_free.map(|(_, free)| free)})
         })
         .collect();
-    let alerts = writers.into_iter().filter_map(|(hour, counts)| {
+    let mut alerts: Vec<_> = writers.into_iter().filter_map(|(hour, counts)| {
         let (&Some(holder), &total) = counts.first_key_value()? else {
             return None;
         };
@@ -98,7 +98,40 @@ pub(crate) fn report(
             "ALERT writers concentrated: hour={hour} host={holder} writers={total} while host={other} admits free_mb={free}"
         ))
     }).collect();
+    alerts.extend(writer_capacity_alerts(records));
     (rows, alerts)
+}
+
+/// Compare live occupancy with the most recent capacity recorded by each writer host.
+fn writer_capacity_alerts(records: &[Value]) -> impl Iterator<Item = String> + '_ {
+    let mut active = BTreeMap::<_, u64>::new();
+    let mut limits = BTreeMap::<_, (f64, u64)>::new();
+    for record in records
+        .iter()
+        .filter(|record| record["run_kind"] == "native-codex")
+    {
+        let Some(host) = host_of(record) else {
+            continue;
+        };
+        let scope = record["writer_capacity_scope"].as_str();
+        if let Some(places) = record["writer_places"].as_u64() {
+            let at = record["started"].as_f64().unwrap_or_default();
+            let latest = limits.entry((host, scope)).or_insert((at, places));
+            if at > latest.0 {
+                *latest = (at, places);
+            }
+        }
+        if crate::native_writer_policy::live_writer(record) {
+            *active.entry((host, scope)).or_default() += 1;
+        }
+    }
+    active.into_iter().filter_map(move |((host, scope), count)| {
+        let &(_, places) = limits.get(&(host, scope))?;
+        (count > places).then(|| {
+            let project = scope.map(|scope| format!(" project={scope}")).unwrap_or_default();
+            format!("RED native writer places exceeded: host={host} active={count} places={places}{project}")
+        })
+    })
 }
 
 /// Project the refusals recorded by offline placement in the report window.

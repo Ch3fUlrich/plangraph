@@ -1,0 +1,1 @@
+CI: the caches of the Rust worker job and the Windows job are restored on every run and saved only by a push to the default branch, so a train restores an entry (exact key or toolchain-prefix) instead of starting cold.

@@ -32,8 +32,14 @@ cargo test --offline --locked --manifest-path rust/Cargo.toml -p plangraph-cli -
 They fail for a unit file or binary target the manifest does not name, for an entry whose file is not tracked, for a
 program a unit runs (`Exec*`, any directory) from a path its binary entry does not declare for the unit's roles, for an
 `EnvironmentFile` its entry omits, and for a template or `@NAME@` placeholder unit without an installer or with an
-installer script Git does not track. Nothing in them reads systemd. The
+installer script Git does not track. An invalid escape, NUL, or invalid UTF-8 in
+an executable path stops the scan with the unit and line number. Nothing in them reads systemd. The
 tables below describe the units; the manifest decides where they are installed.
+
+`plangraph deploy-status` shows how long an entry has been observed not live.
+An unreadable sample leaves the host's status unknown and preserves pending
+ages for its next successful sample. The landing guard still refuses an
+unverified host.
 
 ## 1. Files
 
@@ -44,9 +50,11 @@ tables below describe the units; the manifest decides where they are installed.
 | pg-host-link.service + .timer | Tailscale link to the coordinator | worker host |
 | pg-host-ssh-link@.service + @.timer | SSH link and outage evidence for each configured worker | coordinator |
 | pg-ci-watch.service + .timer | Rust CI failure scan and keeper fix tasks every 5 min; see [CI watch](../../docs/ci-watch.md) | CI watcher host |
-| pg-merge-close.service + .timer, pg-merge-close-continue.service + .timer | `plangraph merge-close --scheduled`: a pending keeper scan is a `refresh_pending` line (exit 0, third in a row exits 1; the continue timer retries it within 240 s); close every open, claimed or in-review keeper item a merge into main names by `Plan-Item`, every 10 min (the land step calls it too); needs `PG_URL` and a `PG_TOKEN_FILE` of role `system`; `plangraph merge-close --count` prints the merged-but-not-done count; see [Keeper](../../docs/KEEPER.md) | keeper host |
+| pg-merge-close.service + .timer, pg-merge-close-continue.service + .timer | `plangraph merge-close --scheduled`: a pending keeper scan is a `refresh_pending` line (exit 0, with a warning from the third consecutive pending pass; the continue timer retries it within 240 s); close every open, claimed or in-review keeper item a merge into main names by `Plan-Item`, every 10 min (the land step calls it too); needs `PG_URL` and a `PG_TOKEN_FILE` of role `system`; `plangraph merge-close --count` prints the merged-but-not-done count; see [Keeper](../../docs/KEEPER.md) | keeper host |
 | pg-reconcile-merged.service + .timer | Hourly proposal-only dry run using a system Keeper token. Routing reads the `reconcile-merged` batch line from the service journal and the latest `watch.json` in the unit's state directory. | keeper host |
 | pg-route-shadow.service + .timer | daily `plangraph route-shadow --days 14 --out-dir` at 00:20 UTC: one `route-shadow-YYYY-MM-DD.json` in `~/.local/state/plangraph/route-shadow` with the static-versus-utility rows, the pinned share and the failure rate per group; needs `PG_URL` and `PG_TELEMETRY_TOKEN_FILE` (a token file path) in `plangraph.env`; see [routing](../../docs/routing.md#route-shadow-comparison) | keeper host |
+| pg-throughput-ready.service + .timer | Read live Keeper readiness every minute for the [throughput report](../../docs/throughput-telemetry.md) | keeper host |
+| pg-five-numbers.service + .timer | Publish the [weekly landing metrics](../../docs/weekly-five-numbers.md) to telemetry and the evidence directory on Mondays | keeper host |
 | pg-lane-cleanup.service + .timer | daily `plangraph lane-cleanup --apply` (delete merged, in-main-by-patch and recorded-superseded `lane/*` heads) and `close-probes`; needs `lane-cleanup.env` (`PG_GH_REPO`, `PG_LANE_STATE`, `PG_LANE_DELETE_REMOTE`) and the land App remote; see [lane lifetime](../../docs/lane-lifetime.md) | land host |
 | plangraph-keeper.service | persistent keeper daemon | keeper host |
 | pg-keeper-backup.service + .timer | daily keeper schema dump (newest 14 verified kept, ledger, restore test); see [keeper backup](../../docs/keeper-backup.md); needs `~/.config/plangraph/keeper-backup.env` (mode 0600, template `keeper-backup.env.example`) | keeper host |
@@ -171,11 +179,38 @@ the selected SSH route has a confirmed outage.
 
 ## Host release binaries
 
+Configure `host-sync.json` in the Plangraph configuration directory with the
+absolute `repo` checkout path, the `github_repo` slug, this `host` ID, the
+`canary` ID, and the absolute `shared_state` directory mounted on every
+host. Set `whoami` and `spawn` to argv arrays for the read-only Keeper
+identity check and a dry-run spawn. The optional `units` array names tracked
+user service or timer files to publish. The optional `with_keeper_backup`
+flag includes the Keeper backup binary. Set PATH and the pinned Cargo target
+in `host-sync.env`.
+
+Only the exact main tip with green required checks can roll out. The canary
+publishes a shared receipt after health passes. Local activation errors restore
+the previous files and checkout for retry. A failed health probe also marks the
+SHA bad and requests a revert pull request. A Keeper schema change holds the release
+before activation. The rollout test exercises that hold with an executable Keeper
+migration registry. Read each host’s failures with
+`plangraph oversight inbox --role attended-impl`.
+
+
+The tracked `plangraph-host-sync.timer` runs `plangraph host-sync run`. Replace
+the hand-placed service and timer together so all scheduled cycles take the CI
+and canary gates. Pending checks, a missing canary receipt, and an occupied
+rollout lock defer the cycle. A successful activation clears prior findings.
+The timer reports a verified cycle as `at <main> installed <release>`. If main
+advances during activation, the cycle exits nonzero and reports the newer tip.
+The host keeps the healthy activation and its receipt for the revision it installed.
+
+
 After fast-forwarding the main checkout, run `host-sync --install-release REPO`
 with the host's shared `CARGO_TARGET_DIR` in the environment. On the first
 rollout, build the entry point with
 `cargo build --manifest-path REPO/rust/Cargo.toml --release -p plangraph-cli --bin host-sync`.
-Use that entry point as the release step in the host-sync schedule. It installs
+The manual installer publishes
 every binary a workspace crate marks in `[package.metadata.plangraph]`
 (`host-binaries`; `optional-host-binaries` for the keeper backup): today
 `pg-spawnd`, `pg-disk-hygiene`, `plangraph`, `turn-budget-hook`, `pg-telemetry` and `pg-ctx`,
@@ -183,6 +218,9 @@ and a new crate ships by marking itself. It writes them to
 `~/.local/bin` and records the installed Rust tree in
 `${XDG_STATE_HOME:-$HOME/.local/state}/plangraph/release-built-tree`.
 Keep `~/.local/bin` on the landing and pre-push workers' PATH.
+The binary install precheck looks for Cargo on PATH and in the host rustup bin
+directory. Readback invokes `host-sync --check-release` and requires both a
+successful exit and a matching release receipt.
 
 A release that changes the push gate goes binary first: stage the approved
 head in a disposable checkout, run `host-sync --install-release` and then
@@ -264,3 +302,23 @@ reads the keeper reader's default published snapshot at
 `~/.local/share/plangraph/plan.snapshot.json`. The checkout's
 `refs/remotes/origin/main`, the lander's SQLite database and the snapshot
 must be available before the first throughput tick.
+
+### Keeper deploy smoke
+
+Train deployment uses this same switch for `plangraph-keeper.service`. Set
+`PG_KEEPER_DEPLOY_CONFIG` or install `keeper-deploy.json` in the host’s
+Plangraph configuration directory. The candidate checkout must match the
+train’s landed revision.
+
+Use `plangraph keeper-restart --deploy CONFIG` for a same-schema Keeper and
+spawner drop-in switch. The JSON config names absolute `previous_checkout`,
+`checkout`, `drop_in`, `candidate_drop_in` and `client` paths, plus the
+`spawner_service`, `claim_role`, dedicated `probe_item`, `close_role`,
+`close_item` and `decision`. Set `decisions_path` relative to the optional
+absolute `decisions_repo`. Otherwise it is read from the candidate’s origin.
+
+After restarting both services, the smoke step claims and releases the probe
+item, reads the origin decisions document, and asks Keeper to preview
+`close-merged --from-open`. The probes share a 60-second deadline. A failed
+step restores the previous drop-in, reloads the manager, and restarts the
+previous checkout. A schema change requires the protected migration command.

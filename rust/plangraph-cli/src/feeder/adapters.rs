@@ -7,7 +7,7 @@ use std::fs::{self, OpenOptions};
 use std::io::{self, Seek, Write};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 fn command_error(e: std::io::Error) -> String {
     if e.kind() == std::io::ErrorKind::TimedOut {
@@ -19,9 +19,23 @@ fn command_error(e: std::io::Error) -> String {
 fn capture_output(cmd: &mut Command, end: Option<Instant>) -> Result<std::process::Output, String> {
     capture_until(cmd, end.map(|end| (end, end)), &mut false, false, Ok).map_err(command_error)
 }
+
+/// Bound receipt recovery by both the listing cap and the original launch deadline.
+fn listing_deadline(now: Instant) -> Option<Instant> {
+    let cap = now + Duration::from_secs(20);
+    let end = deadlines().map_or(now + Duration::from_secs(5), |d| d.launch.min(cap));
+    (now < end).then_some(end)
+}
+
 pub type Env = BTreeMap<String, String>;
+/// Run the selected checkout's Python adapter with the configured interpreter.
 pub(super) fn python(env: &Env, repo: &Path) -> Command {
-    let mut cmd = Command::new("python3");
+    let executable = env
+        .get("PLANGRAPH_PYTHON")
+        .map(String::as_str)
+        .filter(|value| !value.is_empty())
+        .unwrap_or("python3");
+    let mut cmd = Command::new(executable);
     cmd.current_dir(repo).envs(env);
     // Use the adapter revision from this checkout, not an unrelated editable
     // installation. Preserve additional caller module paths after that source.
@@ -36,6 +50,13 @@ pub(super) fn python(env: &Env, repo: &Path) -> Command {
     }
     cmd
 }
+/// Construct the spawner's read-only run listing command.
+pub(super) fn spawner_listing(env: &Env, repo: &Path) -> Command {
+    let mut command = python(env, repo);
+    command.args(["-m", "plangraph.spawner.cli", "ps"]);
+    command
+}
+
 pub(super) fn output(mut cmd: Command) -> Result<Value, String> {
     cmd.stdin(Stdio::null()).env("PYTHONDONTWRITEBYTECODE", "1");
     let out = capture_output(&mut cmd, work_deadline())?;
@@ -321,14 +342,35 @@ impl<T: Transport> Launch for Adapters<'_, T> {
             }
         }
         result.map_err(|error| {
-            let refused = error
-                .get_ref()
-                .is_some_and(|inner| inner.is::<receipts::DefinitiveRefusal>());
+            let refused = receipts::definitive(&error);
             (command_error(error), spawner_ran && !refused)
         })
     }
 }
 impl<T: Transport> Adapters<'_, T> {
+    /// Adopt only a unique admission linked to the status file reserved for this launch.
+    fn listed_admission(&self, card: &Value) -> Option<Value> {
+        let status_path = card["writer_status_path"].as_str()?;
+        let end = listing_deadline(Instant::now())?;
+        let mut command = spawner_listing(self.env, &self.repo);
+        let out = capture_output(command.arg("--local").stdin(Stdio::null()), Some(end)).ok()?;
+        if !out.status.success() {
+            return None;
+        }
+        let listing: Value = serde_json::from_slice(&out.stdout).ok()?;
+        let mut matching = listing["runs"].as_array()?.iter().filter(|run| {
+            run["role"] == "implement"
+                && run["overflow_remote"] != true
+                && run["origin_receipt"] != true
+                && (run["writer_status_path"] == status_path
+                    || run["card"]["writer_status_path"] == status_path)
+                && receipts::admitted(run)
+        });
+        let run = matching.next()?;
+        matching.next().is_none().then(|| run.clone())
+    }
+
+    /// Launch within the tick's budget and keep the claim association with its admitted run.
     fn launch(
         &self,
         card: &Value,
@@ -361,9 +403,16 @@ impl<T: Transport> Adapters<'_, T> {
         .arg(prompt_path)
         .args(["--wait", "0"]);
         let window = deadlines().map(|d| (d.work, d.launch));
-        let mut run = capture_until(cmd.stdin(Stdio::null()), window, spawner_ran, true, |out| {
+        let receipt = capture_until(cmd.stdin(Stdio::null()), window, spawner_ran, true, |out| {
             receipts::parse_launch(&out.stdout, out.status.code())
-        })?;
+        });
+        let mut run = match receipt {
+            Ok(run) => run,
+            Err(error) if *spawner_ran && !receipts::definitive(&error) => {
+                self.listed_admission(card).ok_or(error)?
+            }
+            Err(error) => return Err(error),
+        };
         if run["host"].as_str().is_none_or(str::is_empty) {
             run["host"] = json!(self.host);
         }
@@ -389,6 +438,29 @@ mod tests {
     use super::*;
     use std::cell::RefCell;
     use std::time::Duration;
+
+    /// The lookup never gets more than 20 seconds or the remaining launch time.
+    #[test]
+    fn listing_uses_at_most_twenty_seconds_of_the_shared_launch_window() {
+        let start = Instant::now();
+        let launch = start + Duration::from_secs(50);
+        let _guard = Deadlines {
+            work: launch,
+            launch,
+            hard: launch + Duration::from_secs(20),
+        }
+        .install();
+
+        assert_eq!(
+            listing_deadline(start),
+            Some(start + Duration::from_secs(20))
+        );
+        assert_eq!(
+            listing_deadline(start + Duration::from_secs(40)),
+            Some(launch)
+        );
+        assert_eq!(listing_deadline(launch), None);
+    }
 
     #[test]
     fn each_release_gets_a_share_of_the_remaining_hard_window() {
@@ -462,6 +534,50 @@ mod tests {
         assert_eq!(
             std::env::split_paths(path).collect::<Vec<_>>(),
             vec![d.path().join("src"), extra]
+        );
+    }
+    #[cfg(unix)]
+    #[test]
+    fn binary_not_found_releases_claims() {
+        let dir = tempfile::tempdir().unwrap();
+        pg_worker_core::executable_test_support::write_private_executable(
+            dir.path().join("python3"),
+            "#!/bin/sh\nexit 1\n",
+        );
+        let env = Env::from([
+            ("PATH".into(), dir.path().to_string_lossy().into()),
+            (
+                "PLANGRAPH_PYTHON".into(),
+                dir.path()
+                    .join("missing-interpreter")
+                    .to_string_lossy()
+                    .into(),
+            ),
+        ]);
+        let mut adapter = Adapters {
+            keeper: Fake(RefCell::new(vec![])),
+            env: &env,
+            repo: dir.path().into(),
+            state: dir.path().into(),
+            host: "fixture".into(),
+        };
+        let error = spawn(
+            &json!({"item_key":"plangraph:ITEM"}),
+            "fixture",
+            &mut adapter,
+        )
+        .unwrap_err()
+        .to_string();
+        assert!(
+            error.starts_with("spawn failed; claim released:"),
+            "{error}"
+        );
+        assert_eq!(
+            adapter.keeper.0.borrow().last().unwrap(),
+            &(
+                "release?fmt=json".into(),
+                Some(json!({"key":"plangraph:ITEM","epoch":19}))
+            )
         );
     }
     #[test]

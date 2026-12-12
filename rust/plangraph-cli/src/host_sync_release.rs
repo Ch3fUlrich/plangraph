@@ -12,12 +12,19 @@ use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::{env, fs};
 
+#[path = "host_sync_release/fleet.rs"]
+pub(super) mod fleet;
 #[path = "host_sync_release/projections.rs"]
 mod projections;
+#[path = "host_sync_release/refresh_main.rs"]
+pub(super) mod refresh_main;
 #[path = "host_sync_release/restart_plan.rs"]
 mod restart_plan;
+#[path = "host_sync_release/rollout.rs"]
+pub(super) mod rollout;
 pub(super) use restart_plan::{apply_run as apply_restart, run as plan_restart};
 
+pub(crate) use super::plan::cargo_path;
 pub(super) use crate::deploy_manifest::stamp::git;
 
 fn publish(source: &Path, destination: &Path) -> io::Result<String> {
@@ -99,7 +106,7 @@ pub(crate) fn binary_dir(home: &Path) -> PathBuf {
 }
 
 fn install(repo: &Path, home: &Path, keeper: bool) -> io::Result<()> {
-    install_with(repo, home, keeper, plan::plan)
+    install_with(repo, home, keeper, plan::plan, |_| Ok(()))
 }
 
 fn release_inputs_clean(repo: &Path) -> io::Result<bool> {
@@ -117,7 +124,14 @@ fn release_inputs_clean(repo: &Path) -> io::Result<bool> {
     .map(|status| status.is_empty())
 }
 
-fn install_with(repo: &Path, home: &Path, keeper: bool, planner: Planner) -> io::Result<()> {
+/// Install a planned release, exposing its exact binary names before any publication.
+fn install_with(
+    repo: &Path,
+    home: &Path,
+    keeper: bool,
+    planner: Planner,
+    before_install: impl FnOnce(Vec<String>) -> io::Result<()>,
+) -> io::Result<()> {
     let repo = repo.canonicalize()?;
     let bin = binary_dir(home);
     let state = state_path(home);
@@ -128,25 +142,37 @@ fn install_with(repo: &Path, home: &Path, keeper: bool, planner: Planner) -> io:
     let stamp = stamp_path(&state, keeper);
     let release = ReleaseStamp::from_repo(&repo)?;
     let tree = &release.rust_tree;
-    let cargo = super::resolve_on_path("cargo", env::var_os("PATH").as_deref())
-        .unwrap_or_else(|| home.join(".cargo/bin").join(executable("cargo")));
+    let cargo = cargo_path(home, env::var_os("PATH").as_deref());
     let metadata = plan::workspace_metadata(&repo, &cargo)?;
     let (binaries, build_args) = prepare(&metadata, keeper, planner).map_err(io::Error::other)?;
-    if fs::read_to_string(&stamp).is_ok_and(|saved| saved.trim() == tree)
-        && ReleaseReceipt::load(&stamp, &release).is_ok_and(|receipt| {
+    before_install(binaries.iter().map(|(_, name)| executable(name)).collect())?;
+    let reusable = fs::read_to_string(&stamp)
+        .ok()
+        .filter(|saved| saved.trim() == tree)
+        .and_then(|_| ReleaseReceipt::load(&stamp, &release).ok())
+        .filter(|receipt| {
             receipt.binaries.len() == binaries.len()
                 && binaries
                     .iter()
                     .all(|(_, name)| receipt.binaries.contains_key(&executable(name)))
-                && verify_installed(&bin, &receipt).is_ok()
-        })
-    {
+                && verify_installed(&bin, receipt).is_ok()
+        });
+    if let Some(mut receipt) = reusable {
         if ReleaseStamp::from_repo(&repo)? != release {
             return Err(io::Error::other(
                 "checkout changed during release verification",
             ));
         }
         projections::refresh(&repo, home)?;
+        if receipt.activated_head() != release.head {
+            if ReleaseStamp::from_repo(&repo)? != release {
+                return Err(io::Error::other(
+                    "checkout changed during release activation",
+                ));
+            }
+            receipt.activated_head = Some(release.head.clone());
+            receipt.save(&stamp)?;
+        }
         println!("SAME release {tree}");
         return Ok(());
     }
@@ -220,13 +246,11 @@ fn install_with(repo: &Path, home: &Path, keeper: bool, planner: Planner) -> io:
     let receipt = ReleaseReceipt {
         schema: 2,
         build_head: release.head.clone(),
+        activated_head: Some(release.head.clone()),
         rust_tree: tree.clone(),
         binaries: digests,
     };
-    pg_worker_core::run::record_io::atomic_write_private(
-        &stamp.with_extension("json"),
-        &serde_json::to_vec(&receipt)?,
-    )?;
+    receipt.save(&stamp)?;
     let mut staged = tempfile::NamedTempFile::new_in(&state)?;
     writeln!(staged, "{tree}")?;
     staged.as_file().sync_all()?;
@@ -272,6 +296,20 @@ pub(super) fn run(args: &[OsString]) -> i32 {
             // Informational: unmanaged site executables show up in every host-sync log; the
             // failing gate is `plangraph doctor site`.
             if let Some(home) = home {
+                // The host's Rust build settings come with every release: a fresh host has them
+                // after its first sync, an existing host keeps the keys it set itself.
+                let (code, rows) = crate::setup::run_selected(
+                    &home,
+                    crate::setup::MANIFEST,
+                    crate::setup::Mode::Apply,
+                    Some("rust-build"),
+                );
+                for row in rows {
+                    println!("rust-build setup: {row}");
+                }
+                if code != 0 {
+                    eprintln!("WARN rust-build setup failed (exit {code})");
+                }
                 println!("{}", crate::site::check::host_sync_line(&home));
             }
             0
@@ -340,6 +378,7 @@ fn readback(
         "schema": 1,
         "head": head,
         "build_head": receipt.build_head,
+        "activated_head": receipt.activated_head(),
         "rust_tree": tree,
         "installed_at_ms": restart_plan::modified_ms(&stamp_file)?,
         "binaries": receipt.binaries.into_iter().map(|(name, artifact)| (name, artifact.sha256)).collect::<BTreeMap<_, _>>(),
@@ -351,7 +390,9 @@ pub(super) fn check(args: &[OsString]) -> i32 {
         [repo, head] => (repo, head, false),
         [repo, head, flag] if flag == "--with-keeper-backup" => (repo, head, true),
         _ => {
-            eprintln!("usage: host-sync --check-release REPO HEAD [--with-keeper-backup]");
+            eprintln!(
+                "usage: host-sync --check-release REPO HEAD|--current [--with-keeper-backup]"
+            );
             return 2;
         }
     };
@@ -359,7 +400,14 @@ pub(super) fn check(args: &[OsString]) -> i32 {
         .home
         .zip(head.to_str())
         .ok_or_else(|| io::Error::other("HOME and a full checkout commit ID are required"))
-        .and_then(|(home, head)| readback(Path::new(repo), head, &home, keeper));
+        .and_then(|(home, head)| {
+            let repo = Path::new(repo);
+            if head == "--current" {
+                current_readback(repo, &home, keeper)
+            } else {
+                readback(repo, head, &home, keeper)
+            }
+        });
     match result {
         Ok(receipt) => {
             println!("{receipt}");
@@ -370,6 +418,18 @@ pub(super) fn check(args: &[OsString]) -> i32 {
             1
         }
     }
+}
+
+/// Read back either installed release profile at the current checkout's commit.
+fn current_readback(repo: &Path, home: &Path, keeper: bool) -> io::Result<serde_json::Value> {
+    let head = git(repo, &["rev-parse", "HEAD"])?;
+    readback(repo, &head, home, keeper).or_else(|error| {
+        if keeper {
+            Err(error)
+        } else {
+            readback(repo, &head, home, true)
+        }
+    })
 }
 
 #[cfg(test)]

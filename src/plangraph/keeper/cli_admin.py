@@ -181,19 +181,16 @@ def _cmd_init(args, cfg) -> int:
 
 def _cmd_migrate(args, cfg) -> int:
     """Bring the schema to the current version (Postgres runs the pending migrations)."""
-    postgres = kdb.select_backend(cfg.db_options.get("backend")) == "postgres"
     if args.dry_run and not args.dsn_file:
         raise ValueError("migration dry run requires --dsn-file")
     if args.dsn_file:
-        if not postgres:
-            raise ValueError("a migration DSN requires the Postgres backend")
         opts = {**cfg.db_options, "dsn": _migration_dsn(args.dsn_file)}
         if args.dry_run:
             print("migration DSN file verified")
             return 0
         kdb.open_db(cfg.db, create=True, **opts).close()
     else:
-        _open(cfg, create=postgres).close()  # SQLite upgrades on open
+        _open(cfg, create=True).close()
     print("schema up to date")
     return 0
 
@@ -237,8 +234,6 @@ def _migration_dsn(path):
 
 
 def _cmd_check_schema(_args, cfg) -> int:
-    if kdb.select_backend(cfg.db_options.get("backend")) != "postgres":
-        raise ValueError("check-schema requires the Postgres backend")
     _open(cfg).close()
     print("runtime schema verified")
     return 0
@@ -337,12 +332,6 @@ def _cmd_verify(args, cfg) -> int:
     return 0
 
 
-def _cmd_copy_to_pg(args, cfg) -> int:
-    """W3: SQLite snapshot -> empty Postgres keeper (``--dry-run`` reads the source only)."""
-    from . import copy_to_pg
-    return copy_to_pg.run(cfg, src=args.src, apply=args.apply)
-
-
 def _cmd_import(args, cfg) -> int:
     items = _importer().load_dir(args.dir)
     conn = _open(cfg)
@@ -439,7 +428,6 @@ _COMMANDS = {
     "revoke": _cmd_revoke,
     "mint-oversight-token": _cmd_mint_oversight_token,
     "verify": _cmd_verify,
-    "copy-to-pg": _cmd_copy_to_pg,
     "import": _cmd_import,
     "export": _cmd_export,
 }

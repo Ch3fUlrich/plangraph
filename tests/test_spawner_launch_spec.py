@@ -34,6 +34,9 @@ def request_data(tmp_path, monkeypatch):
         return None
     monkeypatch.setattr(spec, 'host_skip_reason_async', available)
     monkeypatch.setattr(spec, 'admitted_by_render', lambda model: True)
+    for harness in ('opencode', 'qodercli'):
+        suffix = '.exe' if os.name == 'nt' else ''
+        (tmp_path / (harness + suffix)).touch(mode=0o755)
     # The real MiMo launch gate requires an existing compatible model entry.
     base = dict(PATH=str(tmp_path), SystemRoot='system', COMSPEC='cmd', TEMP=str(tmp_path),
         OPENCODE_CONFIG_CONTENT=json.dumps({'providers': {'mimo': {
@@ -150,6 +153,13 @@ def test_json(raw):
 def test_unknown(request_data):
     request_data['leg'] = {'id': 'unknown'}
     assert invoke(request_data) == (2, '', 'unknown_leg: unknown leg id\n')
+
+
+def test_native_review_refuses_missing_configured_harness(request_data, tmp_path, monkeypatch):
+    """Native launch reports the search path before handing a command to its supervisor."""
+    missing = tmp_path / 'configured' / 'qodercli'
+    monkeypatch.setenv('PLANGRAPH_QODERCLI_BIN', str(missing))
+    assert invoke(request_data) == (2, '', f'harness_not_found: qodercli {missing}\n')
 
 
 @pytest.mark.parametrize('role', ['implement', 'review'])
@@ -735,3 +745,66 @@ def test_configured_provider_file_binds_route_and_launch(request_data, tmp_path,
     assert plan().error
     with pytest.raises(spec.LaunchRefused, match='max_request_tokens 160000'):
         spec.build(request_data)
+
+
+@pytest.mark.parametrize('failure', ['version', 'shell', 'head', 'approval'])
+def test_unfit_codex_writer_is_refused_before_model_launch(request_data, tmp_path, monkeypatch, failure):
+    from types import SimpleNamespace
+    import subprocess
+    from plangraph.routing_support import clients
+
+    client = tmp_path / 'codex'
+    client.write_text("#!/bin/sh\nprintf 'codex-cli " + ("0.163.0" if failure == 'version' else "0.169.0") + "\\n'\n")
+    client.chmod(0o755)
+    request_data.update(role='implement', leg={'id': 'cx-gpt-6.2-sol', 'harness': 'codex'})
+    monkeypatch.setattr(clients, 'resolve_harness_client', lambda *args: (str(client), 'fixture'))
+    monkeypatch.setenv('CODEX_HOME', str(tmp_path))
+    if failure == 'approval':
+        (tmp_path / 'config.toml').write_text('approval_policy = "on-request"\n')
+    monkeypatch.setattr(spec.time, 'sleep', lambda _seconds: None)
+
+    def probe(argv, _text, cwd, _env, timeout):
+        assert argv[0] == str(client) and argv[1] == 'sandbox'
+        assert str(cwd) == request_data['cwd'] and timeout == 30
+        if failure == 'shell' and 'printf' in argv[-1]:
+            raise subprocess.TimeoutExpired(argv, timeout)
+        if failure == 'head' and 'cat-file' in argv:
+            return SimpleNamespace(returncode=1, stdout='')
+        if 'cat-file' in argv:
+            return SimpleNamespace(returncode=0, stdout='commit\n')
+        return SimpleNamespace(returncode=0, stdout='plangraph-ready\n')
+
+    monkeypatch.setattr(spec, '_run_group', probe)
+    code, output, error = invoke(request_data)
+    assert (code, output) == (2, '')
+    assert error.startswith(f'preflight_{failure}: ')
+
+
+def test_codex_preflight_retries_a_transient_shell_timeout(tmp_path, monkeypatch):
+    from types import SimpleNamespace
+    import subprocess
+    from plangraph.spawner import exit_outcome
+
+    waits, probes = [], []
+    monkeypatch.setattr(exit_outcome, 'probe_client_version', lambda *a, **kw: 'codex-cli 1.0.0')
+    monkeypatch.setattr(spec.time, 'sleep', waits.append)
+    monkeypatch.setattr(spec, '_stagger_codex_start', lambda _state: 0)
+
+    def probe(argv, _text, _cwd, _env, timeout):
+        probes.append(argv)
+        if len(probes) <= 3:
+            raise subprocess.TimeoutExpired(argv, timeout)
+        value = 'commit' if 'cat-file' in argv else 'plangraph-ready'
+        return SimpleNamespace(returncode=0, stdout=value + '\n')
+
+    monkeypatch.setattr(spec, '_run_group', probe)
+    spec.codex_writer_preflight('codex', tmp_path, {}, tmp_path, approval='never')
+    assert waits == [60, 180, 600]
+    assert len(probes) == 5
+
+
+def test_loaded_host_staggers_codex_writer_starts(tmp_path, monkeypatch):
+    monkeypatch.setattr(spec.os, 'getloadavg', lambda: (10, 10, 10), raising=False)
+    monkeypatch.setattr(spec.os, 'sched_getaffinity', lambda _pid: set(range(8)), raising=False)
+    assert spec._stagger_codex_start(tmp_path, 100) == 0
+    assert spec._stagger_codex_start(tmp_path, 100) == 45

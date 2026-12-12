@@ -254,22 +254,6 @@ def test_ambiguous_ack_row_requires_a_new_server_receipt(tmp_path):
         world.close()
 
 
-def test_sqlite_upgrade_preserves_ambiguous_rows(tmp_path, monkeypatch):
-    with monkeypatch.context() as prior:
-        old_schema = "\n".join(stmt for stmt in db._split_statements(db.SCHEMA, disallow=())
-                               if "message_acks" not in stmt)
-        prior.setattr(db, "SCHEMA", old_schema)
-        world = World(tmp_path, backend="sqlite")
-    try:
-        assert world.conn.execute(
-            "SELECT name FROM sqlite_master WHERE name = 'message_acks'").fetchone() is None
-        historical = _seed_ambiguous_ack(world)
-    finally:
-        world.close()
-    with closing(db.open_db(world.path, backend="sqlite")) as conn:
-        _assert_ambiguous_ack_requires_receipt(Store(conn, clock=world.clock), world, *historical)
-
-
 @pytest.mark.skipif(not PG_DSN, reason="PG_DSN not set (Postgres service container)")
 def test_pg_upgrade_preserves_ambiguous_rows(tmp_path, monkeypatch):
     import psycopg

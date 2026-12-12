@@ -19,6 +19,12 @@ including any diff the daemon adds.
 The per-run overlay and renderer route both `mimo` and `omniroute` through
 the configured gateway. Witness-required review routing applies the same
 overlay and renderer to each gateway candidate before checking eligibility.
+The overlay's `review_child_env` builds the review environment with the spawner's
+default review routing headers. Listener discovery and witness
+eligibility use this shared environment, so both evaluate the gateway URL
+rendered for the review. If MiMo or OmniRoute rendering refuses a configuration,
+listener discovery reports no address and witness admission reports the refusal.
+
 The renderer first honours a valid child OmniRoute
 provider URL already present in `OPENCODE_CONFIG_CONTENT`, including a
 `gateway_url` supplied to `build_child_env` in the spawner/keeper config.

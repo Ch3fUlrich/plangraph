@@ -1,8 +1,7 @@
-"""Postgres half of the keeper's database seam (see ``db.py`` and docs/keeper-postgres.md).
+"""PostgreSQL adapter for keeper storage (see ``db.py`` and docs/keeper-postgres.md).
 
-``PgConnection`` presents the small part of the ``sqlite3.Connection`` API the store
-uses, so the store's portable SQL (``?`` placeholders, ``conn.execute``) runs
-unchanged.  ``psycopg`` is imported only when a Postgres connection is opened.
+``PgConnection`` adapts the keeper store's portable SQL and connection methods
+to PostgreSQL.  ``psycopg`` is imported only when a Postgres connection is opened.
 The DSN comes from config/env and never appears in a message.
 """
 from __future__ import annotations
@@ -68,7 +67,11 @@ def translate(sql: str, has_params: bool = True) -> str:
 
 
 _CONTROL = {"begin": "begin", "begin immediate": "begin", "commit": "commit",
-            "end": "commit", "rollback": "rollback"}
+            "end": "commit", "rollback": "rollback",
+            # Only the internal batch savepoint is accepted through this adapter.
+            "savepoint keeper_batch_op": "savepoint keeper_batch_op",
+            "rollback to savepoint keeper_batch_op": "rollback to savepoint keeper_batch_op",
+            "release savepoint keeper_batch_op": "release savepoint keeper_batch_op"}
 
 
 def translate_control(sql: str):
@@ -130,7 +133,7 @@ def redact(text) -> str:
 
 # -------------------------------------------------------------------- rows
 class PgRow:
-    """A result row addressable by index and by column name, like ``sqlite3.Row``."""
+    """A result row addressable by index and by column name."""
 
     __slots__ = ("_keys", "_vals")
 
@@ -208,7 +211,7 @@ class PgConnection:
         self._open = True
         self._lost = False            # KEEPER-PG-RECONNECT: lost is permanent for this connection (S1); S2 exits, S3 reconnects
 
-    # -- sqlite3.Connection surface used by the store
+    # -- connection methods used by the store
     def execute(self, sql, params=()):
         control = translate_control(sql)
         if self._lost:                                     # I3: nothing runs again on a lost session
@@ -272,7 +275,7 @@ class PgConnection:
         return self._lost
 
     def commit(self):
-        """``sqlite3.Connection.commit``: end an open transaction, else nothing."""
+        """End an open transaction, if present."""
         if self._lost:
             # Lost BEFORE this COMMIT: the transaction died with the session and
             # nothing was committed (F3).  Only a loss raised BY the COMMIT

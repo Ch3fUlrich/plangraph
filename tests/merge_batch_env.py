@@ -4,8 +4,10 @@ PATH holds ONLY the stub gh and a bin dir with git, sh, env and python3, so a re
 other live tool) is unreachable; the tool under test runs as a subprocess with a minimal env.
 """
 import json
+import socket
 from contextlib import contextmanager
 import os
+import runpy
 import shutil
 import subprocess
 import sys
@@ -18,6 +20,7 @@ from _split_ci_environment import timeout_extended
 ROOT = Path(__file__).resolve().parents[1]
 TOOL = ROOT / "tools" / "merge_batch.py"
 STUB = Path(__file__).with_name("merge_batch_gh_stub.py")
+TRAIN_CLI_BUILD_TIMEOUT = 600
 
 
 @pytest.fixture(scope="session")
@@ -39,6 +42,7 @@ def train_cli(tmp_path_factory, pytestconfig):
 
 
 def build_train_cli(session):
+    """Build once under the session lease and reap Cargo's entire tree on timeout."""
     from plangraph.spawner.host_ready import _cargo_lease_for
 
     artifact = session / "train-cli-path"
@@ -47,7 +51,12 @@ def build_train_cli(session):
             return artifact.read_text()
         command = ["cargo", "build", "--locked", "--manifest-path", str(ROOT / "rust/Cargo.toml"),
                    "-p", "plangraph-cli", "--bin", "plangraph", "--message-format=json"]
-        result = subprocess.run(command, cwd=ROOT, capture_output=True, text=True)
+        run_test_process = runpy.run_path(str(ROOT / "tools/pgtest.py"))["run_test_process"]
+        try:
+            result = run_test_process(command, cwd=ROOT, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+                                      text=True, timeout=TRAIN_CLI_BUILD_TIMEOUT, taskkill_timeout=10)
+        except subprocess.TimeoutExpired:
+            pytest.fail(f"HUNG train-cli fixture: Cargo build exceeded {TRAIN_CLI_BUILD_TIMEOUT}s")
         if result.returncode:
             pytest.fail(f"Could not build plangraph for train tests:\n{result.stderr}")
         messages = (json.loads(line) for line in result.stdout.splitlines())
@@ -149,7 +158,7 @@ class Env:
                     "GIT_AUTHOR_NAME": "tester", "GIT_AUTHOR_EMAIL": "tester",
                     "GIT_COMMITTER_NAME": "tester", "GIT_COMMITTER_EMAIL": "tester", "LC_ALL": "C"}
         self.state = {"repo": "owner/proj", "default_branch": "main", "origin": str(self.origin), "prs": {},
-                      "checks": {}, "labels": ["batch-ready"], "next_pr": 100, "no_auto_merge": []}
+                      "checks": {}, "labels": ["batch-ready", "ci-full"], "next_pr": 100, "no_auto_merge": []}
         self.git("init", "-q", "--bare", "-b", "main", str(self.origin), cwd=tmp_path)
         self.git("clone", "-q", str(self.origin), str(self.repo), cwd=tmp_path)
         self.git("symbolic-ref", "HEAD", "refs/heads/main")
@@ -161,6 +170,12 @@ class Env:
         self.save()
 
     def attach_seat(self, batch, rec):
+        for run_id in self.seat_records(rec).values():
+            result = self.run("review", "--name", batch, "--pr", str(rec["pr"]), "--run-id", run_id)
+            assert result.returncode == 0, result.stderr
+
+    def seat_records(self, rec):
+        """Create keeper-owned test witnesses without recording them in a built train."""
         config = self.home / ".config" / "plangraph" / "keeper.json"
         config.parent.mkdir(parents=True, exist_ok=True)
         mirror = self.tmp / "mirror"
@@ -168,6 +183,7 @@ class Env:
         (mirror / "fixture").mkdir(mode=0o700, exist_ok=True)
         config.write_text(json.dumps({"spawner_records_dir": str(mirror)}))
         config.chmod(0o600)
+        runs = {}
         for index, key in enumerate(rec["items"]):
             run_id = f"run-part-{rec['pr']}-{index}"
             path = mirror / "fixture" / run_id / "record.json"
@@ -182,8 +198,8 @@ class Env:
                 "stdout_tail": "TEST_GAMING: no\nVERDICT: PASS\n",
             }))
             path.chmod(0o600)
-            result = self.run("review", "--name", batch, "--pr", str(rec["pr"]), "--run-id", run_id)
-            assert result.returncode == 0, result.stderr
+            runs[key] = run_id
+        return runs
 
     @contextmanager
     def hook_readiness(self, monkeypatch):
@@ -248,6 +264,21 @@ class Env:
         self.git("commit", "-q", "-m", "seed more")
         self.git("push", "-q", "origin", "main")
 
+    def part_gate_record(self, number, head):
+        """Write the native writer's exact-head gate evidence for a fixture PR."""
+        runs = self.home / ".local" / "state" / "plangraph" / "runs"
+        run_id = f"run-writer-{number}"
+        seat_id = f"run-native-seat-{number}"
+        path = runs / run_id / "record.json"
+        path.parent.mkdir(parents=True, exist_ok=True)
+        review = {"head": head, "verdict": "ACCEPT", "run_id": seat_id, "served_model": "gemini-test"}
+        path.write_text(json.dumps({
+            "run_id": run_id, "host": socket.gethostname(), "role": "implement", "writer_family": "openai",
+            "fast_checks": {"head": head, "status": "passed"}, "review": review,
+            "reviews": [{**review, "head_acceptance": {"head": head, "seat_runs": [seat_id]}}],
+        }))
+        return path
+
     def branch_pr(self, number, files, *, base="main", ref=None, item=None, moves=None, trailer="", **kw):
         """A real PR branch in the origin (plus refs/pull/N/head) and its canned gh record. ``moves`` renames
         files (old -> new); gh lists only the new path of a rename."""
@@ -265,6 +296,7 @@ class Env:
         self.git("push", "-q", "origin", ref, f"{sha}:refs/pull/{number}/head")
         self.git("checkout", "-q", "main")
         self.add_pr(number, ref, base=base, head=sha, files=[*files, *(moves or {}).values()], **kw)
+        self.part_gate_record(number, sha)
         return sha
 
     def push_commit(self, number, files):
@@ -344,15 +376,25 @@ def first_parent(env, ref, cwd=None):
 def pushed(env, name="l1", prs=(1, 2, 3), checks="pass", plan=None):
     """A pushed batch of PRs 1..3 whose batch PR is #100 with green checks and a passing approval. A PR left out of
     ``prs`` carries no batch-ready label, so it is not ready for main beside the batch."""
+    runs = {}
+    keeper = "PLANGRAPH_ENV_FILE" in env.env
     for number, item in ((1, "A"), (2, "B"), (3, "C")):
         labels = ("batch-ready",) if number in prs else ()
-        env.branch_pr(number, {f"{item.lower()}.txt": f"{item.lower()}\n"}, item=f"ITEM-{item}", labels=labels)
+        head = env.branch_pr(number, {f"{item.lower()}.txt": f"{item.lower()}\n"}, item=f"ITEM-{item}", labels=labels)
+        if keeper and number in prs:
+            runs[str(number)] = env.seat_records(dict(pr=number, head=head, items=[f"plangraph:ITEM-{item}"]))
+    review_args = []
+    if keeper:
+        review_file = env.tmp / "review-runs.json"
+        review_file.write_text(json.dumps(runs))
+        review_args = ["--review-runs", str(review_file)]
     assert env.run("build", "--name", name, "--prs", ",".join(map(str, prs)),
-                   *(["--plan", plan] if plan else [])).returncode == 0
+                   *(["--plan", plan] if plan else []), *review_args).returncode == 0
     push = env.run("push", "--name", name)
     assert push.stdout == "100\n", push.stderr
-    for rec in json.loads(env.state_file(name).read_text())["merged"]:
-        env.attach_seat(name, rec)
+    if not keeper:
+        for rec in json.loads(env.state_file(name).read_text())["merged"]:
+            env.attach_seat(name, rec)
     env.load()  # the stub created PR 100
     env.state["checks"]["100"] = [{"name": "ci-gate", "bucket": checks}]
     env.save()

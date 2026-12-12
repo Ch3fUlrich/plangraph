@@ -36,11 +36,13 @@ pub fn registered(
     Ok(rows)
 }
 
+/// Remove a clean idle fast-check worktree through the shared cleanup journal.
 pub(super) fn remove_old_fast_tree(
     repo: &Path,
     path: &Path,
     now: SystemTime,
     apply: bool,
+    state: Option<&Path>,
     report: &mut Report,
     safe_to_remove: &impl Fn(&Path) -> io::Result<bool>,
 ) -> io::Result<()> {
@@ -76,11 +78,16 @@ pub(super) fn remove_old_fast_tree(
             .push(format!("{}: active work or build", path.display()));
         return Ok(());
     }
+    crate::cleanup_policy::Policy::load()?.check(path, Some(repo))?;
     if apply {
-        let path = path
-            .to_str()
-            .ok_or_else(|| io::Error::other("non-UTF8 worktree path"))?;
-        crate::git::git(repo, &["worktree", "remove", "--", path]).map_err(io::Error::other)?;
+        crate::cleanup_policy::remove(path, Some(repo), state, "idle-fast-worktree", || {
+            let path = path
+                .to_str()
+                .ok_or_else(|| io::Error::other("non-UTF8 worktree path"))?;
+            crate::git::git(repo, &["worktree", "remove", "--", path])
+                .map(drop)
+                .map_err(io::Error::other)
+        })?;
         report.freed_bytes = report.freed_bytes.saturating_add(bytes);
     }
     report.actions.push(format!(

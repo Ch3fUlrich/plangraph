@@ -227,7 +227,7 @@ fn pool_reaps_dead_and_terminal_leases_and_bounds_total_size_under_n_times_cap()
     );
     assert!(
         total_after <= 3 * 2048,
-        "total {total_after} exceeded N*cap {}",
+        "total {total_after} exceeded N*cap {}: {report:?}",
         3 * 2048
     );
     assert!(scan(&slots[1]).map_or(0, |x| x.0) <= 2048);
@@ -272,9 +272,9 @@ fn pool_discovery_counts_slots_and_enforce_pool_trims_idle_slots_without_slot_lo
     assert_eq!(configured_slot_count(&primary), slot_limit());
 
     let mut report = Report::default();
-    let total = enforce_pool(&primary, 2048, true, &mut report).unwrap();
+    let total = enforce_pool(&primary, 2048, None, true, &mut report).unwrap();
     assert!(leased.path.join("debug/blob").exists(), "leased slot kept");
-    assert!(total <= 4096 + 2 * 2048, "total {total}");
+    assert!(total <= 4096 + 2 * 2048, "total {total}: {report:?}");
     assert!(scan(&found[1]).map_or(0, |x| x.0) <= 2048);
     assert!(scan(&found[2]).map_or(0, |x| x.0) <= 2048);
 }
@@ -396,4 +396,90 @@ fn a_saturated_check_pool_leaves_the_primary_unopened() {
     assert!(!primary.exists(), "admission touched the primary");
     let lock = pg_worker_core::cargo_cache::lease_lock_path(&primary).unwrap();
     assert!(!lock.exists(), "admission opened the primary lock");
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn leased_cargo_budget_follows_busy_slots_and_preserves_caller_jobs() {
+    use pg_worker_core::cargo_pool::configure_build_command;
+
+    let tmp = tempfile::tempdir().unwrap();
+    let primary = tmp.path().join("cargo-target");
+    let mut leases = vec![acquire_slot(&primary, 8, "first", None).unwrap()];
+    for (cores, jobs, override_jobs) in [(32, "32", None), (32, "4", None), (8, "1", Some("7"))] {
+        let mut cargo = Command::new("sh");
+        cargo.args([
+            "-c",
+            "printf '%s %s ' \"$CARGO_BUILD_JOBS\" \"$RUST_TEST_THREADS\"; nice",
+        ]);
+        cargo.env_remove("RUST_TEST_THREADS");
+        match override_jobs {
+            Some(value) => cargo.env("CARGO_BUILD_JOBS", value),
+            None => cargo.env_remove("CARGO_BUILD_JOBS"),
+        };
+        configure_build_command(&mut cargo, &primary, cores, None).unwrap();
+        let output = cargo.output().unwrap();
+        assert!(output.status.success());
+        let stdout = String::from_utf8(output.stdout).unwrap();
+        let inherited_nice = Command::new("nice").output().unwrap();
+        let inherited_nice: i32 = String::from_utf8(inherited_nice.stdout)
+            .unwrap()
+            .trim()
+            .parse()
+            .unwrap();
+        assert_eq!(
+            stdout.trim(),
+            format!(
+                "{} {jobs} {}",
+                override_jobs.unwrap_or(jobs),
+                inherited_nice.max(10)
+            )
+        );
+        if leases.len() == 1 {
+            leases.extend(
+                (1..8).map(|i| acquire_slot(&primary, 8, &format!("build-{i}"), None).unwrap()),
+            );
+        }
+    }
+}
+
+/// Old queue files and identity-free legacy rows do not suppress a current sample.
+#[test]
+fn check_queue_keeps_recent_waits_and_prunes_expired_records() {
+    use pg_worker_core::cargo_pool::{check_queue_waits, record_check_queue, CheckQueueWait};
+    let root = tempfile::tempdir().unwrap();
+    let now = 1_000_000;
+    for (pid, started, finished) in [
+        (21, now - 8 * 86_400, Some(now - 8 * 86_400 + 1)),
+        (22, now - 20, None),
+        (23, now - 11, Some(now - 10)),
+    ] {
+        record_check_queue(
+            root.path(),
+            &CheckQueueWait {
+                host: "fixture".into(),
+                run_id: format!("run-{pid}"),
+                pid,
+                process_start: None,
+                started,
+                finished,
+                waited_ms: 1000,
+                queued_on: vec![],
+            },
+        )
+        .unwrap();
+    }
+    let legacy = root
+        .path()
+        .join(format!("cargo-check-waits/22-{}.json", now - 20));
+    let mut row: serde_json::Value =
+        serde_json::from_slice(&std::fs::read(&legacy).unwrap()).unwrap();
+    row.as_object_mut().unwrap().remove("process_start");
+    std::fs::write(&legacy, serde_json::to_vec(&row).unwrap()).unwrap();
+    let rows = check_queue_waits(root.path(), now).unwrap();
+    assert_eq!(rows.iter().map(|r| r.pid).collect::<Vec<_>>(), [23]);
+    let stale = root
+        .path()
+        .join(format!("cargo-check-waits/21-{}.json", now - 8 * 86_400));
+    assert!(!stale.exists());
 }

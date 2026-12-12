@@ -160,9 +160,15 @@ Act without being asked; the operator expects the overseer to see a bottleneck f
 - Wait with one background command that exits on the condition: done, stalled for a set
   time, or a deadline. Never a polling loop of model turns.
 - Name the watcher in the handoff card, so the successor restarts it.
+- Find the cause of a build wait. Check the lock and its holder, then compare
+  effective CPU, available RAM and build-disk space across eligible hosts.
+  Use load-balanced placement when another host admits, and file a keeper
+  item with the measurements and the cause of the bottleneck.
 
 ## Done for a change of direction
 
 The change is done when the rule or decision is carried by code or a skill that the agents
 read, the code runs on its hosts, the keeper shows its items closed, and the telemetry that
 would show a regression reports. Until then it is open work, and this skill applies.
+
+Run `plangraph router ruling-row ROW.txt` before recording a ruling or proposing a change about the system's cause, size or time. Use the structured citation in [Routing](../../docs/routing.md#checking-measured-rulings).

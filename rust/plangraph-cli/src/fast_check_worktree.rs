@@ -1,14 +1,48 @@
 use super::{output, Result, POOL_BUSY};
 use pg_worker_core::{cargo_pool, fast_check_stamp as receipt, git::git, worktree};
-use std::process::ExitStatus;
 use std::{
     fs,
     path::{Path, PathBuf},
     process::Command,
 };
+use std::{
+    process::ExitStatus,
+    time::{Duration, Instant},
+};
 
 /// The child writes one `check` line per executed step into the file this variable names.
 pub(super) const RESULTS_ENV: &str = "PG_FAST_CHECK_RESULTS";
+/// Remaining shared lease and compiler-admission budget, handed to the owned child.
+pub(super) const PREPARE_MILLIS: &str = "PG_FAST_CHECK_PREPARE_MILLIS";
+
+/// The nested check inherits the results file from its owning check process.
+#[cfg(target_os = "linux")]
+pub(super) fn supervisor_of_owning_check(parent: u32) -> Option<u32> {
+    std::env::var_os(RESULTS_ENV)?;
+    let stat = std::fs::read_to_string(format!("/proc/{parent}/stat")).ok()?;
+    stat.rsplit_once(')')?
+        .1
+        .split_whitespace()
+        .nth(1)?
+        .parse()
+        .ok()
+}
+
+/// On Unix systems without procfs, read the owning check's parent using ps.
+#[cfg(all(unix, not(target_os = "linux")))]
+pub(super) fn supervisor_of_owning_check(parent: u32) -> Option<u32> {
+    std::env::var_os(RESULTS_ENV)?;
+    let output = Command::new("ps")
+        .args(["-o", "ppid=", "-p", &parent.to_string()])
+        .output()
+        .ok()?;
+    output.status.success().then_some(())?;
+    std::str::from_utf8(&output.stdout)
+        .ok()?
+        .trim()
+        .parse()
+        .ok()
+}
 
 /// Read and remove the child's results; a missing file is no check.
 fn read_checks(path: &Path) -> Result<(Vec<receipt::Check>, Option<receipt::BudgetOverrun>)> {
@@ -45,22 +79,40 @@ impl Checkout {
     }
 }
 
+/// Bind the checkout to its Git registration and committed tree at both evidence boundaries.
+pub(super) fn verify_checkout(path: &Path, identity: &Path, head: &str, tree: &str) -> Result<()> {
+    let read = |args: &[&str]| git(path, args).map_err(|error| format!("FC-REFUSED: {error}"));
+    if worktree::detached::git_dir(path).map_err(|error| format!("FC-REFUSED: {error}"))?
+        != identity
+        || read(&["rev-parse", "HEAD"])? != head
+        || read(&["rev-parse", "HEAD^{tree}"])? != tree
+        || !read(&["branch", "--show-current"])?.is_empty()
+    {
+        return Err("FC-REFUSED: checkout identity, HEAD or tree changed".into());
+    }
+    let status = read(&[
+        "status",
+        "--porcelain=v1",
+        "--untracked-files=all",
+        "--ignore-submodules=none",
+    ])?;
+    if !status.is_empty() {
+        return Err(format!("FC-REFUSED: checkout changed\n{status}"));
+    }
+    Ok(())
+}
+
 /// Lease a pool slot before any checkout exists, for a head that builds with cargo.
 fn lease_slot(
     root: &Path,
     pin: &pg_worker_core::cargo_build_target::Placement,
     head: &str,
+    wait: Option<Duration>,
 ) -> Result<cargo_pool::SlotLease> {
     #[cfg(target_os = "linux")]
     let mount = pg_worker_core::cargo_cache::BuildMount::open(pin).map_err(|e| e.to_string())?;
     #[cfg(not(target_os = "linux"))]
     let mount = None;
-    let wait_value = std::env::var_os("PG_FAST_CHECK_SLOT_WAIT_S");
-    let wait = super::slot_wait(
-        wait_value
-            .as_deref()
-            .map(|value| value.to_str().unwrap_or("")),
-    )?;
     super::target::resolve_cargo_target(
         root,
         &pin.primary,
@@ -84,33 +136,81 @@ pub(super) fn run(root: &Path, args: &[String]) -> Result<()> {
     let pin = super::resolve_placement()?;
     let encoded = serde_json::to_string(&pin).map_err(|error| error.to_string())?;
     let head = git(root, &["rev-parse", "HEAD"]).map_err(|error| error.to_string())?;
+    let tree = git(root, &["rev-parse", &format!("{head}^{{tree}}")])
+        .map_err(|error| error.to_string())?;
+    let source = worktree::detached::git_dir(root).map_err(|error| error.to_string())?;
     let stamp = worktree::fast_check_stamp(root, &head).map_err(|error| error.to_string())?;
     let state = stamp.parent().ok_or("stamp directory missing")?;
     fs::create_dir_all(state).map_err(|error| error.to_string())?;
     let local_vars =
         git(root, &["rev-parse", "--local-env-vars"]).map_err(|error| error.to_string())?;
     let executable = std::env::current_exe().map_err(|error| error.to_string())?;
-    // Lease first: the check slot determines which persistent checkout this run uses.
-    let lease = if super::gate::selector_at(root, &head)? {
-        let leased =
-            lease_slot(root, &pin, &head).map_err(|error| match error.split_once('\n') {
-                // The holders stay; the summary is the one a child without a slot always gave.
-                Some((summary, holders)) if summary.starts_with(POOL_BUSY) => {
-                    format!("{POOL_BUSY}: nothing checked; no receipt for {head}\n{holders}")
-                }
-                _ => error,
-            })?;
-        Some(leased)
+    // Only a numbered slot has a persistent checkout.
+    let selector = super::gate::selector_at(root, &head)?;
+    let lease_started = Instant::now();
+    let wait = if selector {
+        super::target::configured_slot_wait()?
     } else {
         None
     };
-    let owned = match &lease {
-        Some(lease) => {
-            let src = slot_checkout(&lease.path)?;
-            worktree::refresh_persistent(root, &src, &head).map_err(|error| error.to_string())?;
-            Checkout::Persistent(src)
+    let lease = if selector {
+        super::readiness::phase(
+            "lease",
+            "started",
+            lease_started,
+            None,
+            None,
+            serde_json::Value::Null,
+        );
+        if let Some(slot) = super::target::Held::from_supervisor(&pin.primary)? {
+            Some(slot)
+        } else {
+            lease_slot(root, &pin, &head, wait)
+                .map_err(|error| match error.split_once('\n') {
+                    // Keep the holders with the busy outcome of the owned check.
+                    Some((summary, holders)) if summary.starts_with(POOL_BUSY) => {
+                        format!("{POOL_BUSY}: nothing checked; no receipt for {head}\n{holders}")
+                    }
+                    _ => error,
+                })
+                .map(|lease| {
+                    lease
+                        .exclusive()
+                        .then(|| super::target::Held::leased(lease))
+                })?
         }
-        None => Checkout::Disposable(
+    } else {
+        None
+    };
+    if selector {
+        let slot = lease.as_ref().map(super::target::SlotRef::slot_index);
+        super::readiness::phase(
+            "lease",
+            "completed",
+            lease_started,
+            slot,
+            None,
+            serde_json::Value::Null,
+        );
+    }
+    let owned = match &lease {
+        Some(lease) if lease.warm_slot() => {
+            let src = slot_checkout(&lease.path)?;
+            match worktree::refresh_persistent(root, &src, &head) {
+                Ok(()) => Checkout::Persistent(src),
+                Err(pg_worker_core::git::GitError::Io(error))
+                    if error.kind() == std::io::ErrorKind::AlreadyExists =>
+                {
+                    eprintln!("{error}; reserving a disposable checkout");
+                    Checkout::Disposable(
+                        worktree::Detached::add(root, &head, "fast")
+                            .map_err(|error| error.to_string())?,
+                    )
+                }
+                Err(error) => return Err(error.to_string()),
+            }
+        }
+        _ => Checkout::Disposable(
             worktree::Detached::add(root, &head, "fast").map_err(|error| error.to_string())?,
         ),
     };
@@ -130,7 +230,23 @@ pub(super) fn run(root: &Path, args: &[String]) -> Result<()> {
     for variable in local_vars.lines() {
         check.env_remove(variable);
     }
-    let checked = pin.revalidate().and_then(|()| check.status());
+    let checked = (|| {
+        let identity = worktree::detached::git_dir(&checkout).map_err(|error| error.to_string())?;
+        if identity == source {
+            return Err("FC-REFUSED: check shares the source worktree identity".into());
+        }
+        verify_checkout(&checkout, &identity, &head, &tree)?;
+        check.env(
+            PREPARE_MILLIS,
+            wait.unwrap_or(super::readiness::DEFAULT_PREPARE_BUDGET)
+                .saturating_sub(lease_started.elapsed())
+                .as_millis()
+                .to_string(),
+        );
+        let status = pin.revalidate().and_then(|()| check.status());
+        verify_checkout(&checkout, &identity, &head, &tree)?;
+        status.map_err(|error| error.to_string())
+    })();
     // A checkout Git could not remove stays registered on disk for disk hygiene.
     if let Checkout::Disposable(owned) = owned {
         if let Err(error) = owned.remove() {
@@ -138,11 +254,35 @@ pub(super) fn run(root: &Path, args: &[String]) -> Result<()> {
         }
     }
     drop(lease);
-    let status = checked.map_err(|error| error.to_string())?;
-    settle(root, &head, &results, status)
+    let status = checked.inspect_err(|_| {
+        let _ = fs::remove_file(&results);
+        let _ = fs::remove_file(results.with_extension("compile.json"));
+    })?;
+    let compiled = results.with_extension("compile.json");
+    if compiled.is_file() {
+        fs::rename(&compiled, stamp.with_extension("compile.json"))
+            .map_err(|error| error.to_string())?;
+    }
+    if args.iter().any(|arg| arg == "--lane") && status.code() != Some(receipt::BUSY_EXIT) {
+        let (checks, _) = read_checks(&results)?;
+        receipt::landing_gate::publish(root, &head, &tree, &checks)?;
+        return if status.success() {
+            receipt::landing_gate::require_green(root, &head)
+        } else {
+            Err(format!("lane gate checks failed ({status})"))
+        };
+    }
+    settle(root, &head, Some(&tree), &results, status)
 }
 
-pub(super) fn settle(root: &Path, head: &str, results: &Path, status: ExitStatus) -> Result<()> {
+/// Publish checks with their verified checkout tree, when the caller ran in a reservation.
+pub(super) fn settle(
+    root: &Path,
+    head: &str,
+    tree: Option<&str>,
+    results: &Path,
+    status: ExitStatus,
+) -> Result<()> {
     let (mut checks, budget) = read_checks(results)?;
     if status.code() == Some(receipt::BUSY_EXIT) && checks.is_empty() {
         return Err(format!(
@@ -158,7 +298,10 @@ pub(super) fn settle(root: &Path, head: &str, results: &Path, status: ExitStatus
         });
     }
     // Publish the outcome of completed or failed checks so push and review can read it.
-    receipt::publish_with_budget(root, head, &checks, budget)?;
+    match tree {
+        Some(tree) => receipt::publish_owned(root, head, tree, &checks, budget)?,
+        None => receipt::publish_with_budget(root, head, &checks, budget)?,
+    };
     if !status.success() {
         return Err(format!("owned worktree checks failed ({status})"));
     }

@@ -1,0 +1,1 @@
+Route and place OpenCode legs using fresh host-specific readiness evidence. Managed-service port collisions have a distinct reason. Deploy the readiness producer before verifying remote placement and workstation login.

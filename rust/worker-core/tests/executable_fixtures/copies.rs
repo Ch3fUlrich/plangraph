@@ -105,7 +105,10 @@ fn copy_is_not_an_executable(path: &str, statement: &str) -> bool {
                 r#"root.join("tools/ci_commit_gate.py")"#,
                 r#"hooks.join(".commit-msg-gate")"#
             ) | ("&executable", "&destination")
+                | ("&executable", "&pre_commit")
         ),
+        // The copied file is the checkout's git index, data the recovery check reads.
+        "pg-repo-sync/src/preserve.rs" => args == ("&path", "&alternate"),
         "pg-ctx/src/mirror_backend.rs" => args == ("entry.path()", "target"),
         "pg-hook/tests/status_files.rs" => {
             args == (r#"source.join(".gitignore")"#, r#"root.join(".gitignore")"#)
@@ -136,7 +139,7 @@ fn copy_is_not_an_executable(path: &str, statement: &str) -> bool {
             args == (
                 r#"Path::new(env!("CARGO_MANIFEST_DIR")).join("../../tools/ci_commit_gate.py")"#,
                 r#"tools.join("ci_commit_gate.py")"#,
-            )
+            ) || args == (r#"tools.join(file)"#, r#"root.join("tools").join(file)"#)
         }
         "pg-hook/tests/git_install.rs" => {
             args == (

@@ -1,5 +1,24 @@
 """Private, disposable service and build scripts for the Dell CI driver."""
+import inspect
 import shlex
+
+
+def validate_requirements(text):
+    """Return only verified, flattened index requirements for the trusted wheel fetch."""
+    import re
+
+    package = r"[A-Za-z0-9_.-]+(?:\[[A-Za-z0-9_.,-]+\])?==[A-Za-z0-9.+!_-]+"
+    variable = (r"(?:implementation_name|implementation_version|os_name|platform_machine|"
+                r"platform_python_implementation|platform_release|platform_system|"
+                r"platform_version|python_full_version|python_version|sys_platform)")
+    comparison = variable + r"\s*(?:==|!=|<=|>=|<|>)\s*['\"][A-Za-z0-9._+-]+['\"]"
+    marker = r"(?:\s*;\s*" + comparison + r"(?:\s+(?:and|or)\s+" + comparison + r")*)?"
+    hashed = re.compile(package + marker + r"(?:\s+--hash=sha256:[0-9a-f]{64})+")
+    lines = re.sub(r"\\\r?\n", " ", text).splitlines()
+    requirements = [line.strip() for line in lines if line.strip() and not line.lstrip().startswith("#")]
+    if not requirements or not all(hashed.fullmatch(line) for line in requirements):
+        raise ValueError("CI requirements must be exact versions with SHA-256 hashes")
+    return "\n".join(requirements) + "\n"
 
 
 def dependency_fetch(python=False, cargo=False):
@@ -12,15 +31,11 @@ stage = data / "fetch"
 stage.mkdir()
 '''
     if python:
-        program += '''requirements = (root / "requirements-ci.txt").read_text()
-for line in requirements.splitlines():
-    line = line.strip()
-    if line and not line.startswith("#"):
-        if not re.fullmatch(r"[A-Za-z0-9_.-]+(?:[<>=!~]+[A-Za-z0-9.*+_-]+(?:,[<>=!~]+[A-Za-z0-9.*+_-]+)*)?", line):
-            raise ValueError("unsupported CI requirement")
-(stage / "requirements-ci.txt").write_text(requirements)
+        program += inspect.getsource(validate_requirements) + '''
+requirements = (root / "requirements-ci.txt").read_text()
+(stage / "requirements-ci.txt").write_text(validate_requirements(requirements))
 subprocess.run(["python3", "-I", "-m", "pip", "--isolated", "download",
-                "--only-binary=:all:", "-r", "requirements-ci.txt",
+                "--require-hashes", "--only-binary=:all:", "-r", "requirements-ci.txt",
                 "-d", str(data / "wheels")], cwd=stage, check=True)
 '''
     if cargo:
@@ -212,7 +227,7 @@ PG_DSN=$(printf '%s://%s:%s@%s:%s/%s' postgresql postgres "$password" 127.0.0.1 
 export PG_DSN
 export PG_KEEPER_BACKEND=postgres PG_CONTRACT_ABORT_ON_TIMEOUT=1
 export PG_CONTRACT_LATENCY_DIR="$scratch/latency"
-FILES=$(grep -lE 'keeper_util|door_util|plangraph\\.keeper|from plangraph import' tests/test_*.py | xargs -r grep -L sqlite3 | tr '\\n' ' ' || :)
+FILES=$(grep -lE 'keeper_util|door_util|plangraph\\.keeper|from plangraph import' tests/test_*.py | grep -vE '^tests/test_(keeper_pg_(unit|parity|copy)|projector_ddl)\\.py$' | tr '\\n' ' ' || :)
 python3 -m pytest -q -n auto --dist loadgroup --durations=30 tests/contract tests/test_keeper_pg_unit.py tests/test_keeper_pg_parity.py tests/test_keeper_pg_copy.py tests/test_projector_ddl.py $FILES
 """
 

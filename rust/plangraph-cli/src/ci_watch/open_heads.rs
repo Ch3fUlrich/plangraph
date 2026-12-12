@@ -1,7 +1,37 @@
 //! Read-only observations of CI on open pull-request heads.
-use super::{failed, github, load_tasks, sweep, Gh, Github, Result};
+use super::{failed, fix_key, github, load_tasks, sweep, Gh, Github, Result};
 use serde_json::Value;
-use std::{collections::BTreeSet, path::Path};
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    path::Path,
+};
+
+/// Match named CI Watch failures to PRs at the exact heads frozen in a train.
+pub(crate) fn part_failure_owners(
+    home: &Path,
+    repo: &str,
+    heads: &BTreeMap<u64, &str>,
+) -> Result<BTreeMap<String, BTreeSet<u64>>> {
+    let tasks = load_tasks(&home.join(".local/state/plangraph/ci-watch/tasks.jsonl"))?;
+    let mut owners = BTreeMap::<String, BTreeSet<u64>>::new();
+    for task in tasks.into_values() {
+        let Some((pr, &head)) = task.pr.and_then(|pr| heads.get(&pr).map(|head| (pr, head))) else {
+            continue;
+        };
+        let seen = task.sha.as_deref() == Some(head)
+            || task
+                .sightings
+                .iter()
+                .any(|row| row.sha.as_deref() == Some(head));
+        if seen
+            && task.test != fix_key::JOB_FAILURE
+            && fix_key::matches_episode(&task.key, &fix_key::fix_key(repo, &task.head, &task.test))
+        {
+            owners.entry(task.test).or_default().insert(pr);
+        }
+    }
+    Ok(owners)
+}
 
 /// Resolve the configured repository through the same origin CI Watch uses.
 pub(crate) fn github() -> Result<Gh> {
@@ -60,4 +90,64 @@ pub(crate) fn failed_jobs(
         }
     }
     Ok(failed_jobs)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::ci_watch::{save_tasks, Sighting, Task};
+
+    #[test]
+    fn part_failure_owners_require_a_named_test_at_the_frozen_pr_head_in_the_same_repo() {
+        let home = tempfile::tempdir().unwrap();
+        let ledger = home
+            .path()
+            .join(".local/state/plangraph/ci-watch/tasks.jsonl");
+        std::fs::create_dir_all(ledger.parent().unwrap()).unwrap();
+        let row = |repo, pr, test: &str, sha: &str| {
+            let head = format!("part/{pr}");
+            let key = fix_key::fix_key(repo, &head, test);
+            Task {
+                key,
+                head,
+                pr: Some(pr),
+                run_id: 1,
+                job: "Tests".into(),
+                test: test.into(),
+                excerpt: String::new(),
+                priority: 0,
+                keeper_defined: false,
+                keeper_key: None,
+                sha: Some(sha.into()),
+                sightings: Vec::new(),
+            }
+        };
+        let repo = "example/repo";
+        let mut recorded = row(repo, 1, "test_case.py::test_a", "newer");
+        recorded.key.push_str("-e2");
+        recorded.sightings.push(Sighting {
+            run_id: 2,
+            sha: Some("frozen".into()),
+        });
+        let tasks = [
+            recorded,
+            row(repo, 2, "test_case.py::test_a", "stale"),
+            row(repo, 3, "test_case.py::test_a", "frozen"),
+            row("example/other", 2, "test_case.py::test_a", "frozen"),
+            row(repo, 1, fix_key::JOB_FAILURE, "frozen"),
+        ];
+        save_tasks(
+            &ledger,
+            &tasks
+                .into_iter()
+                .map(|task| (task.key.clone(), task))
+                .collect(),
+        )
+        .unwrap();
+        let heads = BTreeMap::from([(1, "frozen"), (2, "frozen")]);
+        assert_eq!(
+            part_failure_owners(home.path(), repo, &heads).unwrap(),
+            BTreeMap::from([("test_case.py::test_a".into(), BTreeSet::from([1]))])
+        );
+    }
 }

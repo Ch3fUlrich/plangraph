@@ -1,8 +1,12 @@
 pub(super) const CODEX: &str = r#"#!/usr/bin/env python3
 import sys, pathlib, subprocess, json
+if sys.argv[1] == '--version':
+    print('codex-cli 0.169.0')
+    sys.exit(0)
 if sys.argv[1] == 'sandbox':
     sys.exit(subprocess.call(sys.argv[sys.argv.index('--') + 1:]))
 prompt = sys.stdin.read()
+typed = '### demo:FIXTURE' in prompt
 if 'sandbox error marker' in prompt:
     print(json.dumps({'type':'thread.started','thread_id':'sandbox-error-session'}))
     print(json.dumps({'type':'item.completed','item':{'type':'command_execution','exit_code':1,'aggregated_output':'bwrap: setting up uid map: Permission denied'}}))
@@ -17,6 +21,9 @@ if 'resume' in sys.argv:
                 'brief marker client marker' if 'client marker' in original else
                 'brief marker reject marker\nWhy: fixture item\n# Run values\nNAME: fixture-batch\n')
     assert heading and original == expected, original
+    typed = '### demo:FIXTURE' in original
+# A typed batch assigns items, and a commit must name one; a plain brief assigns none.
+trailer = ['-m', 'Plan-Item: demo:FIXTURE'] if typed else []
 if 'kill marker' in prompt or 'fail marker' in prompt or 'missing marker' in prompt:
     import os, signal
     attempts = pathlib.Path('attempts')
@@ -30,7 +37,7 @@ if 'kill marker' in prompt or 'fail marker' in prompt or 'missing marker' in pro
             sys.exit(0)
         pathlib.Path('partial.txt').write_text('preserved writer work')
         subprocess.run(['git','add','partial.txt'], check=True)
-        subprocess.run(['git','commit','-m','partial writer work'], check=True, stdout=subprocess.DEVNULL)
+        subprocess.run(['git','commit','-m','partial writer work',*trailer], check=True, stdout=subprocess.DEVNULL)
         checkout = pathlib.Path(subprocess.check_output(['git','rev-parse','--path-format=absolute','--git-common-dir'], text=True).strip()).parent
         (checkout/'fresh.txt').write_text('new main base')
         subprocess.run(['git','-C',str(checkout),'add','fresh.txt'], check=True)
@@ -71,10 +78,17 @@ if 'resume' in sys.argv:
         assert 'requests changes' in prompt and 'HIGH writer.txt:1' in prompt, prompt
         expected = 'reject marker' in original and not pathlib.Path('fix.txt').exists()
         assert ('drop the fixture scope' in prompt) == expected, prompt
+        if 'reject marker' in original:
+            run = pathlib.Path.cwd().parent
+            record = json.loads((run / 'record.json').read_text())
+            rows = [json.loads(path.read_text()) for path in run.parent.glob('*/record.json')]
+            reply = subprocess.check_output(['fixture-spawnd','native-writer-policy','capacity'],
+                input=json.dumps(dict(profile={},places=record['writer_places'],card=record,runs=rows)), text=True)
+            assert record['status'] == 'running' and json.loads(reply) == [1, 1], (record['status'], reply)
     # The fix turn commits its fix: a turn that leaves HEAD unchanged is resumed on its items.
     with open('fix.txt', 'a') as fix: fix.write('fixed after review\n')
     subprocess.run(['git','add','fix.txt'], check=True)
-    subprocess.run(['git','-c','user.name=Fixture','-c','user.email=fixture@example.invalid','commit','-m','fix'], check=True, stdout=subprocess.DEVNULL)
+    subprocess.run(['git','-c','user.name=Fixture','-c','user.email=fixture@example.invalid','commit','-m','fix',*trailer], check=True, stdout=subprocess.DEVNULL)
 else:
     import os
     if 'reject marker' in prompt:
@@ -86,7 +100,7 @@ else:
     marker = next((name for name in ('reject marker', 'client marker', 'late marker') if name in prompt), '')
     pathlib.Path('writer.txt').write_text('written on selected host\n' + marker)
     subprocess.run(['git','add','writer.txt','writer-path'], check=True)
-    subprocess.run(['git','-c','user.name=Fixture','-c','user.email=fixture@example.invalid','commit','-m','writer'], check=True, stdout=subprocess.DEVNULL)
+    subprocess.run(['git','-c','user.name=Fixture','-c','user.email=fixture@example.invalid','commit','-m','writer',*trailer], check=True, stdout=subprocess.DEVNULL)
     if 'deferred slices fixture' in prompt:
         record = json.loads((pathlib.Path.cwd().parent/'record.json').read_text())
         status = pathlib.Path(record['writer_status_path'])
@@ -96,10 +110,6 @@ else:
         second = dict(payload['items'][0], id='SECOND-SLICE')
         payload['items'].append(second)
         status.with_suffix('.slices.json').write_text(json.dumps(payload))
-        head = subprocess.check_output(['git','rev-parse','HEAD'], text=True).strip()
-        if 'deferred slices stale head' in prompt:
-            head = '0' * 40
-        status.write_text(f'batch DONE\nHEAD: {head}\nREVIEW: none\nVERDICT: REQUEST_CHANGES\n')
     print(json.dumps({'type':'thread.started','thread_id':'fixture-session'}))
     if 'quota marker' in prompt:
         import datetime
@@ -111,6 +121,7 @@ else:
         print(json.dumps({'type':'error','message':limit}))
         print(json.dumps({'type':'turn.failed','error':{'message':limit}}))
         sys.exit(1)
+if typed: subprocess.check_output(json.loads((pathlib.Path.cwd().parents[3]/'write-status-command.json').read_text()), env=dict(__import__('os').environ, PG_TEST_FIXTURE_WRITE_STATUS='1'), input='stale' if 'deferred slices stale head' in prompt else 'current', text=True)
 print(json.dumps({'type':'turn.completed','usage':{'input_tokens':1000,'output_tokens':234}}))
 print('tokens used\n1,234')
 "#;

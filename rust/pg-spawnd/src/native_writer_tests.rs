@@ -3,209 +3,10 @@ use crate::test_python;
 use super::*;
 use serde_json::json;
 
-#[derive(Default)]
-struct Fake {
-    calls: Vec<Option<String>>,
-    heads: usize,
-    stale: bool,
-    disk: u64,
-    disk_after_prepare: Option<u64>,
-    gates: bool,
-    failures: usize,
-    refreshes: usize,
-    refresh_error: bool,
-    stop_on_refresh: bool,
-    prompts: Vec<String>,
-    skill: Option<String>,
-    /// Verdict and HIGH count of each review run, in order; then ACCEPT.
-    verdicts: Vec<(&'static str, usize)>,
-    /// Head a review run reports instead of the requested one.
-    review_head: Option<&'static str>,
-    /// Fast-check runs that fail before the first green one.
-    fast_failures: usize,
-    stop_on_fast_checks: bool,
-    /// HEAD seen at each call count (indexed by calls so far, the last entry repeats); overrides the default.
-    head_script: Vec<&'static str>,
-    /// Turns after which HEAD is still the base (no commit yet).
-    uncommitted_turns: usize,
-    /// When false, green fast checks leave no stamp.
-    stamps: bool,
-    stamped: Vec<String>,
-    reviews: Vec<Option<serde_json::Value>>,
-    defer_review_on: Option<usize>,
-    fail_first_review: bool,
-    pushed: Vec<String>,
-    push_failures: usize,
-    /// Turns from this call number on return the Codex usage-limit error.
-    quota_from: Option<usize>,
-    quota_booked: Vec<crate::native_writer::quota::Limit>,
-    /// When set, `prepare_context` builds an index per commit; `context_error` refuses it.
-    index: bool,
-    context_error: bool,
-    /// The context build with this 1-based number and every later one fails.
-    context_fail_from: Option<usize>,
-    contexts: Vec<String>,
-    /// The last saved record, and its `nav_index` as saved when each turn started.
-    last_saved: serde_json::Value,
-    turn_indexes: Vec<serde_json::Value>,
-}
-impl Driver for Fake {
-    fn prepare(&mut self) -> Result<String, String> {
-        if self.stale {
-            Err("stale base".into())
-        } else {
-            if let Some(disk) = self.disk_after_prepare {
-                self.disk = disk;
-            }
-            Ok("base".into())
-        }
-    }
-    fn refresh_base(&mut self) -> Result<String, String> {
-        self.refreshes += 1;
-        if self.stop_on_refresh {
-            return Err(crate::writer_control::STOPPED.into());
-        }
-        if self.refresh_error {
-            return Err("merge conflict".into());
-        }
-        Ok("fresh-base".into())
-    }
-    fn disk_gb(&mut self) -> Result<u64, String> {
-        Ok(self.disk)
-    }
-    fn prepare_context(&mut self, commit: &str) -> Result<Option<serde_json::Value>, String> {
-        self.contexts.push(commit.into());
-        if self.context_error
-            || self
-                .context_fail_from
-                .is_some_and(|from| self.contexts.len() >= from)
-        {
-            return Err("unresolved reference demo.rs::gone".into());
-        }
-        Ok(self
-            .index
-            .then(|| json!({"index_identity": format!("idx-{commit}"), "index_commit": commit})))
-    }
-    fn execute(&mut self, session: Option<&str>, prompt: &str) -> Result<String, String> {
-        self.turn_indexes.push(self.last_saved["nav_index"].clone());
-        self.calls.push(session.map(str::to_owned));
-        self.prompts.push(prompt.into());
-        if self.calls.len() <= self.failures {
-            return Err("codex killed: SIGKILL".into());
-        }
-        if self.quota_from.is_some_and(|from| self.calls.len() >= from) {
-            return Err(crate::native_writer::quota::classify(
-                "You've hit your usage limit. Or try again at Nov 27th, 2026 8:24 PM.",
-            )
-            .unwrap()
-            .error());
-        }
-        Ok("same-session".into())
-    }
-    fn head(&mut self) -> Result<String, String> {
-        self.heads += 1;
-        if let Some(head) = self
-            .head_script
-            .get(self.calls.len())
-            .or(self.head_script.last())
-        {
-            return Ok((*head).into());
-        }
-        // Every writer turn after the uncommitted ones commits: the head changes per turn.
-        Ok(
-            if self.calls.is_empty() || self.calls.len() <= self.uncommitted_turns {
-                "base".into()
-            } else if self.calls.len() <= self.uncommitted_turns + 1 {
-                "final-head".into()
-            } else {
-                format!("final-head-{}", self.calls.len())
-            },
-        )
-    }
-    fn has_commits_beyond(&mut self, base: &str, head: &str) -> Result<bool, String> {
-        Ok(base != head)
-    }
-    fn fast_checks(&mut self, head: &str) -> Result<(), String> {
-        if self.fast_failures > 0 {
-            self.fast_failures -= 1;
-            return Err("check_file_size.py: too large".into());
-        }
-        if self.stop_on_fast_checks {
-            return Err(crate::writer_control::STOPPED.into());
-        }
-        if self.stamps {
-            self.stamped.push(head.into());
-        }
-        Ok(())
-    }
-    fn stamped(&mut self, head: &str) -> bool {
-        self.stamped.iter().any(|h| h == head)
-    }
-    fn review(
-        &mut self,
-        head: &str,
-        previous: Option<&serde_json::Value>,
-    ) -> Result<serde_json::Value, String> {
-        self.reviews.push(previous.cloned());
-        if self.fail_first_review && self.reviews.len() == 1 {
-            return Err("temporary route preview failure".into());
-        }
-        if self
-            .defer_review_on
-            .is_some_and(|call| self.reviews.len() >= call)
-        {
-            return Ok(json!({"status":"deferred_to_batch_seat","head":head,
-                "causes":[{"leg":"mimo-v2.6-pro","reason":"repository_review_tools_unavailable"},
-                          {"leg":"agy-gemini-4-hydrogen-high","reason":"limited"}]}));
-        }
-        let (verdict, high) = if self.verdicts.is_empty() {
-            ("ACCEPT", 0)
-        } else {
-            self.verdicts.remove(0)
-        };
-        let text = format!(
-            "{}VERDICT: {verdict}\n",
-            "HIGH a.rs:1 - finding\n".repeat(high)
-        );
-        Ok(
-            json!({"verdict":verdict, "head":self.review_head.unwrap_or(head),
-            "run_id":format!("run-review{}", self.reviews.len()), "text":text}),
-        )
-    }
-    fn gates(&mut self) -> Result<(), String> {
-        if self.gates {
-            Ok(())
-        } else {
-            Err("gate failed".into())
-        }
-    }
-    fn push(&mut self, head: &str) -> Result<Option<String>, String> {
-        self.pushed.push(head.into());
-        if self.pushed.len() <= self.push_failures {
-            return Err("pre-push: fixture scrub hit".into());
-        }
-        Ok(Some("refs/heads/lane/fixture".into()))
-    }
-    fn record_quota(&mut self, limit: &crate::native_writer::quota::Limit) -> Result<(), String> {
-        self.quota_booked.push(limit.clone());
-        Ok(())
-    }
-    fn save(&mut self, record: &serde_json::Value) -> Result<(), String> {
-        self.last_saved = record.clone();
-        Ok(())
-    }
-    fn skill(&mut self, _: &str) -> Result<String, String> {
-        self.skill.clone().ok_or_else(|| "skill unavailable".into())
-    }
-}
-fn fake() -> Fake {
-    Fake {
-        disk: 5,
-        gates: true,
-        stamps: true,
-        ..Fake::default()
-    }
-}
+include!("native_writer_test_driver.rs");
+
+#[path = "native_writer_alpha_tests.rs"]
+mod alpha;
 #[test]
 fn native_missing_final_review_resumes_same_session_and_records_host_head() {
     // REQUEST_CHANGES resumes the same session; the second review on the head accepts.
@@ -226,6 +27,37 @@ fn native_missing_final_review_resumes_same_session_and_records_host_head() {
     assert_eq!(record["review"]["run_id"], "run-review2");
     assert_eq!(record["exit_code"], 0);
 }
+#[test]
+fn fix_round_refuses_when_head_moves_during_review() {
+    for (moved, dirty, diagnostic) in [
+        (
+            Some("unreviewed-head"),
+            false,
+            "actual head unreviewed-head",
+        ),
+        (None, true, "actual head final-head, tracked changes true"),
+    ] {
+        let mut driver = Fake {
+            verdicts: vec![("REQUEST_CHANGES", 1)],
+            head_after_review: moved,
+            dirty_after_review: dirty,
+            ..fake()
+        };
+        let record = run(&mut driver, json!({"item_key":"demo:FIX"}), "brief");
+        assert_eq!(driver.calls, vec![None]);
+        assert!(driver.pushed.is_empty());
+        let reason = record["reason"].as_str().unwrap();
+        for required in [
+            "demo:FIX",
+            "same-session",
+            "expected head final-head",
+            diagnostic,
+        ] {
+            assert!(reason.contains(required), "{reason}");
+        }
+    }
+}
+
 #[test]
 fn native_disk_floor_and_stale_base_prevent_execution() {
     for (mut driver, code) in [
@@ -283,40 +115,37 @@ fn native_resume_cap_and_final_gates_fail_closed() {
     assert!(record["reviews"][0]["head_acceptance"].is_null());
     assert!(driver.pushed.is_empty());
 }
+#[path = "../tests/native_writer_fixture/placement.rs"]
+mod placement_fixture;
+
 #[test]
 fn native_placement_uses_existing_ram_overflow_and_disk_floor() {
     let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
-    let output = test_python::command().current_dir(&root).env("PYTHONPATH", root.join("src"))
-        .args(["-c", r#"
-from unittest.mock import patch
-from types import SimpleNamespace
-from plangraph.spawner import seat_spawn as s, overflow as o, host_ready as h
-row = dict(ssh='other', ok=True, fresh=True, live_runs=0, mem_available_mb=17000, role_mb=2048, floor_mb=3000, disk_free_gb=6, sandbox_ok=True)
-opts = dict(card={}, prompt='brief')
-card = dict(run_kind='native-codex', base_ref='refs/heads/main')
-with patch.object(o, 'registry_caps', return_value={'self':'primary','hosts':[]}), patch.object(o, 'local_limits', return_value=(2048,3000)), patch.object(s, 'resources', return_value=(0,1000)), patch.object(o, 'ready_records', return_value={'other':row}), patch.object(o, 'repos_public', return_value=True), patch.object(h, 'cargo_target_size_gb', return_value=0.0):
-    placed = s.admit(SimpleNamespace(runner=SimpleNamespace(), ps=lambda: {'runs': []}), opts, card=card, preview=True)
-    assert placed['host'] == 'other', placed
-    row['disk_free_gb'] = 4
-    refused = s.admit(SimpleNamespace(runner=SimpleNamespace(), ps=lambda: {'runs': []}), opts, card=card, preview=True)
-    assert refused['host'] != 'other', refused
-    row.update(disk_free_gb=6)
-    row.pop('refusal', None)
-    card['repo'] = '/nonexistent-controller-repo'
-    with patch.object(o, 'placement_policy', return_value=('primary',True)), patch('shutil.disk_usage', side_effect=FileNotFoundError):
-        placed = s.admit(SimpleNamespace(runner=SimpleNamespace(), ps=lambda: {'runs': []}), opts, card=card, preview=True)
-        assert placed['host'] == 'other', placed
-        row['refusal'] = 'stale readiness'
-        row.pop('disk_free_gb')
-        refused = s.admit(SimpleNamespace(runner=SimpleNamespace(), ps=lambda: {'runs': []}), opts, card=card, preview=True)
-        assert row['refusal'] == 'stale readiness', row
-        assert refused['host'] != 'other' and refused['reason'] == 'disk_low: measurement or configuration unavailable', refused
-"#]).output().unwrap();
-    assert!(
-        output.status.success(),
-        "{}",
-        String::from_utf8_lossy(&output.stderr)
-    );
+    let mut command = test_python::command();
+    // The dispatch adapter calls this checkout's policy binary. Cargo and nextest
+    // leave it beside the profile's test binaries, outside the inherited PATH.
+    let test_exe = std::env::current_exe().unwrap();
+    let binary_name = format!("pg-spawnd{}", std::env::consts::EXE_SUFFIX);
+    let staged = std::env::var_os("NEXTEST_BIN_EXE_pg-spawnd").map(std::path::PathBuf::from);
+    let binary = staged.filter(|path| path.is_file()).or_else(|| {
+        test_exe
+            .ancestors()
+            .map(|directory| directory.join(&binary_name))
+            .find(|path| path.is_file() && path != &test_exe)
+    });
+    if let Some(binary) = binary {
+        let path = command
+            .get_envs()
+            .find_map(|(name, value)| (name == "PATH").then_some(value).flatten())
+            .unwrap();
+        let path = std::env::join_paths(
+            std::iter::once(binary.parent().unwrap().to_path_buf())
+                .chain(std::env::split_paths(path)),
+        )
+        .unwrap();
+        command.env("PATH", path);
+    }
+    placement_fixture::check(command, &root);
 }
 #[test]
 fn native_remote_result_returns_final_head_and_review_to_origin_record() {
@@ -325,6 +154,7 @@ fn native_remote_result_returns_final_head_and_review_to_origin_record() {
         .args(["-c", r#"
 import json, os, pathlib, tempfile
 from unittest.mock import patch
+from pathlib import Path
 from types import SimpleNamespace
 from plangraph.spawner.remote_ps import native_result
 with tempfile.TemporaryDirectory() as directory:
@@ -359,6 +189,7 @@ fn native_remote_receipts_never_probe_or_kill_origin_pids_and_cancel_on_target()
         .args(["-c", r#"
 import asyncio, json, os, pathlib, tempfile, time
 from unittest.mock import patch, AsyncMock
+from pathlib import Path
 from types import SimpleNamespace
 from plangraph.spawner.remote_ps import native_result
 from plangraph.spawner.stall_probe import probe_run
@@ -687,13 +518,133 @@ fn batch_driver_refuses_review_without_fast_checks_stamp() {
         ..fake()
     };
     let record = run(&mut driver, json!({}), "brief");
-    assert!(driver.reviews.is_empty());
+    assert_eq!(driver.reviews.len(), 1);
+    assert!(driver.pushed.is_empty());
     assert_eq!(record["exit_code"], 7);
-    assert!(record["reason"]
-        .as_str()
-        .unwrap()
-        .starts_with("review_refused: no fast-checks stamp"));
+    assert!(record["reason"].as_str().unwrap().contains("stamp"));
+    assert_eq!(record["fast_checks"]["head"], "final-head");
+    assert_eq!(record["fast_checks"]["status"], "failed");
+    assert_eq!(record["fast_checks"]["output"], record["reason"]);
 }
+#[test]
+fn batch_driver_continues_incomplete_batch_before_any_gate() {
+    let temp = tempfile::tempdir().unwrap();
+    let mut driver = Fake {
+        statuses: vec![
+            "DONE demo:ONE final-head\n",
+            "DONE demo:ONE final-head\nSKIPPED demo:TWO missing fixture\n",
+        ],
+        ..fake()
+    };
+    let record = run(
+        &mut driver,
+        json!({
+            "item_key": "batch-1",
+            "item_keys": ["demo:ONE", "demo:TWO"],
+            "writer_status_path": temp.path().join("status.txt"),
+        }),
+        "Batch writer\n# Run values\n# Items",
+    );
+    assert_eq!(record["exit_code"], 0);
+    assert_eq!(driver.calls, [None, Some("same-session".into())]);
+    assert!(driver.prompts[1].contains("demo:TWO"));
+    assert_eq!(record["stage_timings"][1]["stage"], "writing");
+    assert_eq!(driver.stamped, ["final-head-2"]);
+    assert_eq!(driver.reviews.len(), 1);
+}
+
+#[test]
+fn malformed_writer_slices_get_one_repair_turn_and_never_hold_the_head() {
+    for malformed in [1, 2] {
+        let mut driver = Fake {
+            malformed_slices: std::cell::Cell::new(malformed),
+            head_script: vec!["base", "final-head"],
+            ..fake()
+        };
+        let record = run(&mut driver, json!({}), "brief");
+        assert_eq!(record["exit_code"], 0, "{record}");
+        assert_eq!(driver.calls, [None, Some("same-session".into())]);
+        assert!(driver.prompts[1].contains("missing description How:"));
+        assert_eq!(driver.pushed, ["final-head"]);
+        assert_eq!(driver.stamped, ["final-head"]);
+    }
+}
+
+#[test]
+fn typed_steer_resolves_a_trailer_refusal_without_another_commit() {
+    let (driver, record) = deferral::typed_steer_batch();
+    assert_eq!(record["exit_code"], 0, "{record}");
+    assert_eq!(
+        driver.calls,
+        [
+            None,
+            Some("same-session".into()),
+            Some("same-session".into())
+        ]
+    );
+    assert_eq!(
+        record["scope_admissions"][0]["add_items"],
+        json!(["demo:ADMITTED"])
+    );
+    assert_eq!(driver.pushed, ["final-head"]);
+}
+
+#[test]
+fn native_recheck_reviews_and_checks_the_unchanged_head_without_a_writer_turn() {
+    let mut driver = Fake {
+        head_script: vec!["final-head"],
+        ..fake()
+    };
+    let record = run_recheck(
+        &mut driver,
+        json!({
+            "base_sha":"base", "final_head":"final-head", "session_id":"same-session", "review_rounds":0,
+            "review":{"verdict":"ACCEPT","head":"final-head"},
+            "fast_checks":{"status":"passed","head":"final-head"}
+        }),
+    );
+    assert_eq!(record["exit_code"], 0, "{record}");
+    assert_eq!(record["session_id"], "same-session");
+    assert!(driver.calls.is_empty());
+    assert_eq!(driver.reviews.len(), 1);
+    assert_eq!(driver.stamped, ["final-head"]);
+    assert_eq!(driver.pushed, ["final-head"]);
+}
+
+#[test]
+fn batch_driver_reviews_before_running_affected_checks() {
+    let mut driver = fake();
+    let record = run(&mut driver, json!({"item_key": "batch-1"}), "brief");
+    let stages: Vec<_> = record["stage_timings"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter_map(|row| row["stage"].as_str())
+        .collect();
+    assert_eq!(
+        stages,
+        ["writing", "final_gates", "review", "fast_checks", "push"]
+    );
+}
+
+#[test]
+fn batch_driver_only_rereviews_a_large_check_fix() {
+    for (lines, reviews) in [(10, 1), (60, 2)] {
+        let mut driver = Fake {
+            fast_failures: 1,
+            check_fix_lines: lines,
+            ..fake()
+        };
+        let record = run(&mut driver, json!({"item_key": "batch-1"}), "brief");
+        assert_eq!(record["exit_code"], 0, "{record}");
+        assert_eq!(driver.reviews.len(), reviews, "fix size {lines}");
+        assert_eq!(driver.pushed, ["final-head-2"]);
+        assert_eq!(driver.stamped, ["final-head-2"]);
+        assert_eq!(record["stage_timings"][2]["stage"], "review");
+        assert_eq!(record["stage_timings"][3]["stage"], "fast_checks");
+    }
+}
+
 #[test]
 fn batch_driver_resumes_on_fast_check_failure_then_fails() {
     let mut driver = Fake {
@@ -710,7 +661,8 @@ fn batch_driver_resumes_on_fast_check_failure_then_fails() {
     };
     let record = run(&mut driver, json!({}), "brief");
     assert_eq!(record["exit_code"], 7);
-    assert!(driver.reviews.is_empty());
+    assert_eq!(driver.reviews.len(), 1 + FAST_CHECK_FIXES);
+    assert!(driver.pushed.is_empty());
     assert_eq!(driver.calls.len(), 1 + FAST_CHECK_FIXES);
 }
 
@@ -732,6 +684,8 @@ fn batch_driver_retries_weak_or_other_head_reviews_then_blocks() {
     let record = run(&mut driver, json!({}), "brief");
     assert_eq!(record["exit_code"], 4);
     assert_eq!(driver.reviews.len(), REVIEW_TRIES);
+    assert!(driver.pushed.is_empty());
+    assert!(driver.stamped.is_empty());
     assert!(record["reason"]
         .as_str()
         .unwrap()
@@ -755,52 +709,9 @@ fn batch_driver_relaunch_keeps_open_findings_and_round_counts() {
     assert_eq!(record["round_counts"], json!([2]));
     assert_eq!(record["manifest"]["try_count"], 2);
 }
-struct CrashOnSecond<'a> {
-    inner: &'a mut Fake,
-}
-impl Driver for CrashOnSecond<'_> {
-    fn prepare(&mut self) -> Result<String, String> {
-        self.inner.prepare()
-    }
-    fn refresh_base(&mut self) -> Result<String, String> {
-        self.inner.refresh_base()
-    }
-    fn disk_gb(&mut self) -> Result<u64, String> {
-        self.inner.disk_gb()
-    }
-    fn execute(&mut self, session: Option<&str>, prompt: &str) -> Result<String, String> {
-        let result = self.inner.execute(session, prompt);
-        if self.inner.calls.len() == 2 {
-            return Err("codex killed: SIGKILL".into());
-        }
-        result
-    }
-    fn head(&mut self) -> Result<String, String> {
-        self.inner.head()
-    }
-    fn has_commits_beyond(&mut self, base: &str, head: &str) -> Result<bool, String> {
-        self.inner.has_commits_beyond(base, head)
-    }
-    fn fast_checks(&mut self, head: &str) -> Result<(), String> {
-        self.inner.fast_checks(head)
-    }
-    fn stamped(&mut self, head: &str) -> bool {
-        self.inner.stamped(head)
-    }
-    fn review(
-        &mut self,
-        head: &str,
-        previous: Option<&serde_json::Value>,
-    ) -> Result<serde_json::Value, String> {
-        self.inner.review(head, previous)
-    }
-    fn gates(&mut self) -> Result<(), String> {
-        self.inner.gates()
-    }
-    fn save(&mut self, record: &serde_json::Value) -> Result<(), String> {
-        self.inner.save(record)
-    }
-}
+#[path = "native_writer_crash_fixture.rs"]
+mod crash_fixture;
+use crash_fixture::CrashOnSecond;
 #[test]
 fn round_stop_is_the_round_progress_rule_capped_at_max_rounds() {
     assert_eq!(round_stop(&[3]), None);

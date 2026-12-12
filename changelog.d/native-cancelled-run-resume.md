@@ -1,0 +1,1 @@
+- Allow an ended, cancelled native Codex writer to resume its saved session in the same worktree, including when cancellation interrupted the final head write.

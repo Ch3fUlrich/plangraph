@@ -5,12 +5,15 @@ use std::{borrow::Cow, fmt::Write, path::Path};
 
 const PREFIX: &str = "PLANGRAPH-BATCH-INPUT-V1\n";
 const FAST_CHECKS_COMMAND: &str = "plangraph fast-checks --owned-worktree";
+const RUN_WORD_LIMIT: usize = 150;
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct BatchInput {
     items: Vec<Item>,
     run: RunValues,
+    #[serde(default)]
+    lane_override: Option<String>,
 }
 
 #[derive(Deserialize)]
@@ -53,6 +56,7 @@ fn single_line(value: &str) -> bool {
 }
 
 impl RunValues {
+    /// Render the run-specific instructions within the word budget.
     fn render(self, brief: &mut String, checkout: &Path) -> Result<(), String> {
         let worktree = self.worktree.clone();
         let name = self.name.clone();
@@ -73,6 +77,7 @@ impl RunValues {
             return Err("invalid batch writer Run values".into());
         }
         brief.push_str("# Run values\n");
+        let run_start = brief.len();
         for (label, value) in fields {
             writeln!(brief, "{label}: {value}").unwrap();
         }
@@ -98,6 +103,13 @@ impl RunValues {
         }
         // The live list of the checkout, never a copy: an edit of one of these needs a router Gate-Edit D-id.
         // The real checkout of the caller is read first; `WORKTREE` may be a display value.
+        // The word budget bounds the prose of the run values; the item trailers grow with the batch and
+        // the gate path list is the checkout's own, so neither counts.
+        let words = brief[run_start..]
+            .lines()
+            .filter(|line| !line.starts_with("Plan-Item:"))
+            .map(|line| line.split_whitespace().count())
+            .sum::<usize>();
         let paths = match crate::brief_gate_paths::read(&checkout.to_string_lossy())? {
             Some(paths) => Some(paths),
             None => crate::brief_gate_paths::read(&worktree)?,
@@ -109,6 +121,11 @@ impl RunValues {
                 paths.join(" ")
             )
             .unwrap();
+        }
+        if words > RUN_WORD_LIMIT {
+            return Err(format!(
+                "batch writer Run values must contain at most {RUN_WORD_LIMIT} words (got {words})"
+            ));
         }
         Ok(())
     }
@@ -141,8 +158,62 @@ fn check_items(items: &[Item]) -> Result<(), String> {
                 item.key
             ));
         }
+        if let Some(problem) = item_content_problem(&item.brief) {
+            return Err(format!("batch writer input item {} {problem}", item.key));
+        }
     }
     Ok(())
+}
+
+/// Reject sections with no body and Keeper's cut marker in prose. Fenced and indented
+/// examples can contain heading syntax or show the marker itself.
+fn item_content_problem(brief: &str) -> Option<&'static str> {
+    let mut fence = None;
+    let mut heading_depth = None;
+    for raw in brief.lines().filter(|line| !line.trim().is_empty()) {
+        let line = raw.trim_start_matches(' ');
+        let indented = raw.len() - line.len() >= 4 || line.starts_with('\t');
+        let sigil = line.as_bytes().first().copied().unwrap_or_default();
+        let width = line.bytes().take_while(|&byte| byte == sigil).count();
+        if let Some((delimiter, minimum)) = fence {
+            if !indented
+                && sigil == delimiter
+                && width >= minimum
+                && line[width..].trim().is_empty()
+            {
+                fence = None;
+            }
+            continue;
+        }
+        if !indented && matches!(sigil, b'~' | b'`') && width >= 3 {
+            fence = Some((sigil, width));
+            heading_depth = None;
+            continue;
+        }
+        if !indented
+            && line
+                .trim_end()
+                .rsplit_once(" …[+")
+                .and_then(|(_, tail)| tail.strip_suffix(" chars]"))
+                .is_some_and(|count| !count.is_empty() && count.bytes().all(|b| b.is_ascii_digit()))
+        {
+            return Some("contains truncated text");
+        }
+        if !indented && sigil == b'#' && width <= 6 {
+            let title = &line[width..];
+            if title.is_empty() || title.starts_with([' ', '\t']) {
+                if title.trim_matches([' ', '\t', '#']).is_empty()
+                    || heading_depth.is_some_and(|previous| previous >= width)
+                {
+                    return Some("has an empty heading");
+                }
+                heading_depth = Some(width);
+                continue;
+            }
+        }
+        heading_depth = None;
+    }
+    heading_depth.map(|_| "has an empty heading")
 }
 
 /// Reject a context field still carrying its own template token. Source excerpts can contain code.
@@ -187,11 +258,42 @@ pub fn render(text: &str) -> Result<Cow<'_, str>, String> {
 /// Render a versioned batch input in the prompt transport. Plain briefs pass through. `checkout`
 /// is the writer's real checkout, where the live gate path list is read.
 pub fn render_in<'a>(text: &'a str, checkout: &Path) -> Result<Cow<'a, str>, String> {
+    render_input(text, checkout).map(|(brief, _)| brief)
+}
+
+/// Launch metadata from the typed input, independently of rendered item prose.
+pub(crate) struct BatchMetadata {
+    pub base: String,
+    pub item_keys: Vec<String>,
+    pub lane_override: Option<String>,
+}
+
+/// Render the input once in the destination checkout and retain its typed fields.
+pub(crate) fn render_input<'a>(
+    text: &'a str,
+    checkout: &Path,
+) -> Result<(Cow<'a, str>, Option<BatchMetadata>), String> {
     let Some(parsed) = parse(text) else {
-        return Ok(Cow::Borrowed(text));
+        return Ok((Cow::Borrowed(text), None));
     };
-    let BatchInput { items, run } = parsed?;
+    let BatchInput {
+        items,
+        run,
+        lane_override,
+    } = parsed?;
     check_items(&items)?;
+    let lane_override = lane_override.map(|reason| reason.trim().to_owned());
+    if lane_override
+        .as_deref()
+        .is_some_and(|reason| !single_line(reason))
+    {
+        return Err("lane_override requires a nonblank single-line reason".into());
+    }
+    let metadata = BatchMetadata {
+        base: run.base.clone(),
+        item_keys: items.iter().map(|item| item.key.clone()).collect(),
+        lane_override,
+    };
     let mut rendered = "# Batch writer brief\n\n# Items\n".to_owned();
     for item in items {
         writeln!(
@@ -205,214 +307,73 @@ pub fn render_in<'a>(text: &'a str, checkout: &Path) -> Result<Cow<'a, str>, Str
     }
     rendered.push('\n');
     run.render(&mut rendered, checkout)?;
-    Ok(Cow::Owned(rendered))
+    if let Some(reason) = &metadata.lane_override {
+        writeln!(rendered, "LANE_OVERRIDE: {reason}").unwrap();
+    }
+    Ok((Cow::Owned(rendered), Some(metadata)))
+}
+
+const REQUIRED_TESTS: &str = "Required test files:";
+
+/// Query the repository's shared cross-language test inventory using its installed selector.
+pub fn named_tests(
+    tool_checkout: &Path,
+    checkout: &Path,
+    paths: &[&str],
+) -> Result<Vec<String>, String> {
+    let tool = tool_checkout.join("tools/preflight.py");
+    if paths.is_empty() || !tool.is_file() {
+        return Ok(Vec::new());
+    }
+    let result = pg_worker_core::writer_families::python_command(Some(tool_checkout))
+        .arg(tool)
+        .arg("brief-tests")
+        .arg("--root")
+        .arg(checkout)
+        .arg("--")
+        .args(paths)
+        .current_dir(tool_checkout)
+        .output()
+        .map_err(|error| error.to_string())?;
+    if !result.status.success() {
+        return Err(String::from_utf8_lossy(&result.stderr).trim().to_owned());
+    }
+    serde_json::from_slice(&result.stdout)
+        .map_err(|error| format!("invalid required test list: {error}"))
+}
+
+/// Validate the explicit list in a brief, or supply it when rendering a generated brief.
+pub fn include_required_tests(brief: &mut String, required: &[String]) -> Result<(), String> {
+    if let Some((_, body)) = brief.split_once(&format!("\n{REQUIRED_TESTS}\n")) {
+        let provided = body
+            .lines()
+            .map_while(|line| line.strip_prefix("- "))
+            .collect::<std::collections::BTreeSet<_>>();
+        let missing = required
+            .iter()
+            .map(String::as_str)
+            .filter(|path| !provided.contains(path))
+            .collect::<Vec<_>>();
+        if !missing.is_empty() {
+            return Err(format!(
+                "missing required test files: {}",
+                missing.join(", ")
+            ));
+        }
+    } else if !required.is_empty() {
+        writeln!(brief, "\n{REQUIRED_TESTS}").unwrap();
+        for path in required {
+            writeln!(brief, "- {path}").unwrap();
+        }
+    }
+    Ok(())
+}
+
+/// Whether the rendered writer brief carries a complete explicit inventory to revalidate.
+pub fn has_test_inventory(brief: &str) -> bool {
+    brief.lines().any(|line| line == REQUIRED_TESTS)
 }
 
 #[cfg(test)]
-mod tests {
-    use super::{render, render_in, typed_keys, Cow, PREFIX};
-    use serde_json::{json, Value};
-
-    const FIXTURE: &str = include_str!("../tests/fixtures/batch-writer-input.txt");
-
-    fn parse_fixture(text: &str) -> Value {
-        let text = text.replace("\r\n", "\n");
-        serde_json::from_str(text.strip_prefix(PREFIX).unwrap()).unwrap()
-    }
-
-    fn fixture() -> Value {
-        parse_fixture(FIXTURE)
-    }
-
-    #[test]
-    fn a_feeder_batch_renders_as_a_batch_for_the_batch_writer_skill() {
-        // The golden brief the plangraph-cli feeder emits for a two-item batch.
-        let text = include_str!("../tests/fixtures/feeder-batch-input.txt");
-        let rendered = render(text).unwrap();
-        assert!(crate::role_header::is_batch(&rendered), "{rendered}");
-        assert_eq!(crate::role_header::skill_name(&rendered), "batch-writer");
-        for part in [
-            "### plangraph:ALPHA-1 | ALPHA-1",
-            "### plangraph:ALPHA-2 | ALPHA-2",
-            "# Run values",
-            "Plan-Item: plangraph:ALPHA-2",
-        ] {
-            assert!(rendered.contains(part), "{part}");
-        }
-    }
-
-    #[test]
-    fn parses_fixture_with_either_line_ending() {
-        let lf = FIXTURE.replace("\r\n", "\n");
-        let crlf = lf.replace('\n', "\r\n");
-        assert_eq!(parse_fixture(&crlf), parse_fixture(&lf));
-    }
-
-    fn assert_rejected(input: Value, error: &str) {
-        let result = render(&format!("{PREFIX}{input}")).unwrap_err();
-        assert!(result.starts_with(error), "{input}: {result}");
-    }
-
-    #[test]
-    fn rejects_invalid_run_values() {
-        for (field, value) in [
-            ("round_cap", json!(0)),
-            ("round_cap", json!(9)),
-            ("review_wait_seconds", json!(0)),
-            ("trailers", json!([])),
-            ("name", json!(" ")),
-            ("worktree", json!("first\nsecond")),
-            ("review_cmd", json!("review\tcommand")),
-            ("trailers", json!(["Writer: fixture\u{0000}"])),
-        ] {
-            let mut input = fixture();
-            input["run"][field] = value;
-            assert_rejected(input, "invalid batch writer Run values");
-        }
-    }
-
-    #[test]
-    fn a_brief_lists_every_gate_path_of_the_checked_out_tree() {
-        let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
-        let mut input = fixture();
-        input["run"]["worktree"] = json!(root.to_str().unwrap());
-        let text = format!("{PREFIX}{input}");
-        let rendered = render(&text).unwrap();
-        let line = rendered
-            .lines()
-            .find(|line| line.starts_with("GATE_PATHS "))
-            .unwrap();
-        let live = crate::brief_gate_paths::read(root.to_str().unwrap())
-            .unwrap()
-            .unwrap();
-        assert!(live.len() >= 7, "{live:?}");
-        for path in &live {
-            assert!(line.contains(path.as_str()), "{path} missing from {line}");
-        }
-        // A worktree that is not a checkout has no list to print and the brief stays valid.
-        assert!(!render(FIXTURE).unwrap().contains("GATE_PATHS"));
-    }
-
-    #[test]
-    fn a_brief_names_the_one_stamp_command_and_pushes_the_lane_by_default() {
-        let mut input = fixture();
-        input["run"]["fast_checks"] = json!(["git diff --check", "cargo fmt --check"]);
-        let text = format!("{PREFIX}{input}");
-        let rendered = render(&text).unwrap();
-        assert!(
-            rendered.contains("\nFAST_CHECKS: plangraph fast-checks --owned-worktree\n"),
-            "{rendered}"
-        );
-        assert!(!rendered.contains("cargo fmt --check"), "{rendered}");
-        let name = input["run"]["name"].as_str().unwrap();
-        assert!(
-            rendered.contains(&format!(
-                "\nPUSH: plangraph fast-checks --push-lane \"$(git rev-parse HEAD)\" 'refs/heads/lane/{name}'\n"
-            )),
-            "{rendered}"
-        );
-        // A producer whose host pushes the accepted head itself opts out.
-        input["run"]["push"] = json!(false);
-        let text = format!("{PREFIX}{input}");
-        assert!(!render(&text).unwrap().contains("\nPUSH:"));
-    }
-
-    #[test]
-    fn the_feeder_brief_lists_the_gate_paths_of_the_real_checkout_not_its_display_worktree() {
-        // The feeder's WORKTREE is a sentence, not a path: the caller's checkout supplies the list.
-        let text = include_str!("../tests/fixtures/feeder-batch-input.txt");
-        let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
-        let rendered = render_in(text, &root).unwrap();
-        let line = rendered
-            .lines()
-            .find(|line| line.starts_with("GATE_PATHS "))
-            .unwrap_or_else(|| panic!("no GATE_PATHS line in {rendered}"));
-        let live = crate::brief_gate_paths::read(root.to_str().unwrap())
-            .unwrap()
-            .unwrap();
-        for path in &live {
-            assert!(line.contains(path.as_str()), "{path} missing from {line}");
-        }
-        assert!(
-            !rendered.contains("\nPUSH:"),
-            "the feeder's host pushes the head itself"
-        );
-    }
-
-    #[test]
-    fn accepts_round_cap_boundaries() {
-        for cap in [1, 8] {
-            let mut input = fixture();
-            input["run"]["round_cap"] = json!(cap);
-            let text = format!("{PREFIX}{input}");
-            assert!(render(&text)
-                .unwrap()
-                .contains(&format!("ROUND_CAP: {cap}\n")));
-        }
-    }
-
-    #[test]
-    fn rejects_missing_or_invalid_items() {
-        let mut input = fixture();
-        input["items"] = json!([]);
-        assert_rejected(input, "batch writer input requires at least one item");
-
-        for (field, value) in [("key", " "), ("title", "one\ntwo"), ("brief", " \n")] {
-            let mut input = fixture();
-            input["items"][0][field] = json!(value);
-            assert_rejected(
-                input,
-                "batch writer input requires an item key, title and brief",
-            );
-        }
-    }
-
-    #[test]
-    fn rejects_an_item_key_the_writer_would_read_as_another_key() {
-        for key in [
-            "demo:HELD ",
-            " demo:HELD",
-            "demo:HELD|x",
-            "nokey",
-            "demo:",
-            "a b:c",
-        ] {
-            let mut input = fixture();
-            input["items"][0]["key"] = json!(key);
-            let text = format!("{PREFIX}{input}");
-            let error = render(&text).unwrap_err();
-            assert!(error.contains("not a valid item key"), "{key:?}: {error}");
-            assert_eq!(typed_keys(&text), Some(Err(error)));
-        }
-        assert_eq!(typed_keys("plain brief"), None);
-    }
-
-    #[test]
-    fn rejects_bad_json_and_unknown_fields() {
-        let text = format!("{PREFIX}{{");
-        assert!(render(&text)
-            .unwrap_err()
-            .starts_with("invalid batch writer input:"));
-
-        for location in ["", "/items/0", "/run"] {
-            let mut input = fixture();
-            input.pointer_mut(location).unwrap()["extra"] = json!(true);
-            assert_rejected(input, "invalid batch writer input: unknown field `extra`");
-        }
-    }
-
-    #[test]
-    fn renders_crlf_prefix_like_lf_prefix() {
-        let lf = FIXTURE.replace("\r\n", "\n");
-        let crlf = lf.replacen('\n', "\r\n", 1);
-        let rendered = render(&crlf).unwrap();
-        assert!(matches!(rendered, Cow::Owned(_)));
-        assert_eq!(rendered, render(&lf).unwrap());
-    }
-
-    #[test]
-    fn borrows_plain_text_unchanged() {
-        let text = "Plain brief\r\nPLANGRAPH-BATCH-INPUT-V1\n  keep whitespace  \n";
-        assert!(matches!(render(text).unwrap(), Cow::Borrowed(brief) if brief == text));
-    }
-}
+#[path = "batch_writer_brief_tests.rs"]
+mod tests;

@@ -123,6 +123,8 @@ impl Layout<'_> {
         let mut found = vec![];
         let mut sweep = vec![];
         let mut review_targets = Vec::new();
+        let policy = crate::cleanup_policy::Policy::load()?;
+        let protected_repo = policy.protects_repo(self.repo)?;
         for (tree, locked, detached) in super::super::fast_worktrees::registered(
             self.repo,
             end.saturating_duration_since(clock()),
@@ -139,6 +141,10 @@ impl Layout<'_> {
             let Some(boundary) = root.or(main.then_some(&tree)) else {
                 continue;
             };
+            if protected_repo || policy.protects_path(&tree) {
+                report.keep_boundary(tree, "protected_project");
+                continue;
+            }
             let target = tree.join("rust/target");
             if target.symlink_metadata().is_ok() {
                 let age = if main { main_idle } else { idle };
@@ -392,6 +398,29 @@ impl Layout<'_> {
         state: &Path,
         end: Instant,
     ) -> io::Result<Option<&'static str>> {
+        let policy = crate::cleanup_policy::Policy::load()?;
+        if policy.protects_path(&item.path) {
+            return Ok(Some("protected_project"));
+        }
+        if item.run_target {
+            let id = item
+                .path
+                .file_name()
+                .and_then(|name| name.to_str())
+                .ok_or_else(|| io::Error::other("invalid run target name"))?;
+            let owner = crate::sweep_runs::target_run_ownership(state, id, Some(end), &policy)?;
+            if owner.protected {
+                return Ok(Some("protected_project"));
+            }
+            if owner.active {
+                return Ok(Some("busy"));
+            }
+            match fs::symlink_metadata(crate::cargo_pool::lease_file_path(&item.scope)?) {
+                Ok(_) => return Ok(Some("leased")),
+                Err(error) if error.kind() == io::ErrorKind::NotFound => {}
+                Err(error) => return Err(error),
+            }
+        }
         if item.fixtures
             && !item.selector_scratch
             && !pytest_run(&item.path, || Instant::now() < end)
@@ -520,20 +549,38 @@ impl Layout<'_> {
         now: SystemTime,
         permit: &mut impl FnMut() -> bool,
     ) -> io::Result<()> {
-        for primary in self
-            .shared
-            .iter()
-            .chain(other_targets)
-            .filter_map(|root| root.canonicalize().ok())
-        {
+        let roots = self.shared.iter().chain(other_targets).flat_map(|root| {
+            let primary = root.canonicalize().ok();
+            let pool = crate::cargo_pool::pool_root(primary.as_deref().unwrap_or(root))
+                .ok()
+                .filter(|pool| pool.symlink_metadata().is_ok_and(|meta| meta.is_dir()))
+                .and_then(|pool| pool.canonicalize().ok());
+            primary
+                .into_iter()
+                .map(|path| (path, false))
+                .chain(pool.map(|pool| (pool, true)))
+        });
+        for (primary, is_pool) in roots {
             for path in nested_dirs(&primary) {
                 if !permit() {
                     return Ok(());
                 }
+                let run_target = path
+                    .file_name()
+                    .and_then(|name| name.to_str())
+                    .is_some_and(crate::run::record::valid_run_id);
+                if is_pool && !run_target {
+                    continue;
+                }
                 let mut whole = Candidate::new(path.clone(), primary.clone(), now - IDLE_SCRATCH)?;
                 whole.maintenance = true;
+                whole.run_target = run_target;
                 sweep.push(found.len());
                 found.push(whole);
+                if run_target {
+                    // Run targets are reclaimed whole, leaving builds and warm slots alone.
+                    continue;
+                }
                 let group: std::sync::Arc<[PathBuf]> = vec![path.clone()].into();
                 let cap = crate::shared_target::PoolCap(self.cap, self.cap, group);
                 if !capped_artifacts(&path, &primary, cap, None, now, found, permit)? {
@@ -718,6 +765,7 @@ impl FinalProof {
     pub fn remove(
         &self,
         apply: bool,
+        state: Option<&Path>,
         allowed: impl FnOnce() -> io::Result<bool>,
         before_unlink: impl FnOnce() -> bool,
     ) -> io::Result<Option<u64>> {
@@ -726,13 +774,39 @@ impl FinalProof {
         }
         self.item.safe(self.uid).map_err(io::Error::other)?;
         let mut authorized = Ok(false);
-        let removed = remove_guarded_if(&self.item.boundary, &self.item.path, apply, |path| {
-            authorized = allowed();
-            matches!(authorized, Ok(true))
-                && fs::symlink_metadata(path).ok().map(|meta| stamp(&meta))
-                    == self.walk.root_stamp()
-                && (!apply || before_unlink())
-        })?;
+        let repo = crate::cleanup_policy::enclosing_repo(&self.item.path)?;
+        let recorded;
+        let repo = if self.item.run_target {
+            let state =
+                state.ok_or_else(|| io::Error::other("private target run state unavailable"))?;
+            let id = self
+                .item
+                .path
+                .file_name()
+                .and_then(|name| name.to_str())
+                .ok_or_else(|| io::Error::other("invalid run target name"))?;
+            let policy = crate::cleanup_policy::Policy::load()?;
+            recorded = crate::sweep_runs::target_run_ownership(state, id, None, &policy)?;
+            if recorded.active || recorded.protected {
+                return Ok(None);
+            }
+            recorded.repo.as_deref().or(repo)
+        } else {
+            repo
+        };
+        let removed = remove_guarded_if(
+            &self.item.boundary,
+            &self.item.path,
+            apply,
+            (repo, state, "disk-hygiene"),
+            |path| {
+                authorized = allowed();
+                matches!(authorized, Ok(true))
+                    && fs::symlink_metadata(path).ok().map(|meta| stamp(&meta))
+                        == self.walk.root_stamp()
+                    && (!apply || before_unlink())
+            },
+        )?;
         authorized?;
         Ok(removed.then_some(self.walk.credit))
     }

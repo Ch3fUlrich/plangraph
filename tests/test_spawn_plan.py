@@ -65,8 +65,12 @@ def test_seats_and_impossible_fence():
     assert {l.id for l in p.legs if l.family == "claude"} == {
         "agy-sonnet-5.5", "agy-claude-opus", "agy-opus-5.5", "agy-opus", "claude-haiku-5.5"}
     assert all(l.claude_family for l in p.legs if l.family == "claude")
-    qwen = plan_spawn(CARD, role="review", writer_families=("qwen",))
-    assert qwen.first_leg.id == "claude-sonnet-5-5-high"
+    def limited(model, **_scope):
+        down = {"gpt-6.2-sol-medium", "gemini-4-hydrogen-high"}
+        return {"state": "limited" if model in down else "available", "evidence": None}
+
+    qwen = plan_spawn(CARD, role="review", writer_families=("qwen",), leg_reader=limited)
+    assert qwen.first_leg.id == "agy-claude-sonnet-5-5-high"
     # D-7192: the Muse seat joins the smart (Sonnet) seat.
     assert [seat.id for seat in qwen.review_seats] == [qwen.first_leg.id, "opencode-go-muse-ember"]
     # With all other automatic families fenced, only Claude remains.
@@ -170,9 +174,8 @@ def test_orchestrate_role_routes_opencode_first(tmp_path, capsys):
     # OPENCODE-ORCHESTRATOR-FALLBACK G1/G2: an orchestrator leg off Claude, mimo-pro first
     plan = plan_spawn(CARD, role="orchestrate")
     assert plan.first_leg.id == "mimo-v2.6-pro"
-    # fallthrough: agy-sonnet runs on Antigravity quota, not Claude Max
     assert [l.id for l in plan.legs] == ["mimo-v2.6-pro", "omniroute-deepseek-flash",
-                                       "omniroute-muse-spark", "agy-sonnet-5.5", "agy-opus"]
+                                       "omniroute-muse-spark"]
     with pytest.raises(ValueError, match=re.escape("role must be implement|review|orchestrate")):
         plan_spawn(CARD, role="drive")
     from plangraph.spawner.cli import main

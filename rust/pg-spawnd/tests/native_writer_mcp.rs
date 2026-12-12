@@ -53,10 +53,14 @@ impl Fixture {
             client,
         }
     }
-    fn call(&mut self, verb: &str) -> Value {
+    fn call(&mut self, verb: &str, verbose: bool) -> Value {
+        let mut arguments = json!({"run_id":"run-native"});
+        if verbose {
+            arguments["verbose"] = json!(true);
+        }
         let reply = self.client.request(
             "tools/call",
-            json!({"name":format!("plangraph_agent_{verb}"),"arguments":{"run_id":"run-native"}}),
+            json!({"name":format!("plangraph_agent_{verb}"),"arguments":arguments}),
         );
         serde_json::from_str(
             reply["result"]["content"][0]["text"]
@@ -69,19 +73,23 @@ impl Fixture {
 #[test]
 fn native_mcp_result_refreshes_target_receipt() {
     let mut fixture = Fixture::new(true, "completed");
-    let result = fixture.call("result");
+    let result = fixture.call("result", false);
     assert_eq!(result["status"], "completed");
-    assert_eq!(result["final_head"], "final-head");
+    assert_eq!(result["head_sha"], "final-head");
+    assert!(result.get("final_head").is_none());
+    let verbose = fixture.call("result", true);
+    assert_eq!(verbose["status"], "completed");
+    assert_eq!(verbose["final_head"], "final-head");
     assert_eq!(
         fs::read_to_string(fixture.state.path().join("calls")).unwrap(),
-        "result run-native\n"
+        "result run-native\nresult run-native\n"
     );
 }
 #[test]
 fn native_mcp_cancel_delegates_to_python_owner_locally_and_remotely() {
     for overflow in [false, true] {
         let mut fixture = Fixture::new(overflow, "running");
-        assert_eq!(fixture.call("cancel")["status"], "cancelled");
+        assert_eq!(fixture.call("cancel", false)["status"], "cancelled");
         let calls = fs::read_to_string(fixture.state.path().join("calls")).unwrap();
         assert!(calls.ends_with("cancel run-native\n"), "{calls}");
     }

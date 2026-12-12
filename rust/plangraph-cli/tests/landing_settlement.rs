@@ -1,5 +1,7 @@
 #![cfg(unix)]
 
+#[path = "../../test_support/keeper_postgres.rs"]
+mod keeper_postgres;
 #[cfg(test)]
 #[path = "../../test_support/python.rs"]
 mod test_python;
@@ -16,7 +18,9 @@ from plangraph.keeper.db import open_db
 from plangraph.keeper.errors import Refused
 from plangraph.keeper.store import Store
 
-db = open_db(':memory:', create=True, backend='sqlite')
+from tempfile import TemporaryDirectory
+fixture_db = TemporaryDirectory()
+db = open_db(fixture_db.name + '/keeper.db', create=True)
 add_principal(db, 'lander', 'router', [])
 store = Store(db)
 principal = Principal('lander', 'router', [])
@@ -72,7 +76,7 @@ import merge_batch_land as landing
 
 with TemporaryDirectory() as tmp:
     path = Path(tmp) / 'keeper.db'
-    db = open_db(path, create=True, backend='sqlite')
+    db = open_db(path, create=True)
     add_principal(db, 'lander', 'router', [])
     principal = Principal('lander', 'router', [])
     identity = dict(repo='example/repo', pr=17)
@@ -85,7 +89,7 @@ with TemporaryDirectory() as tmp:
     Store(db).land(principal, dict(train, action='prepare'))
     db.close()
 
-    db = open_db(path, backend='sqlite')
+    db = open_db(path)
     store = Store(db)
     pending = store.land(principal, dict(repo=identity['repo'], action='pending'))['trains']
     assert len(pending) == 1 and pending[0]['merge'] is None
@@ -96,7 +100,7 @@ with TemporaryDirectory() as tmp:
         landing.settle_train(pending[0], lease, allow_open=True)
     assert journal(identity['repo'], 'show', pr=17)['train']['merge'] is None
     first = journal(identity['repo'], 'landed', pr=17, merge='d'*40, **lease)
-    assert first['open_steps'] == ['evidence', 'close_parts', 'host_sync', 'cleanup']
+    assert first['open_steps'] == ['evidence', 'deploy', 'close_parts', 'host_sync', 'cleanup']
     assert 'included' not in first
     try:
         journal(identity['repo'], 'advance', pr=17, merge='d'*40, step='evidence', **lease)
@@ -178,7 +182,7 @@ with TemporaryDirectory() as tmp:
     import os
     os.environ['PG_LANE_STATE'] = tmp + '/lane'
     path = Path(tmp) / 'keeper.db'
-    db = open_db(path, create=True, backend='sqlite')
+    db = open_db(path, create=True)
     add_principal(db, 'lander', 'router', [])
     principal = Principal('lander', 'router', [])
     identity = dict(repo='example/repo', pr=17)
@@ -187,7 +191,7 @@ with TemporaryDirectory() as tmp:
     train = dict(identity, base='a'*40, head='b'*40, parts=[{'pr': 5, 'head': 'c'*40, 'ref': 'lane/landed-r3'}])
     Store(db).land(principal, dict(train, action='prepare'))
     db.close()
-    db = open_db(path, backend='sqlite')
+    db = open_db(path)
     store = Store(db)
     pending = store.land(principal, dict(repo=identity['repo'], action='pending'))['trains']
     def journal(repo, action, **fields):
@@ -355,18 +359,28 @@ print(json.dumps([outcome, calls]))
 }
 
 fn keeper_fixture(fixture: &str) {
+    run_keeper_fixture(&mut keeper_postgres::command(), fixture);
+}
+
+/// Run a keeper fixture with the caller's command environment and report whether it ran.
+fn run_keeper_fixture(command: &mut std::process::Command, fixture: &str) -> bool {
     let repo = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
-    let output = test_python::command()
+    let output = command
         .env("PYTHONPATH", repo.join("src"))
         .current_dir(repo.join("tools"))
-        .args(["-c", fixture])
+        .arg(fixture)
         .output()
         .unwrap();
+    if output.status.code() == Some(77) {
+        eprintln!("{}", String::from_utf8_lossy(&output.stderr));
+        return false;
+    }
     assert!(
         output.status.success(),
         "{}",
         String::from_utf8_lossy(&output.stderr)
     );
+    true
 }
 
 #[test]
@@ -394,14 +408,14 @@ class Verifier:
 
 with tempfile.TemporaryDirectory() as directory:
     path = directory + '/keeper.db'
-    db = open_db(path, create=True, backend='sqlite')
+    db = open_db(path, create=True)
     add_principal(db, 'lander', 'router', [])
     add_principal(db, 'writer', 'l1', ['demo'])
     db.close()
     with sqlite3.connect(path) as old:
         old.execute('DROP TABLE IF EXISTS landing_claim_bases')
         old.execute('PRAGMA user_version=21')
-    db = open_db(path, backend='sqlite')
+    db = open_db(path)
     store = Store(db, ctx={'spawner_records': Seats()}, verifiers={'decision': Verifier()})
     router = Principal('lander', 'router', [])
     writer = Principal('writer', 'l1', ['demo'])
@@ -476,7 +490,33 @@ with tempfile.TemporaryDirectory() as directory:
 
 #[test]
 fn landing_commands_publish_current_reviews_and_abandon_unmerged_train() {
-    keeper_fixture(
+    let tools = tempfile::tempdir().unwrap();
+    let calls = tools.path().join("calls");
+    write_script(
+        tools.path(),
+        "gh",
+        "#!/bin/sh\n\
+        printf '%s\\n' \"$*\" >> \"$PLANGRAPH_TEST_GH_CALLS\"\n\
+        [ \"$#\" = 6 ] && [ \"$1 $2 $3\" = 'api --method POST' ] &&\n\
+        [ \"$4\" = repos/example/repo/issues/17/labels ] && [ \"$5 $6\" = '-f labels[]=ci-full' ] || exit 97\n\
+        printf '%s\\n' '[{\"name\":\"ci-full\"}]'\n",
+    );
+    let mut command = keeper_postgres::command();
+    let (_, inherited_path) = command.get_envs().find(|(key, _)| *key == "PATH").unwrap();
+    let cli = Path::new(env!("CARGO_BIN_EXE_plangraph"));
+    let path = std::env::join_paths(
+        [
+            tools.path().to_path_buf(),
+            cli.parent().unwrap().to_path_buf(),
+        ]
+        .into_iter()
+        .chain(std::env::split_paths(inherited_path.unwrap())),
+    )
+    .unwrap();
+    let exercised = run_keeper_fixture(
+        command
+            .env("PATH", path)
+            .env("PLANGRAPH_TEST_GH_CALLS", &calls),
         r#"
 from contextlib import ExitStack
 from pathlib import Path
@@ -495,13 +535,17 @@ with TemporaryDirectory() as directory, ExitStack() as stack:
                  base_head='a'*40, worktree=directory, status='built',
                  merged=[part], prs={'2': {'ref': 'lane/dependency'}})
     journal = Mock(side_effect=lambda repo, action, **fields: {
-        'acquire': {'owner': 'test', 'token': 42}, 'show': {'train': {'merge': None}}
+        'acquire': {'owner': 'test', 'token': 42}, 'show': {'train': {'merge': None}},
+        'preflight': {'problems': []}
     }.get(action, {}))
     for module in (build, land):
         for name, value in dict(landing_journal=journal, keeper_landing_configured=lambda: True,
                                 load_state=lambda name: state).items():
             stack.enter_context(patch.object(module, name, value))
     stack.enter_context(patch.object(util, 'git', return_value=Mock(stdout='')))
+    # The landing preflight reads the current base; the fixture has no remote to fetch from.
+    stack.enter_context(patch.object(build, 'main_tip', return_value='a'*40))
+    stack.enter_context(patch.object(build, 'in_history', return_value=True))
     for name, value in dict(git=Mock(side_effect=[Mock(stdout=''), Mock(stdout='c'*40), Mock()]),
                             gh=Mock(return_value=Mock(stdout='https://example.org/example/repo/pull/17')),
                             adopt_open_pr=Mock(), render_body=Mock(return_value='body'),
@@ -542,6 +586,12 @@ with TemporaryDirectory() as directory, ExitStack() as stack:
         ('acquire', None), ('show', 17), ('abandon', 17), ('release', None)]
 "#,
     );
+    if exercised {
+        assert_eq!(
+            std::fs::read_to_string(calls).unwrap(),
+            "api --method POST repos/example/repo/issues/17/labels -f labels[]=ci-full\n"
+        );
+    }
 }
 
 #[test]
@@ -581,6 +631,7 @@ for refused in (False, True):
 
     with ExitStack() as stack:
         stack.enter_context(patch.object(util, 'git', return_value=Mock(stdout='')))
+        stack.enter_context(patch.object(land, 'git', return_value=Mock(stdout='')))
         for name in ('check_approval', 'require_part_seats', 'require_current_base', 'save_state',
                      'require_green', 'record_reruns', 'prepare_train', 'require_main_green', 'require_migration_go',
                      'merge_trailers', 'require_train'):  # require_train lists PRs through gh

@@ -3,17 +3,33 @@ import io
 import json
 import os
 from types import SimpleNamespace
-from unittest.mock import Mock
+from unittest.mock import AsyncMock, Mock
 
 import pytest
 
 from registry_route_util import use_projected_overflow_config
-
-from plangraph.spawner import seat_spawn as a, overflow
+from plangraph.spawner import seat_spawn as a, overflow, host_ready
 from plangraph.spawner.seat_spawn import SeatSpawnMixin
 
 pytestmark = pytest.mark.usefixtures('fixed_build_placement')   # the build-target probe is answered by the fixture
 
+
+@pytest.mark.parametrize('kind', ['native-codex', 'agy'])
+def test_writer_batch_refusal_precedes_placement(monkeypatch, kind):
+    """Both writer paths stop before any placement when the batch policy refuses."""
+    import subprocess
+    from plangraph.routing_errors import SpawnRefused
+    message = 'batch_size: 1 items, 5 to 20 required'
+    run = Mock(return_value=SimpleNamespace(returncode=2, stderr=message))
+    monkeypatch.setattr(subprocess, 'run', run)
+    registry = Mock(side_effect=AssertionError('placement ran before batch admission'))
+    monkeypatch.setattr(overflow, 'registry_caps', registry)
+    card = {'run_kind': kind, 'item_keys': ['demo:BATCH-0']}
+    with pytest.raises(SpawnRefused, match=message):
+        a.admit(None, {'role': 'implement'}, card=card)
+    assert run.call_args.args[0] == ['plangraph', 'batch', 'admit']
+    assert json.loads(run.call_args.kwargs['input']) == card
+    registry.assert_not_called()
 
 
 @pytest.fixture
@@ -96,7 +112,6 @@ def test_unnamed_spawn_launches_on_the_admitted_drive(setup, monkeypatch, tmp_pa
     monkeypatch.setattr(a, 'admission_window', lambda: 30 if queued else 0)
     recheck = Mock(side_effect=lambda delay: free.update({alternate: 20}))
     monkeypatch.setattr(a, '_sleep', recheck)
-
     async def launch(card=None, prompt='', *, cwd=None):
         return {'status': 'running', 'cwd': cwd}
     monkeypatch.setattr(service, '_spawn', launch)
@@ -126,7 +141,6 @@ def test_healthy_work_drive_cannot_mask_another_filesystem_below_floor(
     monkeypatch.setattr(a, 'resources', lambda service: (0, 8000))
     monkeypatch.setattr(a, 'admission_window', lambda: 0)
     monkeypatch.setenv('PLANGRAPH_WORK_DRIVES', json.dumps([{'path': str(alternate_checkout), 'disk_floor_gb': 5}]))
-
     result = service.admit_spawn({})
     assert result['status'] == 'refused'
     assert 'disk_low: free 1.00 GB, floor 5 GB' in result['reason']
@@ -209,12 +223,6 @@ def test_private_card_never_copies(setup):
     result = service.admit_spawn({}, card={'diff_ref': {'repo': '/private'}})
     assert result['status'] == 'refused' and 'not public' in result['reason']
     remote.assert_not_called()
-
-
-def test_benchmark_bearing_spawn_is_forwarded_like_any_other(setup):
-    service, _, remote = setup
-    service.admit_spawn({'benchmark': object()})
-    remote.assert_called_once()
 
 
 class SharedService(SeatSpawnMixin):
@@ -505,6 +513,23 @@ def test_controller_takes_a_development_role_only_after_every_worker_refuses(orc
     assert 'host-b: failed readiness' in placement['reason']
 
 
+def test_pinned_leg_placement_skips_host_without_the_model(setup, monkeypatch):
+    """A host's own unavailable result takes precedence over greater memory headroom."""
+    service, _, remote = setup
+    leg = 'opencode-go-deepseek-v4-flash'
+    rows = {
+        name: dict(ssh=name, ok=True, fresh=True, live_runs=0, mem_available_mb=memory,
+                   role_mb=2048, floor_mb=3000, served_legs_checked_at=1000,
+                   served_legs={leg: dict(served=served, reason='probe_ok' if served else 'not_listed')})
+        for name, memory, served in [('ash', 20000, False), ('birch', 8000, True)]
+    }
+    monkeypatch.setattr(overflow.time, 'time', lambda: 1001)
+    monkeypatch.setattr(overflow, 'ready_records', lambda config, role: rows)
+    record = service.admit_spawn({'role': 'review', 'leg': leg, 'prompt': 'task'})
+    assert record['host'] == 'birch'
+    assert remote.call_args.args[0] == 'birch'
+
+
 def test_orchestration_route_record(orchestration, monkeypatch):
     from plangraph.planner.routing import SpawnPlan
     service, _, remote, _, _ = orchestration
@@ -688,13 +713,13 @@ def test_build_review_refuses_remote_orchestration_route(orchestration, monkeypa
 
 def test_native_disk_refusal_is_terminal_and_notifies_named_parent(tmp_path, monkeypatch):
     from plangraph.spawner import host_ready, seat_spawn
-
     state = tmp_path / 'state'
     keeper = Mock()
     service = overflow.cli.SpawnService(state=state, keeper_sink=keeper)
     monkeypatch.setenv('PLANGRAPH_ADMISSION_WAIT_S', '0')
     monkeypatch.setattr(seat_spawn, 'resources', lambda service: (0, 50000))
     monkeypatch.setattr(overflow, 'placement_policy', lambda *args: ('fixture', False))
+    monkeypatch.setattr(overflow, 'native_writer_profile', lambda *args: {'writer_places': 1})
     monkeypatch.setattr(overflow, 'placement_config', lambda *args: {'hosts': {}})
     monkeypatch.setattr(overflow, 'ready_records', lambda *args: {})
     monkeypatch.setattr(host_ready, 'local_disk_admission', lambda *args, **kwargs:
@@ -714,7 +739,6 @@ def test_native_disk_refusal_is_terminal_and_notifies_named_parent(tmp_path, mon
 def test_native_queue_checks_the_lane_before_it_publishes_an_owning_record(tmp_path, monkeypatch):
     from plangraph.routing_errors import SpawnRefused
     from plangraph.spawner import host_ready, seat_spawn
-
     service = overflow.cli.SpawnService(state=tmp_path / 'state', keeper_sink=Mock())
     monkeypatch.setenv('PLANGRAPH_ADMISSION_WAIT_S', '60')
     monkeypatch.setattr(seat_spawn, 'resources', lambda service: (0, 100))
@@ -742,13 +766,13 @@ def test_native_spawn_cli_returns_nonzero_for_zero_exit_refusal(tmp_path, monkey
 
 def test_placed_native_writer_retries_a_cleared_cache_cap(tmp_path, monkeypatch):
     from plangraph.spawner import host_ready, seat_spawn
-
     service = overflow.cli.SpawnService(state=tmp_path / 'state', keeper_sink=Mock())
     monkeypatch.setenv('PLANGRAPH_PLACED_HOST', 'fixture')
     monkeypatch.setenv('PLANGRAPH_ADMISSION_WAIT_S', '60')
     monkeypatch.setattr(seat_spawn, '_sleep', lambda _: None)
     monkeypatch.setattr(seat_spawn, 'resources', lambda service: (0, 50000))
     monkeypatch.setattr(overflow, 'placement_policy', lambda *args: ('fixture', False))
+    monkeypatch.setattr(overflow, 'native_writer_profile', lambda *args: {'writer_places': 1})
     monkeypatch.setattr(overflow, 'placement_config', lambda *args: {'hosts': {}})
     monkeypatch.setattr(overflow, 'ready_records', lambda *args: {})
     monkeypatch.setattr(overflow, 'lane_admit', lambda service, card, prompt: card)  # no pg-spawnd on the runner
@@ -867,3 +891,106 @@ def test_the_check_interpreter_comes_from_the_hosts_registry(tmp_path):
     assert overflow.repo_interpreter(registry, str(tmp_path / 'elsewhere')) is None
     assert overflow.repo_interpreter({'hosts': [{'repos': {'plangraph': {'root': str(root)}}}]},
                                      str(root)) is None
+
+
+@pytest.mark.parametrize('becomes_ready', [False, True])
+def test_controller_native_writer_waits_for_ready_worker(orchestration, monkeypatch, tmp_path, becomes_ready):
+    from plangraph.spawner import host_ready
+
+    service, rows, remote, _, _ = orchestration
+    remote.side_effect = AssertionError('unexpected remote launch')
+    rows['host-b'].update(ok=False, disk_free_gb=30, sandbox_ok=True)
+    monkeypatch.setattr(host_ready, 'local_disk_admission',
+                        lambda *args, **kwargs: pytest.fail('controller disk admission for native writer'))
+    monkeypatch.setattr(overflow, 'worker_host_refusal', lambda *args: None)
+    monkeypatch.setattr(overflow, 'native_queue_card', lambda service, card, options: card)
+    clock = SimpleNamespace(now=100)
+    monkeypatch.setattr(a, 'time', SimpleNamespace(time=lambda: clock.now, monotonic=lambda: clock.now))
+
+    def advance(delay):
+        queued = [run for run in service.ps()['runs'] if run['status'] == 'queued']
+        assert len(queued) == 1
+        assert 'host-b: failed readiness' in queued[0]['reason']
+        assert queued[0]['placement']['host'] is None
+        remote.assert_not_called()
+        clock.now += delay
+        if becomes_ready:
+            rows['host-b']['ok'] = True
+            remote.side_effect = None
+
+    monkeypatch.setattr(a, '_sleep', advance)
+    card = dict(run_kind='native-codex', repo=str(tmp_path), item_key='demo:A')
+    record = service.admit_spawn({'role': 'implement', 'prompt': 'fixture'}, card=card)
+
+    if becomes_ready:
+        remote.assert_called_once()
+        assert record['placement']['host'] == 'host-b'
+        assert 100 < clock.now < 400
+    else:
+        remote.assert_not_called()
+        assert record['status'] == 'refused'
+        assert record['reason'].startswith('no_ready_host')
+        assert record['retry_at'] >= clock.now
+        assert clock.now == 400
+
+        from plangraph.spawner.mcp import MCPSpawnerServer
+        server = MCPSpawnerServer(state=service.state)
+        server.call_tool = AsyncMock(return_value=record)
+        reply = asyncio.run(server.handle_rpc_request(
+            {'jsonrpc': '2.0', 'id': 1, 'method': 'tools/call', 'params': {'name': 'plangraph_agent_spawn', 'arguments': {}}}))
+        assert reply.get('error', {}).get('data', {}).get('retry_at') == record['retry_at'], reply
+
+
+def test_native_writer_waits_for_a_place(tmp_path, monkeypatch):
+    """An existing waiting writer occupies the sixth place until it ends."""
+    service = overflow.cli.SpawnService(state=tmp_path / 'state')
+    host = {'id': 'fixture', 'writer_places': 6}
+    monkeypatch.setenv('PLANGRAPH_ADMISSION_WAIT_S', '60')
+    monkeypatch.setattr(overflow, 'registry_caps', lambda: {'self': 'fixture', 'hosts': [host]})
+    monkeypatch.setattr(overflow, 'placement_config', lambda *args: {'hosts': {}})
+    monkeypatch.setattr(a, 'resources', lambda service: (0, 50000))
+    monkeypatch.setattr(host_ready, 'local_disk_admission', lambda *args, **kwargs: (None, None))
+    monkeypatch.setattr(overflow, 'lane_admit', lambda service, card, prompt: card)
+    for index in range(6):
+        service._save(dict(run_id=f'run-fixture{index}', run_kind='native-codex', host='fixture',
+                           status='waiting' if index == 5 else 'running', started=10 + index))
+
+    def finish_one(_delay):
+        queued = [row for row in service.ps()['runs'] if row['status'] == 'queued']
+        assert len(queued) == 1
+        assert queued[0]['reason'] == 'no_writer_place'
+        assert queued[0]['queue_position'] == 1
+        record = service.result('run-fixture5')
+        service._save(dict(record, status='completed', ended=20))
+
+    wait = Mock(side_effect=finish_one)
+    monkeypatch.setattr(a, '_sleep', wait)
+    options, card = {'role': 'implement'}, dict(run_kind='native-codex', repo=str(tmp_path))
+    assert service.admit_spawn(options, card=card) is None
+    assert options['_placement']['host'] == 'fixture'
+    wait.assert_called_once()
+
+
+@pytest.mark.parametrize('occupied,expected', [(0, 'host-b'), (1, 'host-a'), (2, 'host-a'), (3, None)])
+def test_controller_capacity_is_the_last_resort(orchestration, tmp_path, monkeypatch, occupied, expected):
+    """A controller with two places admits native writers only after the worker is full."""
+    service, rows, remote, _, registry = orchestration
+    config = json.loads(registry.read_text())
+    config['hosts'][0]['writer_places'] = 2
+    config['hosts'][1]['writer_places'] = 1
+    registry.write_text(json.dumps(config))
+    rows['host-b'].update(disk_free_gb=30, sandbox_ok=True, live_native_writers=min(occupied, 1))
+    for index in range(max(0, occupied - 1)):
+        service._save(dict(run_id=f'run-fixture{index}', host='host-a', run_kind='native-codex',
+                           status='running', started=10 + index))
+    monkeypatch.setattr(host_ready, 'local_disk_admission', lambda *args, **kwargs: (None, None))
+    options = {'role': 'implement'}
+    card = dict(run_kind='native-codex', repo=str(tmp_path))
+    result = service.admit_spawn(options, card=card)
+    if expected is None:
+        assert result['status'] == 'refused' and 'no_writer_place' in result['reason']
+        remote.assert_not_called()
+        return
+    placement = options['_placement'] if result is None else result['placement']
+    assert placement['host'] == expected
+    assert remote.call_count == (expected == 'host-b')

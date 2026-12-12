@@ -538,7 +538,9 @@ def test_harness_units_supply_tool_resolution(tmp_path, monkeypatch):
             covered.add(unit.name)
         probe = next((line for line in lines if 'plangraph.spawner.cli' in line and ' probe ' in line), None)
         if probe:
-            from plangraph.spawner import cli, leg_probe
+            from plangraph import _loaded_identity
+            from plangraph.routing_support import clients
+            from plangraph.spawner import cli
             resolved = []
             searched = []
             empty_bin = str(tmp_path / 'empty-bin')
@@ -553,12 +555,12 @@ def test_harness_units_supply_tool_resolution(tmp_path, monkeypatch):
                 return None
 
             monkeypatch.setenv('PATH', manager_path)
-            monkeypatch.setattr(leg_probe, 'harness_path', harness_path)
-            monkeypatch.setattr(leg_probe.shutil, 'which', which)
+            monkeypatch.setattr(_loaded_identity, 'harness_path', harness_path)
+            monkeypatch.setattr(clients.shutil, 'which', which)
             monkeypatch.setattr(cli, 'SpawnService', lambda **kwargs: SimpleNamespace(runner=object()))
             args = shlex.split(probe.split('=', 1)[1])[3:]
             assert cli.main([arg.replace('%S', str(tmp_path)) for arg in args]) == 3
-            assert resolved == [manager_path]
-            assert searched and set(searched) == {empty_bin}
+            assert resolved and set(resolved) == {manager_path}
+            assert set(searched) - {None} == {empty_bin}  # other tools search the unpatched path
             covered.add(unit.name)
     assert {'claude-daemon.service', 'plangraph-review-probe.service'} <= covered

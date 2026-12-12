@@ -98,11 +98,46 @@ fn resolve(root: &Path, base: &str) -> Result<(Gate, Option<String>)> {
     Ok((gate, Some(merge_base)))
 }
 
+/// Full selection is tied to the checked-out train, including its owned detached checkout.
+pub(super) fn require_train(root: &Path) -> Result<()> {
+    let eligible = |name: &str| {
+        ["batch/", "train/", "land/train-"].iter().any(|prefix| {
+            name.strip_prefix(prefix)
+                .is_some_and(|suffix| !suffix.is_empty())
+        })
+    };
+    let branch = git(root, &["branch", "--show-current"]).map_err(|e| e.to_string())?;
+    let owned_train = branch.is_empty()
+        && std::env::var_os(owned::RESULTS_ENV).is_some()
+        && git(
+            root,
+            &[
+                "for-each-ref",
+                "--points-at",
+                "HEAD",
+                "--format=%(refname:short)",
+                "refs/heads",
+            ],
+        )
+        .is_ok_and(|refs| refs.lines().any(eligible));
+    if eligible(&branch) || owned_train {
+        Ok(())
+    } else {
+        Err(format!("full_run_only_for_a_train: expected batch/*, train/* or land/train-*; HEAD branch is {branch:?}"))
+    }
+}
+
 impl Gate {
-    pub(super) fn plan(&self, root: &Path, base: &str, paths: &[String]) -> Result<Plan> {
+    pub(super) fn plan(
+        &self,
+        root: &Path,
+        base: &str,
+        paths: &[String],
+        train: bool,
+    ) -> Result<Plan> {
         let (selection, steps, scratch) = match self {
             Self::Selector => {
-                let (selection, steps) = selector::plan(root, base, paths)?;
+                let (selection, steps) = selector::plan(root, base, paths, train)?;
                 (selection, steps, None)
             }
             Self::Declared(oid) => {

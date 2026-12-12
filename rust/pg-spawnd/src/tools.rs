@@ -90,6 +90,11 @@ pub(crate) fn dispatch(
     runs: Option<&crate::runs::Runs>,
 ) -> Result<CallToolResult, McpError> {
     let name = request.name.as_ref();
+    let verbose = request
+        .arguments
+        .as_ref()
+        .and_then(|args| args.get("verbose"))
+        == Some(&serde_json::Value::Bool(true));
     if name == "plangraph_work_mode" {
         let payload = crate::work_mode_settings::settings(
             state,
@@ -127,9 +132,12 @@ pub(crate) fn dispatch(
             if let Some(error) = crate::errors::refused_record_error(&payload) {
                 return Err(error);
             }
-            return Ok(CallToolResult::success(vec![ContentBlock::text(
-                serde_json::to_string_pretty(&payload).expect("JSON value"),
-            )]));
+            let text = if name == "plangraph_agent_steer" {
+                serde_json::to_string_pretty(&payload).expect("JSON value")
+            } else {
+                crate::records::mcp_run_text(payload, state, verbose)
+            };
+            return Ok(CallToolResult::success(vec![ContentBlock::text(text)]));
         }
         return Err(
             crate::errors::ToolError::Internal("no run registry attached".into()).into_error_data(),
@@ -151,9 +159,7 @@ pub(crate) fn dispatch(
                 if let Some(error) = crate::errors::refused_record_error(&record) {
                     return Err(error);
                 }
-                serde_json::to_string_pretty(&record).map_err(|_| {
-                    crate::errors::ToolError::Internal("could not encode run record".into())
-                })
+                Ok(crate::records::mcp_run_text(record, state, verbose))
             }
             "plangraph_agent_probe" => crate::placement::probe(state, &args),
             _ => crate::placement::route(state, &args),
@@ -201,10 +207,13 @@ pub(crate) fn dispatch(
         if let Some(error) = crate::errors::refused_record_error(&payload) {
             return Err(error);
         }
-        return Ok(CallToolResult::success(vec![ContentBlock::text(
+        let text = if matches!(name, "plangraph_agent_status" | "plangraph_agent_result") {
+            crate::records::mcp_run_text(payload, state, verbose)
+        } else {
             serde_json::to_string_pretty(&payload)
-                .map_err(|e| crate::errors::ToolError::Internal(e.to_string()).into_error_data())?,
-        )]));
+                .map_err(|e| crate::errors::ToolError::Internal(e.to_string()).into_error_data())?
+        };
+        return Ok(CallToolResult::success(vec![ContentBlock::text(text)]));
     }
     match name {
         "plangraph_agent_health" => Ok(CallToolResult::success(vec![ContentBlock::text({

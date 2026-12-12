@@ -59,6 +59,9 @@ pub struct Replay {
     pub base: String,
     pub train_sha: String,
     pub manifest: String,
+    /// The last main commit proved by replay, when the train includes a remerge.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub main_in: Option<String>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -209,7 +212,15 @@ pub fn verify(e: &Evidence, pins: &Pins) -> Vec<Refusal> {
             ),
         ));
     }
-    if o.main_tip != e.base || o.pr_base != e.base {
+    let r = &e.replay;
+    let replay_bound =
+        r.verified && r.base == e.base && r.train_sha == e.head && r.manifest == e.manifest;
+    let train_main = match r.main_in.as_deref() {
+        Some(sha) if replay_bound && super::chain::full_sha(sha) => Some(sha),
+        Some(_) => None,
+        None => Some(e.base.as_str()),
+    };
+    if o.pr_base != o.main_tip || train_main != Some(o.main_tip.as_str()) {
         out.push(no(
             "stale_base",
             format!(
@@ -218,8 +229,7 @@ pub fn verify(e: &Evidence, pins: &Pins) -> Vec<Refusal> {
             ),
         ));
     }
-    let r = &e.replay;
-    if !r.verified || r.base != e.base || r.train_sha != e.head || r.manifest != e.manifest {
+    if !replay_bound {
         out.push(no(
             "replay_mismatch",
             "the replay did not verify this base, head and manifest",

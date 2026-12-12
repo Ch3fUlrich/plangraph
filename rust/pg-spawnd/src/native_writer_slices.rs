@@ -8,6 +8,13 @@ use std::{
 };
 
 impl Host {
+    /// Publish the same artifact paths to the active and persisted writer records.
+    pub(super) fn bind_writer_artifact_paths(&self, record: &mut Value) {
+        let (status, slices) = self.writer_artifact_paths(record);
+        record["writer_status_path"] = serde_json::json!(status);
+        record["writer_slices_path"] = serde_json::json!(slices);
+    }
+
     pub(super) fn writer_artifact_paths(&self, record: &Value) -> (PathBuf, PathBuf) {
         let status = record["writer_status_path"]
             .as_str()
@@ -32,7 +39,10 @@ impl Host {
         head: &str,
     ) -> Result<Option<Value>, String> {
         let (status, slices) = self.writer_artifact_paths(record);
-        if !regular_artifact(&slices)? || !regular_artifact(&status)? {
+        if !regular_artifact(&slices)
+            .map_err(|error| format!("malformed writer slices: {error}"))?
+            || !regular_artifact(&status)?
+        {
             return Ok(None);
         }
         // Use the installed client and the host's keeper authority, outside the writer checkout.
@@ -43,10 +53,14 @@ impl Host {
             .arg(slices)
             .arg("--status")
             .arg(status)
-            .args(["--head", head]);
+            .args(["--head", head, "--owned-slices"])
+            .arg(serde_json::json!(crate::native_writer::writer_slice_keys(record)).to_string());
         let (code, stdout, stderr) = crate::adapter::run_command(command, Duration::from_secs(120))
             .map_err(|error| error.into_error_data().message.into_owned())?;
         if code != 0 {
+            if stderr.starts_with("slices define: invalid writer slice:") {
+                return Err(format!("malformed writer slices: {stderr}"));
+            }
             return Err(format!("plangraph slices define exited {code}: {stderr}"));
         }
         serde_json::from_slice(&stdout)
