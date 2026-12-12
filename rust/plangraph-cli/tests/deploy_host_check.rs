@@ -1,6 +1,8 @@
 #![cfg(unix)]
 
 use pg_worker_core::executable_test_support::write_executable;
+use pg_worker_core::hosts::{HostRegistry, Os};
+use plangraph_cli::land::deploy_apply::HostCmd;
 use std::fs;
 use std::path::Path;
 use std::process::{Command, Output};
@@ -153,6 +155,63 @@ fn the_binary_dry_run_checks_the_release_artifact_and_install_path() {
     let missing_cargo = check(repo.path(), home.path(), "bin:fixture");
     assert_eq!(missing_cargo.status.code(), Some(1));
     assert_eq!(missing_cargo.stdout, b"MISSING binary cargo\n");
+}
+
+/// Simulate OpenSSH's command join and a login profile that supplies the deploy tools.
+#[test]
+fn linux_deploy_probe_enters_the_login_environment() {
+    let home = tempfile::tempdir().unwrap();
+    let repo = home.path().join("fixture checkout");
+    let tools = home.path().join("tools");
+    let target = home.path().join("artifacts");
+    manifest(&repo, BINARY);
+    fs::create_dir(&tools).unwrap();
+    fs::create_dir_all(target.join("release")).unwrap();
+    fs::create_dir_all(home.path().join(".local/bin")).unwrap();
+    for executable in [
+        tools.join("host-sync"),
+        tools.join("cargo"),
+        target.join("release/fixture"),
+    ] {
+        write_executable(executable, "#!/bin/sh\nexit 99\n");
+    }
+    std::os::unix::fs::symlink(env!("CARGO_BIN_EXE_plangraph"), tools.join("plangraph")).unwrap();
+
+    let mut registry = HostRegistry::from_json_str(include_str!(
+        "../../../docs/schemas/examples/hosts.example.json"
+    ))
+    .unwrap();
+    registry.self_host = "compact".into();
+    let remote = registry
+        .hosts
+        .iter_mut()
+        .find(|host| host.id == "workstation")
+        .unwrap();
+    remote.os = Os::Linux;
+    remote.repos.get_mut("plangraph").unwrap().root = repo.to_str().unwrap().into();
+    let probe = HostCmd {
+        registry,
+        repo_id: "plangraph".into(),
+        rev: "a".repeat(40),
+    };
+    let argv = probe.argv("workstation", "check", "bin:fixture").unwrap();
+    let profile = r#"
+bash() {
+    [ "$1" = -lc ] && [ "$#" = 2 ] || return 99
+    PATH="$FIXTURE_LOGIN_PATH" CARGO_TARGET_DIR="$FIXTURE_LOGIN_TARGET" /bin/sh -c "$2"
+}
+"#;
+    let out = Command::new("/bin/sh")
+        .env_clear()
+        .env("HOME", home.path())
+        .env("PATH", "")
+        .env("FIXTURE_LOGIN_PATH", tools)
+        .env("FIXTURE_LOGIN_TARGET", target)
+        .args(["-c", &format!("{profile}{}", argv[7..].join(" "))])
+        .output()
+        .unwrap();
+    assert!(out.status.success(), "{out:?}");
+    assert!(out.stdout.is_empty(), "{out:?}");
 }
 
 #[test]

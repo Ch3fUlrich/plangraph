@@ -144,3 +144,67 @@ fn rebuilt_train_uses_replayed_parts_and_their_resolution_paths() {
     assert!(plan.blockers.is_empty(), "{plan:?}");
     assert!(plan.no_deploy_items.is_empty(), "{plan:?}");
 }
+
+/// Every landed binary gets the keys of the commits that touched its crate.
+#[test]
+fn landed_train_attributes_each_binary_to_its_own_items_on_every_host() {
+    let dir = tempfile::tempdir().unwrap();
+    let repo = dir.path();
+    out(repo, &["init", "-qb", "main"]).unwrap();
+    let bins = [
+        ("worker-core", "pg-worker-core", "pg-disk-hygiene", "DISK"),
+        ("pg-spawnd", "pg-spawnd", "pg-spawnd", "SPAWN"),
+        ("plangraph-cli", "plangraph-cli", "plangraph", "CLI"),
+    ];
+    let mut manifest = String::new();
+    for (directory, package, bin, _) in bins {
+        manifest.push_str(&format!(
+            "\n[[binary]]\npackage = {package:?}\nbin = {bin:?}\nhosts = [\"worker\"]\nfirst_run = \"fixture\"\n"
+        ));
+        commit(
+            repo,
+            &format!("rust/{directory}/Cargo.toml"),
+            &format!(
+                "[package]\nname = {package:?}\n[package.metadata.plangraph]\nhost-binaries = [{bin:?}]\n"
+            ),
+            "register crate",
+        );
+    }
+    let base = commit(repo, "deploy/manifest.toml", &manifest, "register binaries");
+    for (directory, _, _, item) in bins {
+        commit(
+            repo,
+            &format!("rust/{directory}/src/lib.rs"),
+            "pub fn fixture() {}\n",
+            &format!("update crate\n\nPlan-Item: demo:{item}"),
+        );
+    }
+    let plan_path = repo.join("plan.json");
+    let head = out(repo, &["rev-parse", "HEAD"]).unwrap();
+    let output = Command::new(env!("CARGO_BIN_EXE_plangraph"))
+        .args(["land-train", "deploy-plan", "--repo"])
+        .arg(repo)
+        .args([
+            "--base",
+            &base,
+            "--head",
+            &head,
+            "--role-hosts",
+            "alpha=worker,beta=worker",
+            "--plan-out",
+        ])
+        .arg(&plan_path)
+        .output()
+        .unwrap();
+    assert!(output.status.success(), "{output:?}");
+    let plan: DeployPlan = serde_json::from_slice(&fs::read(plan_path).unwrap()).unwrap();
+    let expected: Vec<Target> = bins
+        .into_iter()
+        .flat_map(|(_, _, bin, item)| {
+            ["alpha", "beta"]
+                .map(|host| target(&format!("bin:{bin}"), host, &format!("demo:{item}"), 0))
+        })
+        .collect();
+    assert_eq!(plan.targets, expected);
+    assert!(plan.blockers.is_empty(), "{plan:?}");
+}

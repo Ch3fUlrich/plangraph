@@ -99,11 +99,11 @@ authorized. `CMD HOST FAMILY` is the host install dry run: exit 0 with no output
 the GO-REQ (only passing targets) and one `blocker` line per refused target; `--blockers-out` writes a
 `pg define` file with a blocker item for each. When a train raises the keeper Postgres schema version (`schema_pg.py MIGRATIONS`), the line also carries `MIGRATION <version>` and `keeper deploy: plangraph keeper-restart CHECKOUT KEEPER_CONFIG MIGRATION_DSN_FILE, never a plain restart`, computed by the shared AST reader (`schema_pg.registry_version`) via `plangraph land-train keeper-schema`.
 
-The planner prints `deploy plan sha256 DIGEST` for the compact JSON serialization of the typed plan.
-The digest covers the full plan, including target order, part attribution, item keys, blockers and skipped
-families. Use `--plan-out FILE` to retain the proposal. Settlement previews reuse the plan saved alongside
-the state for the landed revision. If a state exists without its saved plan, settlement reports the missing
-plan. The state and the plan digest are local records.
+The planner prints `deploy plan sha256 DIGEST` for the compact JSON plan. With `--probe hosts --hosts FILE`,
+remote Linux steps use a Bash login shell. The digest covers target order, part attribution, item keys,
+blockers and skipped families. Use `--plan-out FILE` to retain the proposal. Settlement previews reuse
+the plan saved alongside the landed revision's state and report a missing plan when that state exists.
+The state and the plan digest are local records.
 
 The deploy CLI refuses apply until protected GO evidence binds the plan. The deploy runner reads every unit
 before the install (`{"is_active":"absent"}` for one not installed yet; a failed read stops that
