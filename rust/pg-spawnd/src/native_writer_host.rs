@@ -153,12 +153,16 @@ impl Host {
     /// Push `head` to `target` with its receipt in one push (a lane gets its designated receipt
     /// ref, any other branch is pushed alone). The caller holds the mutation guard.
     fn publish_head(&mut self, head: &str, target: &str) -> Result<(), String> {
+        // Writer work is done. Host reclamation takes its own exclusive lease.
+        self.end_cargo_target(false);
         // Resolve the target on the owning host, outside the Codex .git masks.
         if !cfg!(test)
             || commands::read_record(&self.record_path)
                 .is_ok_and(|record| record.get("cargo_build").is_some())
         {
-            let pin = self.cargo_build()?;
+            let pin = self
+                .cargo_build()
+                .map_err(|error| format!("cargo push preflight: {error}"))?;
             pg_worker_core::disk_runtime::pre_push_cargo(&self.cwd, &pin)
                 .map_err(|error| format!("cargo push preflight: {error}"))?;
         }
@@ -204,7 +208,7 @@ impl Host {
         directory: &Path,
     ) -> Result<Command, String> {
         let pin = self.cargo_build()?;
-        let cargo_target = &self.cargo_slot(&pin)?.path;
+        let cargo_target = self.prepare_turn_target(&pin)?;
         let git_dirs = crate::native_writer_sandbox::git_dirs(&self.cwd, Some(&self.tool_path))
             .map_err(|e| e.to_string())?;
         let roots = crate::native_writer_sandbox::writable_roots(

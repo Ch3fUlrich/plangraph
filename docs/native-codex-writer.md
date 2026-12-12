@@ -54,13 +54,14 @@ and records `nav_index.warning`. Use the recorded commit and identity with
 A card may name `effort` `high` or `xhigh` only
 together with `effort_decision: "D-<n>"`; any other effort refuses with
 `effort_invalid` or `effort_needs_decision` before Codex starts, and the manifest
-and ledger row record the effort used. The worker queues for an exclusive Cargo pool
-slot before launching the first turn. It uses the same target and build directory
-for each turn and its owned fast checks and push gate. The supervisor reports waits
-and the recorded holder PIDs, records the assigned slot as `cargo_slot`, and releases
-the OS lease when the run ends. At terminal exit, the supervisor removes the
-private Cargo target while it still holds the lease. A live Cargo lock defers
-removal to the idle-target sweep. The worker drives the batch writer loop itself (R-batch-01..04, 06;
+and ledger row record the effort used. The worker leases a private Cargo target
+for the run. Before every writer turn it ensures that directory exists on the
+host, then uses it as both the Cargo target and build directory in the sandbox.
+Owned fast checks reuse the target. Pool cleanup and disk hygiene protect the
+target of an unfinished run even between leases. The worker releases the writer
+lease before host push preflight and acquires a target lease for the Git push.
+At terminal exit the worker can remove the target under its lease. A live Cargo
+lock defers removal to the idle-target sweep. The worker drives the batch writer loop itself (R-batch-01..04, 06;
 `rust/pg-spawnd/src/native_writer.rs`). The worker reads the writer's status file for each batch item. A turn that commits
 and leaves items open continues in the same session with the remaining keys, with
 up to six continuation turns. A turn with no commit beyond the base runs no gate.

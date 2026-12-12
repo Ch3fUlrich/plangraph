@@ -98,7 +98,11 @@ The same reclaim (`host_ready.reclaim_cargo_target`) also prunes `cli-tests/<che
 the newest `PLANGRAPH_CLI_TESTS_KEEP` (default 3), none untouched for 24 h; `tools/preflight.py` runs it
 before the pre-push hook builds (lease wait 5 s, then skipped), so the push cache stays under the cap.
 Native pre-push measures the same shared slot contents before and after reclaiming
-artifacts. Legacy private run targets contribute to the filesystem free-space check.
+artifacts. The host runs this preflight after releasing the writer's lease and
+before starting Git. If reclamation is blocked by a lease, an active build, or
+a Git directory in the target, the run records the refusal and the accepted
+head for a push-only retry. Legacy private run targets contribute to the
+filesystem free-space check.
 An independent one-second runtime sample reaps runs at the shared cap or below
 2 GiB free (rule 7.1). Sampling permits transient overshoot between measurements;
 it is not a filesystem quota. Building artifacts are never deleted; idle admission
