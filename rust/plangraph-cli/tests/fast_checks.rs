@@ -915,7 +915,7 @@ case " $* " in
   *" test "*" --no-run "*)
     if test "${FIXTURE_COMPILE_FAIL:-}" = 1; then
       printf '%s\n' "$*" >> "$FIXTURE_EVENTS"
-      printf '{"reason":"compiler-message","package_id":"path+file://%s/rust/demo#demo@1.0.0","message":{"level":"error","code":{"code":"E0061"},"message":"fixture error","spans":[{"is_primary":true,"file_name":"%s/rust/demo/tests/selected.rs"}]}}\n' "$PWD" "$PWD"
+      printf '%s\n' '{"reason":"compiler-message","package_id":"path+file:///fixture/demo#demo@0.1.0","message":{"level":"error","code":{"code":"E0061"},"message":"fixture compiler error","spans":[]}}'
       exit 1
     fi
     printf '{"reason":"compiler-artifact","fresh":false}\n';;
@@ -978,4 +978,6 @@ esac
     assert_eq!(rows[0]["outcome"], "shared_baseline_failure", "{text}");
     assert_eq!(rows[0]["tests_started"], 0, "{text}");
     assert_eq!(rows[0]["base"], base, "{text}");
+    assert_eq!(rows[0]["diagnostics"][0]["package"], "demo@0.1.0");
+    assert_eq!(rows[0]["diagnostics"][0]["code"], "E0061");
 }
