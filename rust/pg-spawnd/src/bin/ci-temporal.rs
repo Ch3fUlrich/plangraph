@@ -202,7 +202,12 @@ mod tests {
                     .split("\n  rust-spike:\n")
                     .next()
                     .unwrap();
-                assert!(worker.contains("--bin ci-temporal -- cargo test"));
+                let worker = worker.split("\n  rust-worker-guard:\n").next().unwrap();
+                assert!(worker.contains("partition: ${{ fromJSON(needs.select.outputs.affected == 'true' && '[1]' || '[1,2]') }}"));
+                assert!(worker.contains("--bin ci-temporal -- cargo nextest run"));
+                assert!(worker.contains("--partition \"hash:${{ matrix.partition }}/2\""));
+                assert!(worker.contains("not binary(admission_policy_guard)"));
+                assert!(worker.contains("not binary(admission_policy_guard_probes)"));
             }
             for forbidden in [concat!("17", "233"), concat!("/tmp/", "temporal.log")] {
                 assert!(
