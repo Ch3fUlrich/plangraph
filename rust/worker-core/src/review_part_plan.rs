@@ -66,6 +66,7 @@ pub struct ReviewPlan {
 pub struct ReviewLimits {
     pub max_changed_lines: usize,
     pub max_files: usize,
+    pub max_patch_bytes: usize,
     pub max_attempts_per_part: usize,
 }
 
@@ -84,7 +85,18 @@ impl ReviewLimits {
         Self {
             max_changed_lines: limit("max_changed_lines", 400),
             max_files: limit("max_files", 12),
+            max_patch_bytes: limit("max_patch_bytes", diff_cap(leg)).min(diff_cap(leg)),
             max_attempts_per_part: limit("max_attempts_per_part", 3),
+        }
+    }
+
+    /// Apply the tightest budget of two eligible legs to the same manifest.
+    pub fn restrict(self, other: Self) -> Self {
+        Self {
+            max_changed_lines: self.max_changed_lines.min(other.max_changed_lines),
+            max_files: self.max_files.min(other.max_files),
+            max_patch_bytes: self.max_patch_bytes.min(other.max_patch_bytes),
+            max_attempts_per_part: self.max_attempts_per_part.min(other.max_attempts_per_part),
         }
     }
 }
@@ -103,6 +115,20 @@ fn payload(group: &[Fragment<'_>]) -> Vec<u8> {
         previous = Some(path);
     }
     result
+}
+
+/// Count bytes as they will be written, including only one header per consecutive file.
+fn payload_size(group: &[Fragment<'_>]) -> usize {
+    let mut previous = None;
+    group
+        .iter()
+        .map(|fragment| {
+            let path = fragment.file.paths.as_slice();
+            let size = fragment.byte_len(previous != Some(path));
+            previous = Some(path);
+            size
+        })
+        .sum()
 }
 
 fn metrics(group: &[Fragment<'_>]) -> (usize, usize) {
@@ -145,7 +171,7 @@ pub fn plan_review_parts<'a>(
     inline: bool,
     mandatory: bool,
 ) -> Result<ReviewPlan, String> {
-    if limits.max_changed_lines == 0 || limits.max_files == 0 {
+    if limits.max_changed_lines == 0 || limits.max_files == 0 || limits.max_patch_bytes == 0 {
         return Err("review part limits must be positive".into());
     }
     let by_item = files.iter().all(|file| file.item.is_some());
@@ -158,7 +184,7 @@ pub fn plan_review_parts<'a>(
         if !file.paths.iter().all(|path| valid_diff_path(path)) {
             return Err("invalid review path".into());
         }
-        let fragments = fragments(file, limits.max_changed_lines)?;
+        let fragments = fragments(file, limits)?;
         if fragments[0].exempt() {
             auxiliary.extend(fragments);
         } else {
@@ -183,7 +209,10 @@ pub fn plan_review_parts<'a>(
         + auxiliary.len();
     let fits = |group: &[Fragment<'_>]| {
         let (lines, files) = metrics(group);
-        if lines > limits.max_changed_lines || files > limits.max_files {
+        if lines > limits.max_changed_lines
+            || files > limits.max_files
+            || payload_size(group) > limits.max_patch_bytes
+        {
             return false;
         }
         if !inline {
@@ -218,7 +247,7 @@ pub fn plan_review_parts<'a>(
                     .and_then(|item| item.file.paths.last())
                     .map(String::as_str);
                 return Err(oversized_reason(
-                    diff_cap(leg),
+                    limits.max_patch_bytes,
                     leg_max_request_tokens(leg),
                     path,
                 ));
@@ -243,8 +272,12 @@ pub fn plan_review_parts<'a>(
             }
         }
     }
-    if !auxiliary.is_empty() {
+    if fits(&auxiliary) && !auxiliary.is_empty() {
         append(auxiliary)?;
+    } else {
+        for fragment in auxiliary {
+            append(vec![fragment])?;
+        }
     }
     if !current.is_empty() {
         groups.push(current);

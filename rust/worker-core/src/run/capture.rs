@@ -43,6 +43,7 @@ struct State {
     events: Vec<Value>,
     ts: Option<f64>,
     seq: u64,
+    received_output: bool,
 }
 pub struct Capture {
     state: Mutex<State>,
@@ -144,14 +145,18 @@ impl Capture {
                 events: Vec::new(),
                 ts: None,
                 seq: 0,
+                received_output: false,
             }),
         }
     }
     pub fn feed(&self, stream: Stream, bytes: &[u8]) {
-        self.state
-            .lock()
-            .unwrap()
-            .consume(stream as usize, bytes, false);
+        let mut state = self.state.lock().unwrap();
+        state.received_output |= !bytes.is_empty();
+        state.consume(stream as usize, bytes, false);
+    }
+    /// Report raw bytes even when the scrubber is still buffering their line.
+    pub(super) fn received_output(&self) -> bool {
+        self.state.lock().unwrap().received_output
     }
     pub fn finish(&self, stream: Stream) {
         self.state

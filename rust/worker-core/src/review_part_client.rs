@@ -29,8 +29,7 @@ pub fn needs_review_parts(repo: &Path, base: &str, head: &str) -> Result<bool, S
     if let Some(overrides) = policy["legs"].as_object() {
         for id in overrides.keys() {
             let next = ReviewLimits::from_policy(&policy, &json!({"id":id}));
-            limits.max_changed_lines = limits.max_changed_lines.min(next.max_changed_lines);
-            limits.max_files = limits.max_files.min(next.max_files);
+            limits = limits.restrict(next);
         }
     }
     let plan = plan_review_parts(base, head, &files, limits, &Value::Null, "", false, false)?;

@@ -299,6 +299,7 @@ mod tests {
         let limits = super::super::ReviewLimits {
             max_changed_lines: 400,
             max_files: 1,
+            max_patch_bytes: super::super::DEFAULT_DIFF_CAP,
             max_attempts_per_part: 3,
         };
         let mut plan = super::super::plan_review_parts(

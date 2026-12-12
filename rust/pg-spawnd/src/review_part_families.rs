@@ -16,15 +16,20 @@ pub(crate) fn dispatch(
     route: &Value,
 ) -> Result<Value, ToolError> {
     use pg_worker_core::review_split as core;
-    let seat_plans = crate::seat_fallback::seat_plans(route).map_err(|error| {
+    let mut seat_plans = crate::seat_fallback::seat_plans(route).map_err(|error| {
         parameter(format!(
             "verdict=MISSING second family: {}",
             error.into_error_data().message
         ))
     })?;
+    if args.get("no_fallthrough") != Some(&json!(true)) {
+        for plan in &mut seat_plans {
+            add_family_alternates(plan, route);
+        }
+    }
     let legs: Vec<_> = seat_plans
         .iter()
-        .map(|plan| plan["first_leg"].clone())
+        .flat_map(|plan| plan["legs"].as_array().into_iter().flatten().cloned())
         .collect();
     let mut scopes = crate::review_part_scope::joint_plan(args, &legs)?;
     let cwd = args["card"]["review_checkout"]
@@ -143,4 +148,31 @@ pub(crate) fn dispatch(
         crate::review_part_shadow::start(state, args, host, runs, route, &result);
     }
     Ok(result)
+}
+
+/// Keep only routed repository-capable replacements from the same required review slot.
+fn add_family_alternates(plan: &mut Value, route: &Value) {
+    let selected = &plan["first_leg"];
+    let Some(id) = selected["id"].as_str() else {
+        return;
+    };
+    let Some((choices, _)) = pg_worker_core::review_split::REQUIRED_LEGS
+        .iter()
+        .find(|(choices, _)| choices.contains(&id))
+    else {
+        return;
+    };
+    let candidates = route["legs"].as_array().into_iter().flatten();
+    let alternatives = choices
+        .iter()
+        .skip_while(|&&candidate| candidate != id)
+        .skip(1)
+        .filter_map(|&id| {
+            candidates
+                .clone()
+                .find(|leg| leg["id"] == id && leg["tool_mode"] == "tools")
+        });
+    plan["legs"] = json!(std::iter::once(selected)
+        .chain(alternatives)
+        .collect::<Vec<_>>());
 }

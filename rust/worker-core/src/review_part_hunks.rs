@@ -1,5 +1,5 @@
 //! Patch ranges and hunk rendering for the review planner.
-use super::MeasuredPatch;
+use super::{MeasuredPatch, ReviewLimits};
 
 #[derive(Clone)]
 pub(super) struct Fragment<'a> {
@@ -12,6 +12,17 @@ pub(super) struct Fragment<'a> {
 }
 
 impl Fragment<'_> {
+    /// Size of this fragment in the rendered patch.
+    pub(super) fn byte_len(&self, include_file_header: bool) -> usize {
+        self.end - self.start
+            + self.hunk_header.as_ref().map_or(0, String::len)
+            + if include_file_header {
+                self.header.len()
+            } else {
+                0
+            }
+    }
+
     pub(super) fn append(&self, payload: &mut Vec<u8>, include_file_header: bool) {
         if include_file_header {
             payload.extend(self.header);
@@ -36,7 +47,11 @@ fn changes(line: &[u8]) -> bool {
     line.starts_with(b"+") || line.starts_with(b"-")
 }
 
-pub(super) fn fragments(file: &MeasuredPatch, limit: usize) -> Result<Vec<Fragment<'_>>, String> {
+/// Make fragments that satisfy both hunk size budgets before packing.
+pub(super) fn fragments(
+    file: &MeasuredPatch,
+    limits: ReviewLimits,
+) -> Result<Vec<Fragment<'_>>, String> {
     let mut offset = 0;
     let mut hunks = Vec::new();
     for line in file.bytes.split_inclusive(|&b| b == b'\n') {
@@ -72,10 +87,15 @@ pub(super) fn fragments(file: &MeasuredPatch, limit: usize) -> Result<Vec<Fragme
             header: &file.bytes[..first],
             hunk_header: None,
         };
-        if fragment.exempt() || changed_lines <= limit {
+        let line_limit = if fragment.exempt() {
+            usize::MAX
+        } else {
+            limits.max_changed_lines
+        };
+        if changed_lines <= line_limit && fragment.byte_len(true) <= limits.max_patch_bytes {
             result.push(fragment);
         } else {
-            split_hunk(fragment, limit, &mut result)?;
+            split_hunk(fragment, line_limit, limits.max_patch_bytes, &mut result)?;
         }
     }
     Ok(result)
@@ -85,6 +105,7 @@ pub(super) fn fragments(file: &MeasuredPatch, limit: usize) -> Result<Vec<Fragme
 fn split_hunk<'a>(
     fragment: Fragment<'a>,
     limit: usize,
+    max_patch_bytes: usize,
     result: &mut Vec<Fragment<'a>>,
 ) -> Result<(), String> {
     let bytes = &fragment.file.bytes[fragment.start..fragment.end];
@@ -115,8 +136,24 @@ fn split_hunk<'a>(
         hunk_header: Some(format!("@@ -{old},{old_count} +{new},{new_count} @@\n")),
         ..fragment.clone()
     };
-    for line in bytes[header_end..].split_inclusive(|&b| b == b'\n') {
-        if count == limit && changes(line) {
+    // Four decimal usize values and the hunk punctuation fit in this reserve.
+    const HUNK_HEADER_RESERVE: usize = 96;
+    let body_limit =
+        max_patch_bytes.saturating_sub(fragment.header.len().saturating_add(HUNK_HEADER_RESERVE));
+    let mut lines = bytes[header_end..]
+        .split_inclusive(|&b| b == b'\n')
+        .peekable();
+    while let Some(line) = lines.next() {
+        // Git's no-newline marker belongs to the line immediately before it.
+        let trailing_marker = lines
+            .peek()
+            .filter(|line| line.starts_with(b"\\ "))
+            .map_or(0, |line| line.len());
+        if offset > begin
+            && ((count == limit && changes(line))
+                || offset - begin + line.len() + trailing_marker > body_limit
+                    && !line.starts_with(b"\\ "))
+        {
             result.push(piece(begin, offset, count, old, new, old_count, new_count));
             old += old_count;
             new += new_count;

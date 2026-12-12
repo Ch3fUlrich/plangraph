@@ -7,6 +7,8 @@ use super::{
 };
 use serde_json::{json, Value};
 use std::{io::Read, path::Path};
+#[path = "native_writer_report.rs"]
+mod report;
 
 /// Collect outstanding items or report why the writer cannot finish them.
 fn unreported_items(record: &Value) -> Result<Vec<String>, (i32, String)> {
@@ -31,6 +33,7 @@ fn unreported_items(record: &Value) -> Result<Vec<String>, (i32, String)> {
             Err(error) => return Err((7, format!("writer status: {error}"))),
         }
     }
+    report::lint(&status).map_err(|reason| (7, reason))?;
     for row in status.lines() {
         let Some((key, detail)) = ["DONE ", "SKIPPED ", "ALREADY DONE "]
             .into_iter()

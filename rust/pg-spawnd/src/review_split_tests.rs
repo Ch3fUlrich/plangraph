@@ -6,6 +6,7 @@ fn fixture_scopes() -> crate::review_part_scope::ScopePlan {
     let limits = ReviewLimits {
         max_changed_lines: 400,
         max_files: 1,
+        max_patch_bytes: pg_worker_core::review_split::DEFAULT_DIFF_CAP,
         max_attempts_per_part: 3,
     };
     let files = ["a/x", "b/y"].map(|path| MeasuredPatch {
@@ -28,11 +29,15 @@ fn fixture_scopes() -> crate::review_part_scope::ScopePlan {
     crate::review_part_scope::ScopePlan {
         plan,
         limits,
+        policy: Value::Null,
         inline: true,
         reused: vec![],
     }
 }
 use serde_json::json;
+
+#[path = "review_large_input_tests.rs"]
+mod large_input;
 
 #[test]
 fn groups_by_top_level_dir_and_packs_small_dirs_and_splits_big_dir() {
