@@ -67,6 +67,13 @@ families or advertised as a second Anthropic family.
   row has no harness refuses with `override model missing registry data:
   harness` (the missing field is named).
 
+## Detached seat leases
+
+The Rust seat pool checks the active admission grant before preparing or
+finishing a checkout. The supervisor finishes the seat after its process
+group exits and before releasing the grant. A finish submitted after release
+fails verification before any checkout operation.
+
 ## Read a saved review
 
 Run `plangraph review inspect-run STATE RUN_ID` with the spawner state directory

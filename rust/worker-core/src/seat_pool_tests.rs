@@ -186,6 +186,32 @@ fn dirty_slot_is_clean_and_repinned_on_next_grant() {
 }
 
 #[test]
+fn late_finish_preserves_the_released_slot_at_the_new_head() {
+    let mut f = Fixture::new();
+    let first = seat(&mut f);
+    fs::write(first.checkout.join("leftover"), "scratch").unwrap();
+    let next_head = commit_empty(Path::new(&f.repo.root));
+    assert!(
+        slots::with_table(&f.state, Duration::from_secs(5), |table| {
+            slots::release(table, &first.run_id, 1, 1)
+        })
+        .unwrap()
+    );
+
+    grant(&f, "next-run");
+    let next = prepare_seat(&f.repo, &workspace(&f), &f.state, "next-run", 1).unwrap();
+    assert_eq!(next.checkout, first.checkout);
+    assert!(matches!(
+        finish_seat(&f.repo, &first),
+        Err(WriterError::Verify)
+    ));
+    assert_eq!(checkout_head(&next.checkout), next_head);
+    assert!(git(&next.checkout, &["status", "--porcelain=v1", "-z"])
+        .unwrap()
+        .is_empty());
+}
+
+#[test]
 fn moved_detached_head_fails_and_resets() {
     let mut f = Fixture::new();
     let proof = seat(&mut f);
