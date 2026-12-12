@@ -76,6 +76,12 @@ pub(super) fn run(repo: &Path, branch: &str) -> Result<(), String> {
         ));
     }
     let reference = format!("refs/heads/{branch}");
+    let head = git::out(repo, &["rev-parse", "--verify", &reference])?;
+    if repo.join("tools/ci_select.py").is_file()
+        || git::out(repo, &["cat-file", "-t", "origin/main:tools/ci_select.py"]).is_ok()
+    {
+        pg_worker_core::fast_check_stamp::landing_gate::require_green(repo, &head)?;
+    }
     let local_env = git::out(repo, &["rev-parse", "--local-env-vars"])?;
     // Keep credentials and hook configuration, but keep the push in the chosen checkout.
     let mut command = Command::new("git");
@@ -90,7 +96,7 @@ pub(super) fn run(repo: &Path, branch: &str) -> Result<(), String> {
             "push",
             "--no-follow-tags",
             "origin",
-            &format!("{reference}:{reference}"),
+            &format!("{head}:{reference}"),
         ])
         .status()
         .map_err(|e| format!("train push failed: {e}"))?;

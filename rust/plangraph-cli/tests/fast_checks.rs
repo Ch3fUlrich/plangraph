@@ -393,6 +393,7 @@ fn owned_fast_checks_removes_checkout_and_keeps_exact_head_stamp() {
     let root = repo.path();
     let cache = tempfile::tempdir().unwrap();
     git(root, &["init", "-q"]);
+    fs::write(root.join(".gitignore"), "/generated\n").unwrap();
     replay::install_policy_fixture(root);
     let tools = root.join("tools");
     fs::create_dir_all(tools.join("split")).unwrap();
@@ -781,6 +782,7 @@ fn red_test_steps_report_every_failure_but_clippy_stops_the_tests() {
         "python3",
         r#"#!/bin/sh
 case "$1 $*" in
+-I*) exit 0;;
 tools/ci_select.py*) echo rust=true; echo pytest=true;;
 tools/affected_tests.py*--run*) echo 'FAILED tests/test_red.py::test_python'; exit 1;;
 tools/affected_tests.py*) echo '{"tests": ["tests/test_spawner_import_guard.py"]}';;
@@ -795,6 +797,7 @@ case "$1" in
 clippy) test -z "$FAIL_CLIPPY";;
 test)
     case " $* " in *' --no-fail-fast '*) ;; *) exit 4;; esac
+    case " $* " in *' --no-run '*) exit 0;; esac
     echo 'test red_fixture ... FAILED'
     echo 'test result: FAILED. 0 passed; 1 failed'
     echo 'error: test failed, to rerun pass `-p case --test red`' >&2
@@ -861,4 +864,120 @@ fn fast_checks_selects_unit_tests_included_from_a_support_file() {
         command.contains("cold_start_has_independent_run_budget"),
         "{command}"
     );
+}
+
+/// Cargo admission is distinct from the observed execution of a selected harness.
+#[cfg(unix)]
+#[test]
+fn cargo_preparation_reports_cache_before_a_harness_can_run() {
+    use pg_worker_core::executable_test_support::write_script;
+    let path = std::env::var_os("PATH").expect("test executable search path");
+    let repo = tempfile::tempdir().unwrap();
+    let root = repo.path();
+    let cache = tempfile::tempdir().unwrap();
+    git(root, &["init", "-q"]);
+    for (name, content) in [
+        ("tools/ci_select.py", "print('rust=true')\n"),
+        ("tools/split/scrub_check.py", ""),
+        ("tools/check_file_size.py", ""),
+        ("tools/check_changelog_docs.py", ""),
+        ("tools/ci_commit_gate.py", ""),
+        ("rust/Cargo.toml", "[workspace]\nmembers = ['demo']\n"),
+        ("rust/demo/Cargo.toml", "[package]\nname = 'demo'\n"),
+        ("rust/demo/tests/selected.rs", "// base\n"),
+        ("rust/worker/Cargo.toml", "[package]\nname = 'pg-worker'\n"),
+        (
+            "rust/spikes/temporal-spike/Cargo.toml",
+            "[package]\nname = 'temporal-spike'\n",
+        ),
+    ] {
+        let file = root.join(name);
+        fs::create_dir_all(file.parent().unwrap()).unwrap();
+        fs::write(file, content).unwrap();
+    }
+    git(root, &["add", "."]);
+    git(root, &["commit", "-qm", "base"]);
+    let base = git(root, &["rev-parse", "HEAD"]);
+    fs::write(root.join("rust/demo/tests/selected.rs"), "// candidate\n").unwrap();
+    git(root, &["add", "."]);
+    git(root, &["commit", "-qm", "test"]);
+    let bin = tempfile::tempdir().unwrap();
+    write_script(
+        bin.path(),
+        "python3",
+        "#!/bin/sh\ncase \"$1\" in tools/ci_select.py) echo rust=true;; esac\n",
+    );
+    write_script(
+        bin.path(),
+        "cargo",
+        r#"#!/bin/sh
+case " $* " in
+  *" test "*" --no-run "*)
+    if test "${FIXTURE_COMPILE_FAIL:-}" = 1; then
+      printf '%s\n' "$*" >> "$FIXTURE_EVENTS"
+      printf '%s\n' '{"reason":"compiler-message","package_id":"path+file:///fixture/demo#demo@0.1.0","message":{"level":"error","code":{"code":"E0061"},"message":"fixture compiler error","spans":[]}}'
+      exit 1
+    fi
+    printf '{"reason":"compiler-artifact","fresh":false}\n';;
+  *" test "*) printf '     Running tests/selected.rs (selected)\n' >&2
+              printf 'running 1 test\ntest result: ok. 1 passed; 0 failed;\n';;
+esac
+"#,
+    );
+    let path = std::env::join_paths(
+        std::iter::once(bin.path().to_path_buf()).chain(std::env::split_paths(&path)),
+    )
+    .unwrap();
+    let mut launch = fast_checks_with_fixture_target(&cache.path().join("target"));
+    launch
+        .current_dir(root)
+        .args(["fast-checks", "--owned-worktree", "--base", &base])
+        .env("PATH", path)
+        .env("CARGO_HOME", bin.path())
+        .env("HOME", bin.path())
+        .env("PG_FAST_CHECK_SLOT_WAIT_S", "90");
+    let output = launch.output().unwrap();
+    assert!(output.status.success(), "{output:?}");
+    let text = String::from_utf8(output.stdout).unwrap();
+    let rows: Vec<serde_json::Value> = text
+        .lines()
+        .filter_map(|line| line.strip_prefix("FAST-CHECK-PHASE "))
+        .map(|row| serde_json::from_str(row).unwrap())
+        .collect();
+    let cache = rows
+        .iter()
+        .position(|r| r["cache_readiness"] == "rebuilt")
+        .unwrap();
+    let test = rows
+        .iter()
+        .position(|r| r["phase"] == "test" && r["tests_started"] == 1)
+        .unwrap();
+    assert!(cache < test, "{text}");
+    assert_eq!(rows[cache]["slot"], rows[test]["slot"]);
+    assert_eq!(rows[test]["binary"], "tests/selected.rs");
+
+    let events = bin.path().join("compiler-events");
+    let output = launch
+        .env("FIXTURE_COMPILE_FAIL", "1")
+        .env("FIXTURE_EVENTS", &events)
+        .output()
+        .unwrap();
+    assert_eq!(output.status.code(), Some(1), "{output:?}");
+    let commands = fs::read_to_string(&events).unwrap();
+    let commands: Vec<_> = commands.lines().collect();
+    assert_eq!(commands.len(), 2, "{commands:?}");
+    assert_eq!(commands[0], commands[1], "{commands:?}");
+    assert!(commands[0].contains("--test selected"));
+    let text = String::from_utf8(output.stdout).unwrap();
+    let rows: Vec<serde_json::Value> = text
+        .lines()
+        .filter_map(|line| line.strip_prefix("FAST-CHECK-COMPILE "))
+        .map(|row| serde_json::from_str(row).unwrap())
+        .collect();
+    assert_eq!(rows.len(), 1, "{text}");
+    assert_eq!(rows[0]["outcome"], "shared_baseline_failure", "{text}");
+    assert_eq!(rows[0]["tests_started"], 0, "{text}");
+    assert_eq!(rows[0]["base"], base, "{text}");
+    assert_eq!(rows[0]["diagnostics"][0]["package"], "demo@0.1.0");
+    assert_eq!(rows[0]["diagnostics"][0]["code"], "E0061");
 }

@@ -15,14 +15,22 @@ use std::time::{Duration, Instant};
 pub(super) type Result<T> = std::result::Result<T, String>;
 const WALL_BUDGET: Duration = Duration::from_secs(300);
 
+#[path = "fast_check_compile_baseline.rs"]
+mod compile_baseline;
 #[path = "fast_check_fleet.rs"]
 mod fleet;
 #[path = "fast_check_full.rs"]
 mod full;
 #[path = "fast_check_gate.rs"]
 mod gate;
+#[path = "fast_check_lane_gate.rs"]
+mod lane_gate;
 #[path = "fast_check_worktree.rs"]
 mod owned;
+#[path = "fast_check_python.rs"]
+mod python;
+#[path = "fast_check_readiness.rs"]
+mod readiness;
 #[path = "fast_check_selector.rs"]
 mod selector;
 #[path = "fast_check_target.rs"]
@@ -65,7 +73,7 @@ mod tests {
         assert_eq!(result.as_ref().err().map(String::as_str), (rc != 0).then_some("failed: affected-tests"));
         let steps = format!("check affected-tests rc={rc} wall=1.250\n{budget}");
         assert_eq!(std::fs::read_to_string(&path).unwrap(), steps);
-        assert_eq!(owned::settle(root, head, &path, owned::fixture_status(result.is_ok())).is_ok(), rc == 0);
+        assert_eq!(owned::settle(root, head, None, &path, owned::fixture_status(result.is_ok())).is_ok(), rc == 0);
         let text = format!("head {head}\nresult {}\n{steps}", if rc == 0 { "green" } else { "red" });
         assert_eq!(std::fs::read_to_string(fast_check_stamp(root, head).unwrap()).unwrap(), text);
         let tip = stamp::local_receipt_ref(head);
@@ -250,6 +258,7 @@ fn execute(args: &[String]) -> Result<()> {
     let mut dry = false;
     let mut owned = false;
     let mut train = false;
+    let mut lane = false;
     let mut rust_test_plan = false;
     let mut retry_unchanged = false;
     let mut retry_base = None;
@@ -259,6 +268,7 @@ fn execute(args: &[String]) -> Result<()> {
         match args[index].as_str() {
             "--plan" => dry = true,
             "--train" => train = true,
+            "--lane" => lane = true,
             "--retry-unchanged" => retry_unchanged = true,
             "--retry-base" => {
                 index += 1;
@@ -281,6 +291,12 @@ fn execute(args: &[String]) -> Result<()> {
     if retry_base.is_some() && !retry_unchanged {
         return Err("--retry-base requires --retry-unchanged".into());
     }
+    if lane && (train || rust_test_plan || retry_unchanged || files.is_some()) {
+        return Err("--lane runs only the whole-workspace gate".into());
+    }
+    if lane && !dry && !owned && std::env::var_os(owned::RESULTS_ENV).is_none() {
+        return Err("--lane requires --owned-worktree".into());
+    }
     if rust_test_plan {
         if owned || train || files.is_some() {
             return Err("--rust-test-plan requires a real affected diff".into());
@@ -297,12 +313,24 @@ fn execute(args: &[String]) -> Result<()> {
         }
         return owned::run(&root, args);
     }
-    let (gate, paths) = gate::inputs(&root, &base, files, dry)?;
+    let (gate, paths) = if lane {
+        (gate::Gate::Selector, Vec::new())
+    } else {
+        gate::inputs(&root, &base, files, dry)?
+    };
     let gate::Plan {
         selection,
-        steps,
+        mut steps,
         _scratch,
-    } = gate.plan(&root, &base, &paths, train)?;
+    } = if lane {
+        gate::Plan {
+            selection: String::new(),
+            steps: lane_gate::steps(),
+            _scratch: None,
+        }
+    } else {
+        gate.plan(&root, &base, &paths, train)?
+    };
     print!("{selection}");
     if dry {
         for step in steps {
@@ -313,7 +341,9 @@ fn execute(args: &[String]) -> Result<()> {
     let retry_paths = retry_base
         .map(|base| gate::inputs(&root, base, None, true).map(|(_, paths)| paths))
         .transpose()?;
-    replay::verify(&root, &base)?;
+    if !lane {
+        replay::verify(&root, &base)?;
+    }
     // Git's diff guard does not report CRLF consistently across core.whitespace settings.
     for path in &paths {
         if path.ends_with(".rs") {
@@ -326,6 +356,32 @@ fn execute(args: &[String]) -> Result<()> {
             }
         }
     }
+    let results = std::env::var_os(owned::RESULTS_ENV).map(PathBuf::from);
+    let mut checks = Vec::new();
+    if let Some(index) = steps.iter().position(|step| step.label == "file-size") {
+        let step = steps.remove(index);
+        let tick = Instant::now();
+        let mut check = Command::new(&step.args[0]);
+        check
+            .args(&step.args[1..])
+            .current_dir(&root)
+            .env("FILESIZE_REQUIRE_BASE", &base);
+        if results.is_some() {
+            check.args(["--head", "HEAD"]);
+        }
+        let status = check
+            .status()
+            .map_err(|error| format!("file-size: {error}"))?;
+        checks.push(stamp::Check {
+            label: step.label.clone(),
+            rc: status.code().unwrap_or(-1),
+            seconds: tick.elapsed().as_secs_f64(),
+        });
+        if !status.success() {
+            return finish(start.elapsed(), &checks, &[step.label], results.as_deref());
+        }
+    }
+    let lease_started = Instant::now();
     let cargo = if matches!(gate, gate::Gate::Selector) {
         let pin = resolve_placement()?;
         let encoded = serde_json::to_string(&pin).map_err(|error| error.to_string())?;
@@ -337,6 +393,25 @@ fn execute(args: &[String]) -> Result<()> {
         let head = pg_worker_core::git::git(&root, &["rev-parse", "HEAD"])
             .map_err(|error| error.to_string())?;
         let wait = target::configured_slot_wait()?;
+        let inherited = std::env::var(owned::PREPARE_MILLIS)
+            .ok()
+            .and_then(|value| value.parse().ok())
+            .map(Duration::from_millis);
+        let deadline = lease_started
+            + inherited
+                .or(wait)
+                .unwrap_or(readiness::DEFAULT_PREPARE_BUDGET);
+        let report_lease = std::env::var_os(LEASED_SLOT_ENV).is_none();
+        if report_lease {
+            readiness::phase(
+                "lease",
+                "started",
+                lease_started,
+                None,
+                None,
+                serde_json::Value::Null,
+            );
+        }
         let target = match std::env::var_os(LEASED_SLOT_ENV) {
             Some(named) => Held::inherited(&pin.primary, Path::new(&named))?,
             None => Held::leased(resolve_cargo_target(
@@ -347,17 +422,76 @@ fn execute(args: &[String]) -> Result<()> {
                 &mount,
             )?),
         };
+        if report_lease {
+            readiness::phase(
+                "lease",
+                "completed",
+                lease_started,
+                Some(target::SlotRef::slot_index(&target)),
+                None,
+                serde_json::Value::Null,
+            );
+        }
         // Every step, the Python ones too, finds cargo on a host whose PATH lacks rustup's bin.
         let cargo_path = pg_worker_core::cargo_bin::child_path();
-        Some((pin, encoded, mount, target, cargo_path))
+        Some((pin, encoded, mount, target, cargo_path, deadline))
     } else {
         None
     };
     let mut failures = Vec::new();
     let mut red_tests = Vec::new();
-    let mut checks = Vec::new();
-    let results = std::env::var_os(owned::RESULTS_ENV).map(PathBuf::from);
-    let previous = retry::previous_steps(&root)?;
+    let previous = if lane {
+        Vec::new()
+    } else {
+        retry::previous_steps(&root)?
+    };
+    let python = if steps
+        .iter()
+        .chain(previous.iter().map(|(_, step)| step))
+        .any(|step| step.args[0] == "python3" && step.is_test())
+    {
+        let python = python::resolve(&root)?;
+        println!("fast-checks Python: {}", python.display());
+        Some(python)
+    } else {
+        None
+    };
+    if let Some((pin, encoded, _mount, target, cargo_path, deadline)) = &cargo {
+        for step in steps.iter().filter(|step| readiness::applies(step)) {
+            let mut command = Command::new(&step.args[0]);
+            replay::scrub_test_env(&mut command);
+            command.current_dir(&root).args(&step.args[1..]);
+            configure_cargo_check(&mut command, target, cargo_path.as_deref(), encoded, true);
+            pin.revalidate().map_err(|error| error.to_string())?;
+            let prepared = Instant::now();
+            let output = readiness::prepare(&command, *deadline, target, &step.label)?;
+            if !output.status.success() {
+                compile_baseline::record(
+                    &root,
+                    &base,
+                    &command,
+                    &output.stdout,
+                    target,
+                    *deadline,
+                    results.as_deref(),
+                )?;
+                let label = format!("{}/compile", step.label);
+                return finish(
+                    Duration::ZERO,
+                    &[stamp::Check {
+                        label: label.clone(),
+                        rc: output.status.code().unwrap_or(-1),
+                        seconds: prepared.elapsed().as_secs_f64(),
+                    }],
+                    &[label],
+                    results.as_deref(),
+                );
+            }
+        }
+    }
+    let admission = cargo
+        .as_ref()
+        .map_or(Duration::ZERO, |_| lease_started.elapsed());
     for (prior, step) in previous
         .into_iter()
         .chain(steps.into_iter().map(|step| (None, step)))
@@ -370,11 +504,18 @@ fn execute(args: &[String]) -> Result<()> {
             break;
         }
         let test = step.is_test();
-        if prior.is_none() && !failures.is_empty() && !test {
+        if !lane && prior.is_none() && !failures.is_empty() && !test {
             continue;
         }
         let tick = Instant::now();
-        let mut command = Command::new(&step.args[0]);
+        let program = if step.args[0] == "python3" && test {
+            python
+                .as_deref()
+                .unwrap_or_else(|| Path::new(&step.args[0]))
+        } else {
+            Path::new(&step.args[0])
+        };
+        let mut command = Command::new(program);
         if test {
             replay::scrub_test_env(&mut command);
         }
@@ -408,18 +549,9 @@ fn execute(args: &[String]) -> Result<()> {
         if prior.is_none() && retry_unchanged && step.label == "affected-tests" {
             command.env("PG_AFFECTED_SINGLE_ATTEMPT", "1");
         }
-        let status = if let Some((pin, encoded, _mount, target, cargo_path)) = &cargo {
-            if let Some(path) = cargo_path {
-                command.env("PATH", path);
-            }
-            command
-                .env("CARGO_TARGET_DIR", &target.path)
-                .env("CARGO_BUILD_BUILD_DIR", &target.path)
-                .env(PIN_ENV, encoded);
-            pg_worker_core::rust_build::RustBuild::current().force_incremental(&mut command);
-            if !(step.label.starts_with("pg-worker/") && step.label.ends_with("/test")) {
-                command.env("PG_JAIL_BIN", jail_binary(&target.path));
-            }
+        let status = if let Some((pin, encoded, _mount, target, cargo_path, _deadline)) = &cargo {
+            let jail = !(step.label.starts_with("pg-worker/") && step.label.ends_with("/test"));
+            configure_cargo_check(&mut command, target, cargo_path.as_deref(), encoded, jail);
             pin.revalidate().map_err(|error| error.to_string())?;
             if matches!(step.label.as_str(), "affected-tests" | "rust-test-env") {
                 red::pytest(&mut command, &mut red_tests)
@@ -451,7 +583,7 @@ fn execute(args: &[String]) -> Result<()> {
             && retry::is_test_failure(&step, status.code())
             && red_tests.len() > range_start
         {
-            let lease = cargo.as_ref().map(|(_, _, _, target, _)| target);
+            let lease = cargo.as_ref().map(|(_, _, _, target, _, _)| target);
             let still_red = red_tests
                 .split_off(range_start)
                 .into_iter()
@@ -495,12 +627,17 @@ fn execute(args: &[String]) -> Result<()> {
         });
         if !success {
             failures.push(label);
-            if !test {
+            if !lane && !test {
                 break;
             }
         }
     }
-    let result = finish(start.elapsed(), &checks, &failures, results.as_deref());
+    let result = finish(
+        start.elapsed().saturating_sub(admission),
+        &checks,
+        &failures,
+        results.as_deref(),
+    );
     if !red_tests.is_empty() {
         println!("fast-checks red tests:");
         for test in red_tests {
@@ -508,6 +645,28 @@ fn execute(args: &[String]) -> Result<()> {
         }
     }
     result
+}
+
+/// Give the compiler and the test harness the same admitted target and build settings.
+fn configure_cargo_check(
+    command: &mut Command,
+    target: &Held,
+    path: Option<&std::ffi::OsStr>,
+    encoded: &str,
+    jail: bool,
+) {
+    if let Some(path) = path {
+        command.env("PATH", path);
+    }
+    command
+        .env_remove(LEASED_SLOT_ENV)
+        .env("CARGO_TARGET_DIR", &target.path)
+        .env("CARGO_BUILD_BUILD_DIR", &target.path)
+        .env(PIN_ENV, encoded);
+    pg_worker_core::rust_build::RustBuild::current().force_incremental(command);
+    if jail {
+        command.env("PG_JAIL_BIN", jail_binary(&target.path));
+    }
 }
 
 fn finish(wall: Duration, checks: &[Check], failures: &[String], to: Option<&Path>) -> Result<()> {

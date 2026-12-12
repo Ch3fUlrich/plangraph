@@ -7,6 +7,11 @@ rust/pg-hook/** -> docs/rust-hooks.md
 rust/pg-spawnd/src/context_usage.rs -> docs/rust-hooks.md
 rust/pg-spawnd/tests/context_guard.rs -> docs/rust-hooks.md
 tools/hooks/context_guard.py -> docs/rust-hooks.md
+rust/plangraph-cli/src/fast_check_readiness.rs -> CONTRIBUTING.md
+rust/plangraph-cli/src/fast_check_compile_baseline.rs -> CONTRIBUTING.md
+rust/plangraph-cli/src/fast_check_python.rs -> CONTRIBUTING.md
+rust/plangraph-cli/src/fast_check_lane_gate.rs -> CONTRIBUTING.md
+rust/worker-core/src/fast_check_stamp/landing_gate.rs -> CONTRIBUTING.md
 rust/pg-mcp/** -> docs/keeper/mcp-rust.md
 rust/pg-probe/** -> docs/context-probes.md
 rust/pg-reap/** -> docs/pg-reap.md
