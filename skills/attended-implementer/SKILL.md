@@ -170,9 +170,11 @@ memory and CPU. Measure and place before every job that needs resources
   `beta` holds accepted batches only and is the next train to main. Rules:
   `references/operating-model.md`, "Integration and landing". Keeper closes run after a rollout as one
   scripted step and never block work (`references/landing.md`).
-- One train, one full CI run per train. Fold PRs into one batch (`tools/merge_batch.py`), never
-  single PRs; never merge main into a part. Commands, labels and the keeper close rules:
-  `references/landing.md`.
+- Use `plangraph land-train tick` to build and publish the next train and `land-train drive` to
+  recover a red one. Run only the named failing tests first. After they pass, run the affected
+  checks and then one full CI run on the train. Send a Python fix to a writer to port the
+  behavior and its tests to Rust, switch callers and delete the Python. Keep main merges on
+  the train. See `references/operating-model.md` and `references/landing.md`.
 - The rollout and its rollback run only through code: each step has a precondition, a change, a
   readback and a rollback; run it dry first; have it reviewed by another family before its first
   use. A hand-typed production command is not a rollout.

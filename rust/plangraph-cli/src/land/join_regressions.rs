@@ -1,4 +1,5 @@
 //! Read the trusted regression inventory and run it inside a joined candidate tree.
+use crate::ci_watch::train_reds;
 use serde::Deserialize;
 use std::collections::BTreeSet;
 use std::path::Path;
@@ -39,7 +40,7 @@ impl CrossCheck {
 /// Run the fixed inventory and recurring train failures within the joined check budget.
 pub(super) fn run(
     checkout: &Path,
-    recurring: BTreeSet<String>,
+    recorded: BTreeSet<String>,
     python: &dyn Fn() -> Command,
     budget: Duration,
 ) -> Result<(), String> {
@@ -48,6 +49,45 @@ pub(super) fn run(
     }
     let config: Config = toml::from_str(DOWNSTREAM_TESTS).map_err(|error| error.to_string())?;
     let started = Instant::now();
+    let remaining = || budget.saturating_sub(started.elapsed());
+    let nodes: Vec<_> = recorded
+        .iter()
+        .filter(|test| train_reds::valid_node(test))
+        .filter(|test| checkout.join(test.split_once("::").unwrap().0).is_file())
+        .collect();
+    if !nodes.is_empty() {
+        run_pytest(checkout, python, &nodes, remaining())?;
+    }
+    let rust = recorded
+        .iter()
+        .filter_map(|test| Some((test, train_reds::rust_case(test)?)))
+        .collect::<Vec<_>>();
+    if !rust.is_empty() {
+        let packages = crate::fast_check_packages::packages(checkout, &[], true, false)?;
+        for (test, case) in rust {
+            let Some(package) = packages.iter().find(|package| package.name == case.package) else {
+                eprintln!(
+                    "joined regressions: package {} is absent from the candidate",
+                    case.package
+                );
+                continue;
+            };
+            let mut cargo = Command::new("cargo");
+            cargo
+                .args(["test", "-p", case.package, "--manifest-path"])
+                .arg(checkout.join(&package.manifest));
+            match case.target {
+                Some((kind, name)) => {
+                    cargo.args([kind, name]);
+                }
+                None => {
+                    cargo.arg("--lib");
+                }
+            }
+            cargo.args(["--", "--exact", case.test]);
+            run_cargo(checkout, cargo, test, remaining())?;
+        }
+    }
     if let Some(test) = config
         .tests
         .iter()
@@ -57,16 +97,40 @@ pub(super) fn run(
             "joined regressions: required test {test} is missing"
         ));
     }
-    let tests: Vec<_> = config
-        .tests
-        .union(&recurring)
-        .filter(|test| {
-            let file = test.split("::").next().unwrap_or_default();
-            checkout.join(file).is_file()
-        })
-        .collect();
-    if tests.is_empty() {
-        return Err("joined regressions: no recorded test exists in the candidate".into());
+    run_pytest(
+        checkout,
+        python,
+        &config.tests.iter().collect::<Vec<_>>(),
+        remaining(),
+    )?;
+    run_cargo(
+        checkout,
+        config.windows.command(),
+        &format!("Windows cross-check ({})", config.windows.target),
+        remaining(),
+    )?;
+    for test in config.rust {
+        let mut cargo = Command::new("cargo");
+        cargo.args(["test", "-p", &test.package, "--test", &test.test]);
+        run_cargo(
+            checkout,
+            cargo,
+            &format!("{} {}", test.package, test.test),
+            remaining(),
+        )?;
+    }
+    Ok(())
+}
+
+/// Execute the supplied pytest selectors and retain named failures for joined-tree attribution.
+fn run_pytest(
+    checkout: &Path,
+    python: &dyn Fn() -> Command,
+    tests: &[&String],
+    budget: Duration,
+) -> Result<(), String> {
+    if budget.is_zero() {
+        return Err("joined regressions: deadline exhausted before pytest".into());
     }
     let mut command = python();
     super::cut_gate::pin_env(&mut command);
@@ -90,22 +154,6 @@ pub(super) fn run(
             output.status,
             failures.keys().cloned().collect::<Vec<_>>().join(", "),
         ));
-    }
-    run_cargo(
-        checkout,
-        config.windows.command(),
-        &format!("Windows cross-check ({})", config.windows.target),
-        budget.saturating_sub(started.elapsed()),
-    )?;
-    for test in config.rust {
-        let mut cargo = Command::new("cargo");
-        cargo.args(["test", "-p", &test.package, "--test", &test.test]);
-        run_cargo(
-            checkout,
-            cargo,
-            &format!("{} {}", test.package, test.test),
-            budget.saturating_sub(started.elapsed()),
-        )?;
     }
     Ok(())
 }
@@ -132,6 +180,28 @@ fn run_cargo(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    #[cfg(unix)]
+    fn a_red_recorded_node_stops_before_the_fixed_inventory() {
+        let checkout = tempfile::tempdir().unwrap();
+        let node = "tests/test_recent.py::test_regression";
+        std::fs::create_dir(checkout.path().join("tests")).unwrap();
+        std::fs::write(checkout.path().join("tests/test_recent.py"), "").unwrap();
+        let python = || {
+            let mut command = Command::new("sh");
+            command.args(["-c", "printf 'FAILED %s\\n' \"$6\"; exit 1", "fixture"]);
+            command
+        };
+        let error = run(
+            checkout.path(),
+            BTreeSet::from([node.into()]),
+            &python,
+            Duration::from_secs(10),
+        )
+        .unwrap_err();
+        assert!(error.contains(node), "{error}");
+    }
 
     #[test]
     fn preflight_inventory_covers_windows_and_ci_setup() {
