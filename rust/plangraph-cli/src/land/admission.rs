@@ -15,7 +15,7 @@ pub(super) struct Capacity {
     pub publish: bool,
 }
 
-/// Choose whole READY stacks within both free slot counts and outside the paths of active trains.
+/// Choose READY stack prefixes within train and slot capacity and outside active train paths.
 pub(super) fn select(
     repo: &Path,
     base: &str,
@@ -23,9 +23,10 @@ pub(super) fn select(
     active: &[PartIn],
     free_hosts: usize,
     free_runners: usize,
+    cap: usize,
 ) -> Result<Vec<Vec<PartIn>>, String> {
     let slots = free_hosts.min(free_runners);
-    if slots == 0 {
+    if slots == 0 || cap == 0 {
         return Ok(Vec::new());
     }
     let mut prs = BTreeSet::new();
@@ -49,10 +50,11 @@ pub(super) fn select(
     }
     let mut occupied = paths(repo, base, active)?;
     let mut selected = Vec::new();
-    for stack in split::stacks(&eligible) {
+    for mut stack in split::stacks(&eligible) {
         if selected.len() == slots {
             break;
         }
+        stack.truncate(cap);
         if !available(repo, base, active, &stack)? {
             continue;
         }

@@ -12,22 +12,23 @@ fn incoming(pr: u64, accepted_at: i64) -> Accepted {
 fn tick_closes_at_three_heads_or_one_hour_and_keeps_selection_order() {
     let one = incoming(1, 100);
     let three = [one.clone(), incoming(2, 200), incoming(3, 300)];
-    assert!(select(3699, std::slice::from_ref(&one), &[]).is_empty());
-    assert_eq!(select(3700, std::slice::from_ref(&one), &[]), [one.part]);
-    assert_eq!(select(300, &three, &[]), three.map(|entry| entry.part));
+    assert!(select(3699, std::slice::from_ref(&one), &[], 4).is_empty());
+    assert_eq!(select(3700, std::slice::from_ref(&one), &[], 4), [one.part]);
+    assert_eq!(select(300, &three, &[], 4), three.map(|entry| entry.part));
 }
 
 #[test]
 fn parts_already_in_an_open_train_do_not_trigger_a_second_tick() {
     let accepted = [incoming(1, 100), incoming(2, 200), incoming(3, 300)];
     let covered = accepted.each_ref().map(|entry| entry.part.clone());
-    assert!(select(9000, &accepted, &covered).is_empty());
+    assert!(select(9000, &accepted, &covered, 4).is_empty());
 }
 
 #[test]
 fn tick_limits_new_heads_to_five_and_defers_the_rest() {
     let accepted: Vec<_> = (1..=6).map(|n| incoming(n, 100)).collect();
-    assert_eq!(select(100, &accepted, &[]).len(), 5);
+    assert_eq!(select(100, &accepted, &[], 5).len(), 5);
+    assert_eq!(select(100, &accepted, &[], 2).len(), 2);
 }
 
 #[derive(Default)]

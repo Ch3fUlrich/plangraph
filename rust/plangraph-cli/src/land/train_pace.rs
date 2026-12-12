@@ -6,6 +6,17 @@ use std::path::Path;
 
 const REVIEW_WAIT: i64 = 1800;
 
+#[derive(Deserialize, Serialize)]
+pub(super) struct ParkedPart {
+    pub(super) pr: u64,
+    pub(super) head: String,
+    pub(super) train: String,
+    pub(super) writer_run: Option<String>,
+    pub(super) part_receipt: super::train::PartReceipt,
+    pub(super) tests: BTreeSet<String>,
+    pub(super) log: String,
+}
+
 #[derive(Default, Deserialize, Serialize)]
 pub(super) struct Pace {
     size: TrainSize,
@@ -13,6 +24,10 @@ pub(super) struct Pace {
     waiting_review: BTreeMap<String, i64>,
     #[serde(default)]
     split_evidence: BTreeMap<String, (Vec<u64>, String)>,
+    #[serde(default)]
+    parked_parts: BTreeMap<String, ParkedPart>,
+    #[serde(default)]
+    recovered_trains: BTreeSet<String>,
 }
 
 impl Pace {
@@ -53,11 +68,31 @@ impl Pace {
         let (hints, log) = self
             .split_evidence
             .entry(head.into())
-            .or_insert_with(|| (hints.to_vec(), log.into()));
+            .or_insert_with(|| (hints.to_vec(), crate::ci_watch::logs::scrub(log)));
         super::parallel::Ci::Red {
             hints: hints.clone(),
             log: log.clone(),
         }
+    }
+
+    /// Preserve the original repair handoff once per failed part head.
+    pub(super) fn park_part(&mut self, part: ParkedPart) -> &ParkedPart {
+        self.parked_parts.entry(part.head.clone()).or_insert(part)
+    }
+
+    /// A new head carrying a new receipt can re-enter while the red head remains parked.
+    pub(super) fn part_is_parked(&self, head: &str) -> bool {
+        self.parked_parts.contains_key(head)
+    }
+
+    /// Retire a red train observation after its replacements have been published.
+    pub(super) fn record_recovery(&mut self, head: String) {
+        self.recovered_trains.insert(head);
+    }
+
+    /// A retired red candidate no longer reserves unrelated parts or CI capacity.
+    pub(super) fn recovered(&self, head: &str) -> bool {
+        self.recovered_trains.contains(head)
     }
     /// Park a candidate when it has been green and waiting for an ACCEPT for half an hour.
     pub(super) fn review_parked(&mut self, head: &str, accepted: bool, now: i64) -> bool {
@@ -86,10 +121,13 @@ fn pace_and_review_parking_survive_restart() {
     assert_eq!(pace.cap(), 4);
     pace.record("red", false);
     let split = pace.split("red", &[3], "original evidence");
+    pace.record_recovery("retired".into());
     assert!(!pace.review_parked("held", false, 1000));
     pace.save(&path).unwrap();
     let mut pace = Pace::read(&path).unwrap();
     assert_eq!(pace.split("red", &[2], "later evidence"), split);
+    assert!(pace.recovered("retired"));
+    assert!(!pace.recovered("red"));
     pace.record("red", false);
     assert_eq!(pace.cap(), 2);
     assert!(pace.review_parked("held", false, 2800));

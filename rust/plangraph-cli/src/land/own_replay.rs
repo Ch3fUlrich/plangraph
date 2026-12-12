@@ -22,14 +22,23 @@ pub(super) fn source_commits(repo: &Path, base: &str, head: &str) -> Result<Vec<
     Ok(commits)
 }
 
-/// Find pinned writer bases from exact accepted native run receipts for this checkout.
-pub(super) fn native_bases(home: &Path, repo: &Path) -> Result<BTreeMap<String, String>, String> {
+/// The admitted range and owner of an exact accepted native writer head.
+pub(super) struct NativeBatch {
+    pub(super) base: String,
+    pub(super) writer: Option<String>,
+}
+
+/// Find pinned writer ranges and owners from exact accepted native run receipts.
+pub(super) fn native_batches(
+    home: &Path,
+    repo: &Path,
+) -> Result<BTreeMap<String, NativeBatch>, String> {
     let root = home.join(".local/state/plangraph/runs");
     let repo = repo.canonicalize().map_err(|error| error.to_string())?;
-    let mut bases = BTreeMap::new();
+    let mut batches = BTreeMap::<String, NativeBatch>::new();
     let rows = match std::fs::read_dir(root) {
         Ok(rows) => rows,
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(bases),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(batches),
         Err(error) => return Err(error.to_string()),
     };
     for row in rows {
@@ -59,6 +68,9 @@ pub(super) fn native_bases(home: &Path, repo: &Path) -> Result<BTreeMap<String, 
         else {
             continue;
         };
+        let writer = record["run_id"]
+            .as_str()
+            .filter(|run| pg_worker_core::run::record::valid_run_id(run));
         for review in record["reviews"].as_array().into_iter().flatten() {
             let Some(head) = review["head_acceptance"]["head"]
                 .as_str()
@@ -69,16 +81,27 @@ pub(super) fn native_bases(home: &Path, repo: &Path) -> Result<BTreeMap<String, 
             if review["verdict"] != "ACCEPT" || review["head"] != head {
                 continue;
             }
-            if let Some(previous) = bases.insert(head.to_owned(), base.to_owned()) {
-                if previous != base {
+            if let Some(previous) = batches.get_mut(head) {
+                if previous.base != base {
                     return Err(format!(
                         "conflicting writer ranges for accepted head {head}"
                     ));
                 }
+                if previous.writer.as_deref() != writer {
+                    previous.writer = None;
+                }
+            } else {
+                batches.insert(
+                    head.into(),
+                    NativeBatch {
+                        base: base.into(),
+                        writer: writer.map(str::to_owned),
+                    },
+                );
             }
         }
     }
-    Ok(bases)
+    Ok(batches)
 }
 
 /// Replay onto the current prefix, then restore the scratch checkout to that prefix.
