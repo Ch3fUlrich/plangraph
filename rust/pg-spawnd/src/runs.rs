@@ -226,6 +226,21 @@ impl Runs {
         base.as_object_mut()
             .unwrap()
             .extend(admission_fields.as_object().unwrap().clone());
+        if role == "review" {
+            let requested = args["card"].get("expected_test");
+            let receipt = crate::review_check_receipt::Attempt {
+                requested,
+                previous: None,
+                head: base["head_sha"].as_str(),
+                checkout: checkout.as_ref().map(tempfile::TempDir::path),
+                dry_run: dry,
+            }
+            .admit()?;
+            if let Some(receipt) = receipt {
+                base["review_check_receipt"] = receipt;
+                base["review_expected_test"] = args["card"]["expected_test"].clone();
+            }
+        }
         if !dry && base["writer_round"].is_u64() {
             base["round_work_before"] = json!(crate::round_progress::work_fingerprint(&launch.cwd));
         }
