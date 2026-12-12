@@ -164,3 +164,4 @@ rust/plangraph-cli/src/land/review_retry.rs -> docs/landing-train.md
 rust/plangraph-cli/src/land/review_retry_tests.rs -> docs/landing-train.md
 rust/plangraph-cli/src/site/host_run/script.rs -> docs/site-config.md
 rust/plangraph-cli/tests/site_host_run/e2e.rs -> docs/site-config.md
+rust/plangraph-cli/tests/site_host_run/disconnect.rs -> docs/site-config.md

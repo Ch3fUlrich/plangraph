@@ -89,6 +89,9 @@ and exits 1 when any command failed. The executing host needs a version of
 `plangraph` that supports the host-run build step. Each step uses the shared
 Cargo pool budget with `host_run.jobs` as its ceiling and a floor of two.
 Caller-provided `CARGO_BUILD_JOBS` and `RUST_TEST_THREADS` take precedence.
+Host-run commands on Unix are non-interactive. If the client disconnects, the
+remote build step stops its process group and releases the Cargo lease. The
+remote shell cleans up the disposable worktree and any uploaded bundle.
 When the product checkout holds `configuration/hosts/<host>.toml`
 the host's profile applies: the checkout is the profile's `[checkouts]` entry for the repository the
 local checkout's `origin` names (a head of another repository no longer runs in the default clone),
