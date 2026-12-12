@@ -186,6 +186,17 @@ fn an_unpushed_head_travels_as_a_bundle_and_failures_set_the_exit() {
         log.contains("\"command\":\"host-run\"") && log.contains("\"bundled\":true"),
         "{log}"
     );
+    let outbox = w.dir.path().join("xdg-state/plangraph/watchdog/outbox");
+    let alerts: Vec<_> = fs::read_dir(outbox).unwrap().collect();
+    assert_eq!(alerts.len(), 1, "the successful retry emits no alert");
+    let raw = fs::read_to_string(alerts.into_iter().next().unwrap().unwrap().path()).unwrap();
+    let event: serde_json::Value = serde_json::from_str(&raw).unwrap();
+    assert_eq!(event["rule"], "site-command-failed");
+    assert_eq!(event["recipient"], "routing");
+    assert_eq!(event["command"], "host-run");
+    assert_eq!(event["exit"], 1);
+    assert_eq!(event["head"], git(&local, &["rev-parse", "HEAD"]));
+    assert!(!raw.contains("exit 3"), "command arguments must stay local");
 }
 
 /// A keyed remote run keeps earlier diagnostics and removes its disposable bundle ref.

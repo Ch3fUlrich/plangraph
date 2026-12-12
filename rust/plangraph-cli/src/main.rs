@@ -70,11 +70,15 @@ fn run() -> i32 {
         }
     }
     if args.first().map(String::as_str) == Some("review") {
-        return plangraph_cli::review::run(&args[1..]);
+        return plangraph_cli::site::observe_command("review", || {
+            plangraph_cli::review::run(&args[1..])
+        });
     }
     if args.first().map(String::as_str) == Some("host-sync") {
         let rest: Vec<std::ffi::OsString> = std::env::args_os().skip(2).collect();
-        return plangraph_cli::host_sync::run_cli(&rest);
+        return plangraph_cli::site::observe_command("host-sync", || {
+            plangraph_cli::host_sync::run_cli(&rest)
+        });
     }
     if args.first().map(String::as_str) == Some("install-router-liveness") {
         return router_liveness::run(&args[1..]);
@@ -94,6 +98,11 @@ fn run() -> i32 {
             .or_else(|| std::env::var_os("USERPROFILE"))
             .map(PathBuf::from)
             .unwrap_or_default();
+        if args.get(1).is_some_and(|arg| arg == "check") {
+            return plangraph_cli::site::observe_command("land-train-check", || {
+                plangraph_cli::land::cli::run(&home, &args[1..])
+            });
+        }
         return plangraph_cli::land::cli::run(&home, &args[1..]);
     }
     if args.first().map(String::as_str) == Some("lane-cleanup") {

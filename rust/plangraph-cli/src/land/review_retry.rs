@@ -156,6 +156,7 @@ pub(super) fn run(
                 base,
                 item: None,
                 items: Vec::new(),
+                excluded_families: Vec::new(),
                 focus: None,
                 approval: None,
                 state: Some(home.join(".local/state/plangraph")),

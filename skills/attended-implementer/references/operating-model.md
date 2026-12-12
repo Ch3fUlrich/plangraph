@@ -87,6 +87,10 @@ off (shadow mode) until stability, cost and speed are proven and the owner switc
 - A writer's FAST_CHECKS run on the most capable connected host, never on the controller: until spawner placement
   routes writers there, the Run values spell them as `plangraph host-run --host <host id> <worktree> "<command>"`
   (it runs the committed head there in seconds); an in-process writer on the controller does no full test run.
+- Use `plangraph land-train check --repo DIR --base REV --head REV` for the base-pinned train check.
+  Invoke `plangraph review --repo DIR --head SHA --exclude-family FAMILY` for per-job review,
+  `plangraph land-train finish` for rollout, and the installed host-sync unit for `plangraph host-sync run`.
+  Read failures in `site-commands.jsonl` and the routing inbox.
 - Codex writers run on the workstation as `native-codex` cards, never as a spawn with `card.cwd` (that pins the
   run to the controller, where its sandbox allows no SSH, no seats and no test host). The card names `repo`
   (the controller checkout), `base_ref` (the batch branch) and `push_ref`; the spawner ships the commits and
