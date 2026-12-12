@@ -24,6 +24,7 @@ const USAGE: &str = "usage:\n  plangraph land-train build --repo DIR --base SHA 
   plangraph land-train merge-body --repo DIR --manifest FILE --seat-records DIR [--review-runs FILE] [--check BODYFILE]\n\
   plangraph land-train cut --repo DIR --base REV --branch NAME --commits A,B\n\
   plangraph land-train cut-check --repo DIR --base REV --head REV\n\
+  plangraph land-train check --repo DIR --base REV --head REV\n\
   plangraph land-train join-check --repo DIR --train-head REV --batch-base REV --batch-head REV\n\
   plangraph land-train finish --pr N --previous-main SHA --data-repo DIR [--deploy host=H,unit=U]... [--apply]   (GO row, data PR, deploy evidence, merge-close; see land/finish.rs)\n\
 parts FILE: JSON array of {pr, head, parent: {pr, head} | null, receipt: {run_id, head}} in selection order (the registrar's READY entries)\n\
@@ -456,7 +457,7 @@ pub(super) fn run_inner(
     }
     match cmd.as_str() {
         "cut" => return super::cut::run_cli(&flags, python),
-        "cut-check" => return super::cut_gate::run_cli(&flags, python),
+        "check" | "cut-check" => return super::cut_gate::run_cli(&flags, python),
         _ => {}
     }
     if cmd == "join-check" {

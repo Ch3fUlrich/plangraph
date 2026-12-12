@@ -7,7 +7,7 @@ use std::{
     fs, io,
     path::{Path, PathBuf},
     process::Command,
-    time::Duration,
+    time::{Duration, UNIX_EPOCH},
 };
 
 /// File delivery reports this exit code for a permanent Keeper payload refusal.
@@ -15,6 +15,7 @@ pub const WORKER_ALERT_REFUSED_EXIT: i32 = 3;
 pub const DISK_HYGIENE_ZERO_PROGRESS: &str = "disk-hygiene-zero-progress";
 pub const DISK_HYGIENE_BELOW_ALARM: &str = "disk-hygiene-below-alarm-floor";
 pub const TRAIN_DEPLOY_FAILED: &str = "train-deploy-failed";
+pub const SITE_COMMAND_FAILED: &str = "site-command-failed";
 
 pub fn probe_peer(peer: &str) -> io::Result<bool> {
     if peer.is_empty()
@@ -340,6 +341,41 @@ pub fn enqueue_train_deploy_failure(
         &format!("{now:020}-{TRAIN_DEPLOY_FAILED}-{id}.json"),
         &event,
     )
+}
+
+/// Queue a site failure with command identity and outcome, without invocation arguments.
+pub fn enqueue_site_command_failure(
+    root: &Path,
+    command: &str,
+    host: &str,
+    head: Option<&str>,
+    exit: i64,
+) -> io::Result<()> {
+    let time = UNIX_EPOCH.elapsed().unwrap_or_default();
+    let now = time.as_secs();
+    let id = format!(
+        "{:x}",
+        Sha256::digest(format!(
+            "{SITE_COMMAND_FAILED}:{command}:{host}:{head:?}:{exit}:{}:{}",
+            std::process::id(),
+            time.as_nanos()
+        ))
+    );
+    let event = json!({
+        "kind": "alert",
+        "rule": SITE_COMMAND_FAILED,
+        "recipient": "routing",
+        "item_key": "plangraph:SITE-KIT-SCRIPTS-RETIRED-INTO-PRODUCT-COMMANDS",
+        "command": command,
+        "host": host,
+        "head": head,
+        "exit": exit,
+        "down_since": now,
+        "observed_at": now,
+        "event_id": id,
+    });
+    let filename = format!("{now:020}-{SITE_COMMAND_FAILED}-{id}.json");
+    write_outbox(root, &filename, &event)
 }
 
 #[cfg(all(test, target_os = "linux"))]

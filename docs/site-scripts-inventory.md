@@ -102,7 +102,7 @@ are one-shot launch, review, merge and row-writing scripts of finished sessions.
 | Script | Purpose | Class |
 |---|---|---|
 | `kit-20261204/ws-test.sh` | run commands on the workstation from a checkout's HEAD (bundle, scratch worktree) | PORT, done: `plangraph host-run` |
-| `kit-20261204/batch-check.sh` | tests, clippy and fmt of the crates and Python tests a fix changes, via ws-test | PORT: `plangraph host-run` + `fast-checks` selector |
+| `kit-20261204/batch-check.sh` | tests, clippy and fmt of the crates and Python tests a fix changes, via ws-test | `plangraph land-train check` for the base-pinned train check, and `plangraph host-run` with the `fast-checks` selector for affected tests |
 | `kit-20261204/train-check.sh` | commit gate, file size, scrub and changelog gates of a train tip in a scratch worktree | PORT: pre-push gates of `plangraph land` |
 | `rollout/rollout.sh` (1558) | landing runbook as code, journaled 12 steps | PORT: `plangraph land finish` (landing work), steps below |
 | `rollout/test-rollout.sh` (1077) | its shell tests | DELETE with rollout.sh (Rust tests replace them) |

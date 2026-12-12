@@ -1,6 +1,6 @@
 //! Deliver host-link outbox events to the keeper message bus.
 use pg_worker_core::host_link::{
-    DISK_HYGIENE_BELOW_ALARM, DISK_HYGIENE_ZERO_PROGRESS, TRAIN_DEPLOY_FAILED,
+    DISK_HYGIENE_BELOW_ALARM, DISK_HYGIENE_ZERO_PROGRESS, SITE_COMMAND_FAILED, TRAIN_DEPLOY_FAILED,
 };
 use serde_json::{json, Value};
 use std::{
@@ -132,6 +132,14 @@ fn deliver(
             let reason = text("reason")?;
             format!("train deploy {step} failed on {host} for {head} at {since}: {reason}")
         }
+        SITE_COMMAND_FAILED => {
+            let command = text("command")?;
+            let exit = event["exit"]
+                .as_i64()
+                .ok_or("site command event missing exit")?;
+            let head = event["head"].as_str().unwrap_or("unknown");
+            format!("site command {command} failed on {host} for {head} at {since} (exit {exit})")
+        }
         _ => unreachable!(),
     };
     let mut body = json!({ "text": summary });
@@ -200,6 +208,7 @@ fn run_with(
                 | "worker-host-recovered"
                 | DISK_HYGIENE_ZERO_PROGRESS
                 | DISK_HYGIENE_BELOW_ALARM
+                | SITE_COMMAND_FAILED
                 | TRAIN_DEPLOY_FAILED),
             ),
         ) => deliver(&event, rule, env_get),

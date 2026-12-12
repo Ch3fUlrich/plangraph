@@ -14,6 +14,7 @@ use config::{expand, SiteConfig};
 use serde_json::{json, Value};
 use std::io::Write;
 use std::path::{Path, PathBuf};
+use std::time::Instant;
 
 const LOG: &str = "site-commands.jsonl";
 
@@ -35,6 +36,47 @@ fn home() -> Option<PathBuf> {
         .or_else(|| std::env::var_os("USERPROFILE"))
         .filter(|h| !h.is_empty())
         .map(PathBuf::from)
+}
+
+/// Observe a kit replacement whose CLI returns its final process exit code.
+pub fn observe_command(command: &str, run: impl FnOnce() -> i32) -> i32 {
+    let started = Instant::now();
+    let exit = run();
+    if let Some(home) = home() {
+        record_outcome(
+            &home,
+            json!({"command": command, "exit": exit,
+            "duration_ms": started.elapsed().as_millis() as u64}),
+        );
+    }
+    exit
+}
+
+/// Record the exit and notify routing with the fields safe to share across hosts.
+fn record_outcome(home: &Path, row: Value) {
+    let failure = row["exit"].as_i64().filter(|&exit| exit != 0);
+    if let (Some(command), Some(exit)) = (row["command"].as_str(), failure) {
+        let local_host = std::env::var("HOST_LINK_ID")
+            .ok()
+            .filter(|host| pg_worker_core::fleet_series::valid_host(host));
+        let host = row["host"]
+            .as_str()
+            .or(local_host.as_deref())
+            .unwrap_or("local");
+        if let Err(error) = pg_worker_core::host_link::enqueue_site_command_failure(
+            &crate::paths::state(home),
+            command,
+            host,
+            row["head"].as_str(),
+            exit,
+        ) {
+            eprintln!(
+                "{command}: could not queue routing alert ({})",
+                error.kind()
+            );
+        }
+    }
+    record(home, row);
 }
 
 /// Some(exit code) when `args` is one of this module's commands.
@@ -68,6 +110,12 @@ pub fn cli(args: &[String]) -> Option<i32> {
         Ok(cfg) => cfg,
         Err(e) => {
             eprintln!("{command}: {e}");
+            if command == "host-run" {
+                record_outcome(
+                    &home,
+                    json!({"command": command, "exit": 2, "phase": "configuration"}),
+                );
+            }
             return Some(2);
         }
     };
@@ -80,7 +128,11 @@ pub fn cli(args: &[String]) -> Option<i32> {
     };
     Some(result.unwrap_or_else(|e| {
         eprintln!("{command}: {e}");
-        record(&home, json!({"command": command, "exit": 2, "error": e}));
+        if command == "host-run" {
+            record_outcome(&home, json!({"command": command, "exit": 2}));
+        } else {
+            record(&home, json!({"command": command, "exit": 2, "error": e}));
+        }
         2
     }))
 }
@@ -105,12 +157,14 @@ fn codex_sandbox() -> bool {
 
 /// Execute an admitted host-run request and record its outcome.
 fn host_run_cli(home: &Path, cfg: &SiteConfig, args: &[String]) -> Result<i32, String> {
+    let started = Instant::now();
     let req = host_run::parse(args)?;
     let out = host_run::run(home, cfg, &req)?;
-    record(
+    record_outcome(
         home,
         json!({"command": "host-run", "host": out.host, "head": out.head,
-               "bundled": out.bundled, "commands": req.commands.len(), "exit": out.exit}),
+               "bundled": out.bundled, "commands": req.commands.len(), "exit": out.exit,
+               "duration_ms": started.elapsed().as_millis() as u64}),
     );
     Ok(out.exit)
 }

@@ -31,6 +31,8 @@ pub struct ReviewArgs {
     pub item: Option<String>,
     /// Every `--item` of a landed part, validated and deduplicated in input order.
     pub items: Vec<String>,
+    /// Additional reviewer families excluded from every pass of this review.
+    pub excluded_families: Vec<String>,
     pub focus: Option<PathBuf>,
     pub approval: Option<PathBuf>,
     pub state: Option<PathBuf>,
@@ -60,7 +62,7 @@ pub struct SeatOutcome {
 }
 
 pub fn usage() -> &'static str {
-    "usage: plangraph review --repo <path> --head <sha> [--base origin/main] [--item <key>]... [--focus <file>] [--approval <path>] [--state <path>] [--wait <secs>] [--no-fetch] [--dry-run] [--seats]\n       plangraph review --report [--state <path>] [--head <sha>]"
+    "usage: plangraph review --repo <path> --head <sha> [--base origin/main] [--item <key>]... [--exclude-family FAMILY]... [--focus <file>] [--approval <path>] [--state <path>] [--wait <secs>] [--no-fetch] [--dry-run] [--seats]\n       plangraph review --report [--state <path>] [--head <sha>]"
 }
 
 pub fn parse_args(args: &[String]) -> Result<Option<ReviewArgs>, String> {
@@ -71,6 +73,7 @@ pub fn parse_args(args: &[String]) -> Result<Option<ReviewArgs>, String> {
     let mut head: Option<String> = None;
     let mut base = "origin/main".to_owned();
     let mut items: Vec<String> = Vec::new();
+    let mut excluded_families = Vec::new();
     let mut focus: Option<PathBuf> = None;
     let mut approval: Option<PathBuf> = None;
     let mut state: Option<PathBuf> = None;
@@ -93,6 +96,18 @@ pub fn parse_args(args: &[String]) -> Result<Option<ReviewArgs>, String> {
             "--head" => head = Some(next_val(&mut i, flag)?),
             "--base" => base = next_val(&mut i, flag)?,
             "--item" => items.push(next_val(&mut i, flag)?),
+            "--exclude-family" => {
+                let family = next_val(&mut i, flag)?;
+                if family.is_empty()
+                    || family.starts_with('-')
+                    || !family
+                        .bytes()
+                        .all(|byte| byte.is_ascii_alphanumeric() || b"-_".contains(&byte))
+                {
+                    return Err("--exclude-family requires a family ID".into());
+                }
+                excluded_families.push(family.to_ascii_lowercase());
+            }
             "--focus" => focus = Some(PathBuf::from(next_val(&mut i, flag)?)),
             "--approval" => approval = Some(PathBuf::from(next_val(&mut i, flag)?)),
             "--state" => state = Some(PathBuf::from(next_val(&mut i, flag)?)),
@@ -119,6 +134,7 @@ pub fn parse_args(args: &[String]) -> Result<Option<ReviewArgs>, String> {
         base,
         item: items.first().cloned(),
         items,
+        excluded_families,
         focus,
         approval,
         state,
@@ -489,7 +505,18 @@ pub fn format_approval(
     lines.join("\n")
 }
 
-/// One review pass: route and spawn the seats for `families`, split by path when the leg needs it.
+/// Extend the inferred writer-family exclusions without changing approval attribution.
+fn family_exclusions(writers: &[String], additional: &[String]) -> Vec<String> {
+    let mut exclusions = writers.to_vec();
+    for family in additional {
+        if !exclusions.contains(family) {
+            exclusions.push(family.clone());
+        }
+    }
+    exclusions
+}
+
+/// One review pass: route and spawn seats outside the writer and caller exclusions.
 /// `group` names the commits this pass covers when the range has several writer families.
 fn review_group(
     args: &ReviewArgs,
@@ -497,9 +524,11 @@ fn review_group(
     state_dir: Option<&Path>,
     work: &Path,
     focus_text: Option<&str>,
-    families: &[String],
+    writers: &[String],
     group: Option<&WriterGroup>,
 ) -> Result<Vec<SeatOutcome>, String> {
+    let exclusions = family_exclusions(writers, &args.excluded_families);
+    let families = exclusions.as_slice();
     let mut base_card = make_card(
         &resolved.repo_root,
         &resolved.base_sha,
@@ -715,7 +744,7 @@ pub fn execute(args: &ReviewArgs) -> Result<i32, String> {
             &resolved.repo_root,
             card,
             &prompt,
-            &families,
+            &family_exclusions(&families, &args.excluded_families),
             args.wait_s,
             args.dry_run,
         )?;
