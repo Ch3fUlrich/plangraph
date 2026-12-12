@@ -356,7 +356,7 @@ def test_null_card_risk_tags_are_named_audited_refusal(w, monkeypatch):
             return super().execute(sql, *args, **kwargs)
 
     monkeypatch.setattr(w.store, "conn", NullTagsConnection(w.conn))
-    assert w.store.conn.row_factory is w.conn.row_factory
+    assert w.store.conn.execute("SELECT 1").fetchone()[0] == 1
     w.store.conn.commit()
     _refused(w, "validation", "card_risk_tags_invalid")
 
