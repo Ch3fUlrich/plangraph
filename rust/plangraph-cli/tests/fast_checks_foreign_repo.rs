@@ -337,6 +337,64 @@ fn an_owned_run_finds_the_main_checkout_pytest() {
     );
 }
 
+/// The size checker examines the committed blob before any Cargo command can start.
+#[test]
+fn an_oversize_owned_head_is_refused_before_cargo() {
+    let repo = Repo::new();
+    repo.write(SELECTOR, "print('pytest=false')\n");
+    fs::create_dir(repo.root.join("tools/split")).unwrap();
+    repo.write("tools/split/scrub_check.py", "");
+    repo.write(
+        "tools/check_file_size.py",
+        include_str!("../../../tools/check_file_size.py"),
+    );
+    let base = repo.commit("size policy");
+    repo.write("large.txt", &"line\n".repeat(1002));
+    let head = repo.commit("too many lines");
+    repo.write("large.txt", "short checkout edit\n");
+    let bin = repo.home.path().join("bin");
+    fs::create_dir(&bin).unwrap();
+    write_executable(
+        bin.join("cargo"),
+        "#!/bin/sh\nprintf 'CARGO PROBE\\n' >&2\nexit 94\n",
+    );
+    let path = std::env::join_paths(
+        std::iter::once(bin).chain(std::env::split_paths(&std::env::var_os("PATH").unwrap())),
+    )
+    .unwrap();
+    let mut launch = repo.command(env!("CARGO_BIN_EXE_plangraph"));
+    launch
+        .args(["fast-checks", "--owned-worktree", "--base", &base])
+        .env("PATH", path)
+        .env("CARGO_HOME", repo.home.path())
+        .env(
+            "PLANGRAPH_CARGO_TARGET_DIR",
+            repo.home.path().join("target"),
+        );
+    let output = launch.output().unwrap();
+    assert_exit(&output, 1);
+    assert!(
+        String::from_utf8_lossy(&output.stdout).contains("large.txt: 1002 lines > 1000"),
+        "{output:?}"
+    );
+    assert!(
+        !String::from_utf8_lossy(&output.stderr).contains("CARGO PROBE"),
+        "{output:?}"
+    );
+    assert!(
+        fs::read_to_string(fast_check_stamp(&repo.root, &head).unwrap())
+            .unwrap()
+            .contains("check file-size rc=1"),
+        "{output:?}"
+    );
+    repo.commit("scope the correction to the oversized file");
+    let corrected = launch.output().unwrap();
+    assert!(
+        String::from_utf8_lossy(&corrected.stderr).contains("CARGO PROBE"),
+        "{corrected:?}"
+    );
+}
+
 /// Lane gate runs every required command, even when independent checks all fail.
 #[test]
 fn an_owned_lane_gate_names_each_failure_without_starting_tests() {

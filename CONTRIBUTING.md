@@ -56,7 +56,7 @@ Fast checks report Cargo lease, cache, compile and harness observations as `FAST
 On a compiler error during preparation, `FAST-CHECK-COMPILE` reports zero test starts and the result of one matching compilation on the bound base. The owned check saves this record alongside the head's receipt.
 For steps that need pytest, fast checks probe the current checkout's virtualenv, the primary checkout's virtualenv, `PLANGRAPH_PYTHON`, and the first Python on PATH in that order. The log names the selected interpreter.
 Before offering a native train head for push, run `plangraph fast-checks --owned-worktree --lane` at that head. The gate receipt lists formatting, whole-workspace Clippy and document headroom commands, and the lane mode starts no test process.
-Owned affected-check receipts include the checked-out tree.
+Owned affected-check receipts include the checked-out tree. The file-size gate evaluates the committed candidate before the Cargo steps.
 `plangraph fast-checks --push-lane <head-sha> refs/heads/lane/NAME` verifies the shared receipt and sends both object IDs atomically.
 The lane update must fast-forward. Git updates the designated receipt ref only if the advertised receipt ID still matches.
 In a reader clone, run `plangraph fast-checks --stamp-green <head-sha> --fetch-lane refs/heads/lane/NAME`.

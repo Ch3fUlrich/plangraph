@@ -320,7 +320,7 @@ fn execute(args: &[String]) -> Result<()> {
     };
     let gate::Plan {
         selection,
-        steps,
+        mut steps,
         _scratch,
     } = if lane {
         gate::Plan {
@@ -354,6 +354,31 @@ fn execute(args: &[String]) -> Result<()> {
                     ));
                 }
             }
+        }
+    }
+    let results = std::env::var_os(owned::RESULTS_ENV).map(PathBuf::from);
+    let mut checks = Vec::new();
+    if let Some(index) = steps.iter().position(|step| step.label == "file-size") {
+        let step = steps.remove(index);
+        let tick = Instant::now();
+        let mut check = Command::new(&step.args[0]);
+        check
+            .args(&step.args[1..])
+            .current_dir(&root)
+            .env("FILESIZE_REQUIRE_BASE", &base);
+        if results.is_some() {
+            check.args(["--head", "HEAD"]);
+        }
+        let status = check
+            .status()
+            .map_err(|error| format!("file-size: {error}"))?;
+        checks.push(stamp::Check {
+            label: step.label.clone(),
+            rc: status.code().unwrap_or(-1),
+            seconds: tick.elapsed().as_secs_f64(),
+        });
+        if !status.success() {
+            return finish(start.elapsed(), &checks, &[step.label], results.as_deref());
         }
     }
     let lease_started = Instant::now();
@@ -415,8 +440,6 @@ fn execute(args: &[String]) -> Result<()> {
     };
     let mut failures = Vec::new();
     let mut red_tests = Vec::new();
-    let mut checks = Vec::new();
-    let results = std::env::var_os(owned::RESULTS_ENV).map(PathBuf::from);
     let previous = if lane {
         Vec::new()
     } else {
