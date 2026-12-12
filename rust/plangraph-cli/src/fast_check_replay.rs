@@ -5,7 +5,7 @@ use std::collections::BTreeMap;
 use std::path::{Component, Path};
 use std::process::Command;
 
-pub(super) fn scrub_test_env(command: &mut Command) {
+pub(crate) fn scrub_test_env(command: &mut Command) {
     for (key, _) in std::env::vars_os() {
         let name = key.to_string_lossy().to_ascii_uppercase();
         if [
@@ -28,7 +28,8 @@ pub(super) fn scrub_test_env(command: &mut Command) {
     }
 }
 
-fn git(root: &Path, args: &[&str]) -> Result<String> {
+/// Read UTF-8 Git output from an explicit checkout.
+pub(crate) fn git(root: &Path, args: &[&str]) -> Result<String> {
     let result = git_command(root)
         .arg("--no-replace-objects")
         .args(args)
@@ -147,7 +148,7 @@ fn verify_with_warning(root: &Path, base: &str, warn: impl Fn(&str)) -> Result<(
 }
 
 /// Keep the base replay isolated from staged and unstaged changes in the lane.
-fn base_checkout(root: &Path, sha: &str) -> Result<tempfile::TempDir> {
+pub(crate) fn base_checkout(root: &Path, sha: &str) -> Result<tempfile::TempDir> {
     let checkout = tempfile::tempdir().map_err(|e| e.to_string())?;
     let path = checkout
         .path()

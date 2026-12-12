@@ -1,8 +1,8 @@
 //! Plan and run bounded local checks for the checkout.
 #[path = "fast_check_red.rs"]
-mod red;
+pub(crate) mod red;
 #[path = "fast_check_replay.rs"]
-mod replay;
+pub(crate) mod replay;
 #[path = "fast_check_retry.rs"]
 mod retry;
 use pg_worker_core::cargo_build_target::PIN_ENV;

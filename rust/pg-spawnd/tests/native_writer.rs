@@ -293,7 +293,7 @@ if 'client marker' in marker and '----- previous review -----' in prompt:
         stderr_tail=f'REVIEW {run_id} FAIL client_missing /fixture/codex')))
     sys.exit(10)
 if 'reject marker' in marker or 'client marker' in marker:
-    text = 'HIGH writer.txt:1 - fixture finding\nHEAD: ' + head + '\nVERDICT: REQUEST_CHANGES\n'
+    text = 'HIGH writer.txt:1 - fixture finding - ENTRY POINT writer.txt:1\nHEAD: ' + head + '\nVERDICT: REQUEST_CHANGES\n'
 else:
     # A counted Sonnet review must report a test result to count as ACCEPT.
     tests = 'TESTS: cargo test -p fixture — 1 passed\n'

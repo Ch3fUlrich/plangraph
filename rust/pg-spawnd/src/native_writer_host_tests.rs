@@ -19,7 +19,7 @@ fn final_head_review_ignores_old_head_and_requires_last_canonical_verdict() {
         review_verdict(&weak, &head, &paths)["reason"],
         "weak_verdict"
     );
-    let changes = format!("HIGH src/lib.rs:3 - x\nHEAD: {head}\nVERDICT: REQUEST_CHANGES\n");
+    let changes = format!("HIGH src/lib.rs:3 - x - ENTRY POINT src/main.rs:1\nHEAD: {head}\nVERDICT: REQUEST_CHANGES\n");
     let verdict = review_verdict(&changes, &head, &paths);
     assert_eq!(verdict["verdict"], "REQUEST_CHANGES");
     assert_eq!(verdict["head"], head.as_str());
@@ -595,7 +595,7 @@ print(json.dumps({'run_id': 'run-rv1', 'status': 'completed', 'host': 'fixture-w
     super::review_tests::assert_writer_artifacts(&host, &head);
     // OpenCode legs: no result frame in the live log, the answer is the stdout tail.
     let record = json!({"run_id":"run-rv2", "status":"completed",
-        "stdout_tail":format!("HIGH src/lib.rs:1 - x\nHEAD: {head}\nVERDICT: REQUEST_CHANGES\n")});
+        "stdout_tail":format!("HIGH src/lib.rs:1 - x - ENTRY POINT src/main.rs:1\nHEAD: {head}\nVERDICT: REQUEST_CHANGES\n")});
     let text = review_run_text(&state, &record).unwrap();
     assert_eq!(
         review_verdict(&text, &head, &[])["verdict"],
@@ -815,3 +815,6 @@ use late_fixture::*;
 #[cfg(target_os = "linux")]
 #[path = "native_writer_policy_tests.rs"]
 mod policy_gate;
+
+#[path = "native_writer_review_entry_point_tests.rs"]
+mod entry_point_tests;

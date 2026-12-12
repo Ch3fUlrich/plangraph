@@ -1,5 +1,6 @@
 //! Native writer reviews, short gates and exact-head evidence.
 use super::{context, review_group, Host};
+pub(crate) use crate::native_review_verdict::review_verdict;
 use crate::{late_review, native_writer::Driver};
 use pg_worker_core::review_split::REVIEW_OUTPUT_SECTION;
 use pg_worker_core::run::record_io::atomic_write_private;
@@ -350,7 +351,7 @@ impl Host {
             Some((prev, text)) => prompt.push_str(&format!("The previous review judged head {prev}. Review the whole change {base}..{head} from the recorded destination and check that every earlier HIGH and MED finding is fixed or refuted with evidence.\n----- previous review -----\n{text}\n----- end of previous review -----\n")),
             None => prompt.push_str(&format!("The diff is base {base}..head {head}.\n")),
         }
-        prompt.push_str(&format!("{REVIEW_OUTPUT_SECTION}Name each finding as file:line. Include one TEST-GAMING: line and a FILES READ: line using the seat's required formats. End with the line HEAD: {head} and then the line VERDICT: ACCEPT or VERDICT: REQUEST_CHANGES.\n"));
+        prompt.push_str(&format!("{REVIEW_OUTPUT_SECTION}Name each finding as file:line and end it with ` - ENTRY POINT path:line` naming the caller or command that triggers the defect. Include one TEST-GAMING: line and a FILES READ: line using the seat's required formats. End with the line HEAD: {head} and then the line VERDICT: ACCEPT or VERDICT: REQUEST_CHANGES.\n"));
         Ok(prompt)
     }
     /// One review run through the spawner, role review with every writer family of the range excluded,
@@ -709,37 +710,6 @@ pub(super) fn scoped_review_record_verdict(
     Ok(verdict)
 }
 
-/// Structured verdict of one review text bound to `head`: the last VERDICT line decides and
-/// must be canonical; a `HEAD: <sha>` line naming another head, or an ACCEPT that names no
-/// changed file, is `no_verdict`.
-pub(crate) fn review_verdict(text: &str, head: &str, paths: &[String]) -> Value {
-    let weak = |reason: &str| json!({"verdict":"no_verdict","status":"no_verdict","reason":reason,"head":head,"text":text});
-    let other_head = text.lines().any(|line| {
-        line.trim()
-            .strip_prefix("HEAD: ")
-            .is_some_and(|sha| sha.len() == 40 && sha != head)
-    });
-    if other_head {
-        return weak("review names another head");
-    }
-    let Some(line) = text
-        .lines()
-        .rev()
-        .find(|l| l.to_ascii_uppercase().contains("VERDICT"))
-    else {
-        return weak("no verdict line");
-    };
-    let verdict = match line.trim() {
-        "VERDICT: ACCEPT" => "ACCEPT",
-        "VERDICT: REQUEST_CHANGES" | "VERDICT: REJECT" => "REQUEST_CHANGES",
-        _ => return weak("non-canonical verdict line"),
-    };
-    if verdict == "ACCEPT" && !crate::review_artifacts::has_repository_evidence(text, paths) {
-        return weak("weak_verdict");
-    }
-    let tested = crate::review_test_evidence::reported(text).is_some();
-    json!({"verdict":verdict,"head":head,"text":text,"tested":tested})
-}
 /// Spawner CLI argv prefix for review runs; PLANGRAPH_NATIVE_REVIEW_CLI (a JSON string
 /// array) replaces the default `python3 -m plangraph.spawner.cli`.
 pub(super) fn review_cli() -> Result<Vec<String>, String> {
