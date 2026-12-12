@@ -1281,7 +1281,7 @@ jobs:
         run: &windows-disk-test-helper |
           set -euo pipefail
           cargo build --locked -p pg-spawnd --bin pg-spawnd
-          cygpath -wa "${CARGO_TARGET_DIR:-$PWD/target}/debug" >> "$GITHUB_PATH"
+          cygpath -wa "${CARGO_TARGET_DIR:-target}/debug" >> "$GITHUB_PATH"
       - name: Affected Windows Rust tests
         if: needs.select.outputs.affected == 'true'
         working-directory: ${{ github.workspace }}
