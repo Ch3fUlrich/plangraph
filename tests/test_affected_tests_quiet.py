@@ -509,7 +509,7 @@ def test_an_early_failing_batch_then_a_passing_batch_through_the_cli(tmp_path, m
         monkeypatch.setenv(key, value)
     monkeypatch.chdir(fixture.tree)
     monkeypatch.setattr(sys, "argv", [str(TOOL), "--base", "HEAD", "--root", str(fixture.tree),
-                                      "--changed", "tests/test_x.py", "--run", "-n", "0"])
+                                      "--changed", "tests/test_x.py", "--local", "--run", "-n", "0"])
     assert tool.main() == 1
     lines = capsys.readouterr().out.rstrip("\n").splitlines()
     assert lines[-1] == "AFFECTED rc=1 batches=2 failed=1", lines[-3:]
