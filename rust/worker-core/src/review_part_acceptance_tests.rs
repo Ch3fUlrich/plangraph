@@ -64,6 +64,46 @@ fn witness(manifest: &ReviewManifest, index: usize, family: &str, id: usize) -> 
 }
 
 #[test]
+fn split_join_accepts_the_routed_subq_substitute_only_in_its_slot() {
+    let manifest = ReviewManifest {
+        criteria_digest: String::new(),
+        base: "base".into(),
+        head: "a".repeat(40),
+        parts: [None, Some("integration".into())]
+            .into_iter()
+            .map(|name| ReviewPart {
+                name,
+                dependency_digest: String::new(),
+                paths: vec!["src/lib.rs".into()],
+                hunks: vec![],
+                changed_lines: 1,
+                file_count: 1,
+                digest: "patch".into(),
+            })
+            .collect(),
+    };
+    let mut seats = Vec::new();
+    for index in 0..manifest.parts.len() {
+        seats.push(witness(&manifest, index, "muse", 2 * index + 1));
+        let mut alternate = witness(&manifest, index, "deepseek", 2 * index + 2);
+        alternate["chosen_leg"]["id"] = serde_json::json!("opencode-go-deepseek-v4-flash");
+        seats.push(alternate);
+    }
+    let mut group = serde_json::json!({
+        "manifest": manifest,
+        "manifest_digest": manifest.digest(),
+        "seats": seats,
+    });
+    assert_eq!(
+        validate_review_join(&group, &manifest.head, &[]).unwrap(),
+        SeatVerdict::Pass
+    );
+    assert!(validate_review_join(&group, &manifest.head, &["deepseek".into()]).is_err());
+    group["seats"][1]["chosen_leg"]["id"] = serde_json::json!("other-deepseek");
+    assert!(validate_review_join(&group, &manifest.head, &[]).is_err());
+}
+
+#[test]
 fn fix_round_reuses_only_unchanged_scopes_and_preserves_original_runs() {
     use crate::review_split::ReviewHunk;
     let parts = (0..3)

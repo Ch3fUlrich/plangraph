@@ -40,16 +40,7 @@ const REQUIRED_SEATS: usize = 2;
 /// `plangraph.planner.legs`, D-7192): a part is covered by one seat of family muse (Go leg or its
 /// Meta fallback) plus one seat of family subq or deepseek. A slot is waived only when the writer
 /// family is every family it accepts (a writer never reviews its own work).
-pub(crate) const REQUIRED_LEGS: [(&[&str], &[&str]); 2] = [
-    (
-        &["opencode-go-muse-ember", "opencode-meta-muse-ember"],
-        &["muse"],
-    ),
-    (
-        &["opencode-go-subq-savant", "opencode-go-deepseek-v4-flash"],
-        &["subq", "deepseek"],
-    ),
-];
+pub(crate) use pg_worker_core::review_split::REQUIRED_LEGS;
 
 #[derive(Debug, Deserialize)]
 pub struct GoInput {

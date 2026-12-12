@@ -1,1 +1,2 @@
 - Give each split review part its own Muse Ember and SubQ Savant seats and refuse approval when a family is missing.
+- Carry the routed DeepSeek substitute through split dispatch and accept its witnessed verdict in the SubQ slot.
