@@ -3,7 +3,9 @@
 //! put on a command line, in a log or in an error message. The container runs with
 //! `--log-driver none`, so the docker daemon keeps no copy of its output either.
 
-use crate::pg::{check_ident, read_archive_seq, redact, LiveState, Pg, ScratchState};
+use crate::pg::{
+    check_ident, decision_digests, read_archive_seq, redact, LiveState, Pg, ScratchState,
+};
 use std::io::{self, BufReader, Read, Write};
 use std::path::{Path, PathBuf};
 use std::process::{ChildStdout, Command, Stdio};
@@ -115,6 +117,61 @@ impl Docker {
         self.exec(None, &tool, &mut buf)?;
         Ok(String::from_utf8_lossy(&buf).trim().to_owned())
     }
+
+    /// Stream one archived table as text COPY without connecting to Postgres.
+    fn read_archive<T>(
+        &self,
+        dump: &Path,
+        schema: &str,
+        table: &str,
+        read: impl FnOnce(BufReader<ChildStdout>) -> io::Result<T>,
+    ) -> Result<T, String> {
+        let (dir, file) = backup_path(dump)?;
+        let tool = [
+            "pg_restore",
+            "--exit-on-error",
+            "--strict-names",
+            "--data-only",
+            "--schema",
+            check_ident(schema)?,
+            "--table",
+            table,
+            "--file",
+            "-",
+            &file,
+        ];
+        self.read_stdout(Some(&dir), &tool, |stdout| read(BufReader::new(stdout)))
+    }
+
+    /// Match restored decision rows against the archive without accessing the live decision table.
+    fn verify_decisions(&self, dump: &Path, scratch: &str, schema: &str) -> Result<(), String> {
+        let archived = self.read_archive(dump, schema, "decisions", |stdout| {
+            decision_digests(stdout, schema)
+        })?;
+        let table = format!("\"{schema}\".decisions");
+        let tool = [
+            "pg_dump",
+            "--data-only",
+            "--strict-names",
+            "--table",
+            &table,
+            "--dbname",
+            scratch,
+        ];
+        let restored = self
+            .read_stdout(None, &tool, |stdout| {
+                decision_digests(BufReader::new(stdout), schema)
+            })
+            .map_err(|_| "could not read decision rows from scratch database")?;
+        if restored != archived {
+            return Err(format!(
+                "scratch decision rows differ from archive (scratch {}, archive {})",
+                restored.len(),
+                archived.len(),
+            ));
+        }
+        Ok(())
+    }
 }
 
 impl Pg for Docker {
@@ -150,23 +207,8 @@ impl Pg for Docker {
     }
 
     fn archive_seq(&self, dump: &Path, schema: &str) -> Result<u64, String> {
-        let (dir, file) = backup_path(dump)?;
-        let schema = check_ident(schema)?;
-        let tool = [
-            "pg_restore",
-            "--exit-on-error",
-            "--strict-names",
-            "--data-only",
-            "--schema",
-            schema,
-            "--table",
-            "events",
-            "--file",
-            "-",
-            &file,
-        ];
-        self.read_stdout(Some(&dir), &tool, |stdout| {
-            read_archive_seq(BufReader::new(stdout), schema)
+        self.read_archive(dump, schema, "events", |stdout| {
+            read_archive_seq(stdout, schema)
         })
     }
 
@@ -192,18 +234,26 @@ impl Pg for Docker {
         self.exec(Some(&dir), &tool, &mut std::io::sink())
     }
 
-    fn scratch_state(&self, scratch: &str, schema: &str) -> Result<ScratchState, String> {
+    fn verify_scratch(
+        &self,
+        dump: &Path,
+        scratch: &str,
+        schema: &str,
+    ) -> Result<ScratchState, String> {
         let schema = check_ident(schema)?;
+        let scratch = check_ident(scratch)?;
         let sql = format!(
             "SELECT (SELECT count(*) FROM pg_tables WHERE schemaname = '{schema}'), \
              (SELECT COALESCE(max(seq), 0) FROM \"{schema}\".events)"
         );
-        let text = self.query(Some(check_ident(scratch)?), &sql)?;
+        let text = self.query(Some(scratch), &sql)?;
         let (tables, seq) = text.split_once('|').ok_or("scratch state")?;
-        Ok(ScratchState {
+        let state = ScratchState {
             tables: tables.parse().map_err(|_| "scratch table count")?,
             max_seq: seq.parse().map_err(|_| "scratch max seq")?,
-        })
+        };
+        self.verify_decisions(dump, scratch, schema)?;
+        Ok(state)
     }
 
     fn drop_scratch(&self, scratch: &str) -> Result<(), String> {
