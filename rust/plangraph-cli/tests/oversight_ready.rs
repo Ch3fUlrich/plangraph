@@ -19,8 +19,13 @@ fn ready_head_waits_an_hour_and_is_reported_once() {
     // Keep the fixture well past the threshold regardless of execution speed.
     let since = chrono::Utc::now() - chrono::Duration::hours(2);
     let stamp = since.to_rfc3339_opts(chrono::SecondsFormat::Secs, true);
+    let recent = chrono::Utc::now().to_rfc3339_opts(chrono::SecondsFormat::Secs, true);
+    let recent_green = "3".repeat(40);
     let root = home.path().join(".local/state/plangraph");
-    for (i, head) in [&ready, &red, &draft, &folded].into_iter().enumerate() {
+    for (i, head) in [&ready, &red, &draft, &folded, &recent_green]
+        .into_iter()
+        .enumerate()
+    {
         let run = root.join(format!("runs/run-fixture{i}"));
         fs::create_dir_all(&run).unwrap();
         fs::write(
@@ -53,19 +58,27 @@ fn ready_head_waits_an_hour_and_is_reported_once() {
     )
     .unwrap();
 
-    let pulls: Vec<_> = [&ready, &red, &draft, &unreviewed, &folded, &train]
-        .into_iter()
-        .enumerate()
-        .map(|(i, head)| {
-            let branch = if head == &train {
-                "land/train-fixture"
-            } else {
-                "lane/fixture"
-            };
-            json!({"number":i+1,"draft":head==&draft,"base":{"ref":"main"},
+    let pulls: Vec<_> = [
+        &ready,
+        &red,
+        &draft,
+        &unreviewed,
+        &folded,
+        &train,
+        &recent_green,
+    ]
+    .into_iter()
+    .enumerate()
+    .map(|(i, head)| {
+        let branch = if head == &train {
+            "land/train-fixture"
+        } else {
+            "lane/fixture"
+        };
+        json!({"number":i+1,"draft":head==&draft,"base":{"ref":"main"},
                 "head":{"sha":head,"ref":branch,"repo":{"full_name":"Team/Repo"}}})
-        })
-        .collect();
+    })
+    .collect();
     let detail =
         |head: &str| json!({"head":{"sha":head},"state":"open","mergeable":true,"draft":false});
     let script = format!(
@@ -74,20 +87,26 @@ fn ready_head_waits_an_hour_and_is_reported_once() {
            *branches/main) echo '{{\"commit\":{{\"sha\":\"{main}\"}}}}';;
            *pulls/1) echo '{}';;
            *pulls/2) echo '{}';;
+           *pulls/6) echo '{}';;
+           *pulls/7) echo '{}';;
            *pulls[?]*) echo '{}';;
            *compare/{folded}...{main}) echo '{{\"status\":\"ahead\"}}';;
            *compare/*) echo '{{\"status\":\"diverged\"}}';;
            *check-runs*)
              case \"$*\" in
-               *{ready}*) head={ready}; conclusion=success;;
-               *{red}*) head={red}; conclusion=failure;;
+               *{ready}*) head={ready}; conclusion=success; completed={stamp};;
+               *{red}*) head={red}; conclusion=failure; completed={stamp};;
+               *{train}*) head={train}; conclusion=success; completed={stamp};;
+               *{recent_green}*) head={recent_green}; conclusion=success; completed={recent};;
                *) exit 1;;
              esac
-             printf '{{\"check_runs\":[{{\"head_sha\":\"%s\",\"name\":\"tests\",\"status\":\"completed\",\"conclusion\":\"%s\",\"app\":{{\"id\":42}},\"completed_at\":\"{stamp}\"}}]}}' \"$head\" \"$conclusion\";;
+             printf '{{\"check_runs\":[{{\"head_sha\":\"%s\",\"name\":\"tests\",\"status\":\"completed\",\"conclusion\":\"%s\",\"app\":{{\"id\":42}},\"completed_at\":\"%s\"}}]}}' \"$head\" \"$conclusion\" \"$completed\";;
            *) exit 1;;
          esac",
         detail(&ready),
         detail(&red),
+        detail(&train),
+        detail(&recent_green),
         json!(pulls)
     );
     write_private_executable(
@@ -109,18 +128,21 @@ fn ready_head_waits_an_hour_and_is_reported_once() {
         String::from_utf8(output.stdout).unwrap()
     };
     let expected = [
-        (&ready, "ready #1", json!({"ready":1})),
         (&red, "gate red #2 \"tests\"", json!({"red":[2,"tests"]})),
         (&draft, "draft #3", json!({"draft":3})),
     ];
+    let ready_question = format!("READY 1 {ready} since {stamp}: merge?");
+    let train_question = format!("READY 6 {train} since {stamp}: merge?");
     for _ in 0..2 {
         let pass = command(&["oversight", "run", "--check", "pr.ready"]);
         assert_eq!(
             pass.lines()
                 .filter(|line| line.starts_with("ALARM "))
                 .count(),
-            4
+            3
         );
+        assert!(pass.lines().any(|line| line == ready_question), "{pass}");
+        assert!(pass.lines().any(|line| line == train_question), "{pass}");
         for (head, suffix, _) in &expected {
             assert!(
                 pass.lines()
@@ -138,7 +160,16 @@ fn ready_head_waits_an_hour_and_is_reported_once() {
     }
     let inbox = command(&["oversight", "inbox", "--open", "--json"]);
     let rows: Vec<Value> = serde_json::from_str(inbox.lines().last().unwrap()).unwrap();
-    assert_eq!(rows.len(), 4, "{rows:?}");
+    assert_eq!(rows.len(), 5, "{rows:?}");
+    assert_eq!(
+        rows.iter()
+            .filter(|row| row["summary"] == ready_question || row["summary"] == train_question)
+            .count(),
+        2
+    );
+    assert!(!rows
+        .iter()
+        .any(|row| row["evidence"]["head"] == recent_green));
     for (head, _, state) in expected {
         let row = rows
             .iter()
@@ -170,11 +201,23 @@ fn ready_head_waits_an_hour_and_is_reported_once() {
     );
     let waiting = command(&["land-train", "waiting", "--repo", "."]);
     assert!(
+        waiting.lines().any(|line| line == train_question),
+        "{waiting}"
+    );
+    assert!(
         waiting
             .lines()
-            .any(|line| line.starts_with(&format!("ACCEPTED {train} "))
-                && line.ends_with("in train #6")),
+            .any(|line| line.starts_with(&format!("ACCEPTED {recent_green} "))),
         "{waiting}"
     );
     assert!(!waiting.contains(&unreviewed) && !waiting.contains(&folded));
+    let digest = command(&["resume-digest", "--role", "overseer"]);
+    assert!(
+        digest.lines().any(|line| line == ready_question),
+        "{digest}"
+    );
+    assert!(
+        digest.lines().any(|line| line == train_question),
+        "{digest}"
+    );
 }
