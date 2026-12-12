@@ -308,7 +308,7 @@ jobs:
             rm "$CLONE_CONFIG"
             cd /work
             python -m pip install --quiet --require-hashes --only-binary=:all: -r requirements-ci.txt
-            python -m pip install --quiet --no-deps -e '.[postgres]'
+            export PYTHONPATH="$PWD/src"
             python -m plangraph.render --snapshot examples/snapshot.json --out plan.html --cdn
             test -s plan.html
             sed -n '/^<!-- keeper-quickstart -->$/,/^```$/p' README.md | sed '1,2d;$d' > keeper-quickstart
@@ -471,6 +471,7 @@ jobs:
             python -c 'import json, sys; plan = json.load(open(sys.argv[1])); print(json.dumps(plan), flush=True); sys.exit(0 if plan["tests"] else (print("Empty test selection", file=sys.stderr) or 5))' "$RUNNER_TEMP/plan.json"
       - uses: actions/download-artifact@v4
         if: needs.select.outputs.pytest-durations != ''
+        timeout-minutes: 3
         with:
           name: ${{ needs.select.outputs.pytest-durations }}
           path: ${{ runner.temp }}/pytest-durations-pin
@@ -793,6 +794,7 @@ jobs:
             fi
       - uses: actions/download-artifact@v4
         if: needs.select.outputs.pytest-durations != ''
+        timeout-minutes: 3
         with:
           name: ${{ needs.select.outputs.pytest-durations }}
           path: ${{ runner.temp }}/pytest-durations-pin
