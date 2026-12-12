@@ -132,6 +132,29 @@ original base, train head, manifest file SHA-256 and the last replayed main comm
 GO accepts the original base only when the exact replay proves that the train contains both the
 observed main tip and the matching pull-request base. On full-tier pull requests, `ci-gate` also runs `plangraph land-train require-migration` to refuse a schema-raising PR whose body omits `MIGRATION <version>`.
 
+### Collect GO evidence
+
+Run `plangraph land-train go-collect` with the proof arguments from `land-train verify` and
+`--pr N --ci-run ID --attempt N --data-repo DIR --evidence-out FILE`. The repository comes from the
+train checkout's origin. The data checkout supplies the decisions log at its forge's current main
+commit, which must be present in that checkout. With `--item KEY --review-run ID`, the collector
+checks the delta seat with the same verifier as `land-train admit`. Without a review run it records
+the missing admission so failed or pending CI can still be inspected.
+
+The collector reads the selected Actions attempt, paginates its jobs and deduplicates deliveries by
+job ID. Conflicting outcomes or source identities stop collection. The CI tree comes from a
+successful exact-attempt status by the trusted CI publisher. Failed and pending job conclusions stay
+in the file, including when there is no matching tree status. A final read checks the PR head,
+base, main tip and the run's latest attempt before atomically publishing the evidence file. Reusing
+the output path for the same attempt replaces the observation in place. Use a different output
+path for each attempt retained for comparison.
+
+`land-train go-verify --evidence FILE` consumes the result. Operator-class changes still need
+head-bound grants. The collector leaves that field empty until a protected grant source is available.
+The offline fixtures for PRs #1303 and #1304 cache the Actions job rows, tested-tree statuses and
+workflow digests. Each snapshot stores the run, attempt and head once for its job rows. The fixtures
+preserve historical run conclusions independently of today's workflow and matrix pins.
+
 ## Replan after a train lands
 
 `land-train plan --main SHA --trains FILE` reads a JSON array of train observations in CI completion order

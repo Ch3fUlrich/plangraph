@@ -1,0 +1,1 @@
+- Collect exact-head landing GO evidence from GitHub, the protected decisions log, and the existing replay and delta seat verifiers. Replay archived CI jobs from per-attempt fixtures.
