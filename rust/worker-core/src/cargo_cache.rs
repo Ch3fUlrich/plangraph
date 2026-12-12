@@ -264,6 +264,11 @@ impl Drop for CacheLease {
 pub type ExclusiveLease = CacheLease;
 #[cfg(not(unix))]
 pub type ExclusiveLease = File;
+#[cfg(windows)]
+#[path = "cargo_cache_windows.rs"]
+mod windows;
+#[cfg(windows)]
+pub use windows::{try_exclusive_lease, try_shared_lease};
 
 /// Nonblocking exclusive flock on <target>.plangraph-lock, also used by Python.
 /// Keep the returned guard alive for the entire reclaim; never unlink the lock.
@@ -392,11 +397,11 @@ fn try_lock_file(lease: File, mode: libc::c_int) -> io::Result<Option<CacheLease
         Err(error)
     }
 }
-#[cfg(not(unix))]
+#[cfg(not(any(unix, windows)))]
 pub fn try_exclusive_lease(_: &Path) -> io::Result<Option<ExclusiveLease>> {
     Err(io::Error::other("disk hygiene requires a Unix host"))
 }
-#[cfg(not(unix))]
+#[cfg(not(any(unix, windows)))]
 pub fn try_shared_lease(_: &Path) -> io::Result<Option<ExclusiveLease>> {
     Err(io::Error::other("cargo pool leases require a Unix host"))
 }

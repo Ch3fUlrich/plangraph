@@ -113,12 +113,12 @@ Shared leases cover spawned processes and exclude cleanup, even before
 the run record is saved (POSIX flock; Windows shared read handles).
 Use a dedicated cache directory, never a source directory.
 The shared lock contract is a sibling file named `<target>.plangraph-lock`,
-where `<target>` is the expanded, absolute shared target path. Both
-`host_ready.py:cargo_lease` and `pg-disk-hygiene` use this exact name and POSIX
-flock. Runs hold shared leases. Timer ranking takes an exclusive lease for
-each slice, and the selected candidate keeps its lease through the final proof
-and removal. Hygiene reports a held lease and keeps the candidate. The lock
-file stays in place after release.
+where `<target>` is the expanded, absolute shared target path. The Python
+launcher and Rust Cargo pool use POSIX flock on Unix and matching file sharing
+modes on Windows. Runs hold shared leases. Timer ranking takes an exclusive
+lease for each slice, and the selected candidate keeps its lease through the
+final proof and removal. Hygiene reports a held lease and keeps the candidate.
+The lock file stays in place after release.
 
 Hygiene resolves `PLANGRAPH_CARGO_TARGET_DIR` with the same home expansion and
 absolute-path rules as `host_ready.shared_cargo_target`, defaulting to

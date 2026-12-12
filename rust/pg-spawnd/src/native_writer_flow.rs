@@ -6,7 +6,7 @@ use super::{
     STOPPED,
 };
 use serde_json::{json, Value};
-use std::{collections::BTreeSet, io::Read, path::Path};
+use std::{io::Read, path::Path};
 
 /// Collect item dispositions from the batch's status artifact.
 fn unreported_items(record: &Value) -> Result<Vec<String>, (i32, String)> {
@@ -14,15 +14,7 @@ fn unreported_items(record: &Value) -> Result<Vec<String>, (i32, String)> {
     if crate::role_header::skill_name(brief) != "batch-writer" {
         return Ok(Vec::new());
     }
-    let keys = pg_spawnd::lane_guard::item_keys(brief);
-    let mut declared: BTreeSet<_> = keys.iter().map(String::as_str).collect();
-    declared.extend(
-        record["item_keys"]
-            .as_array()
-            .into_iter()
-            .flatten()
-            .filter_map(Value::as_str),
-    );
+    let mut declared = pg_spawnd::lane_guard::record_keys(record);
     let mut status = String::new();
     if let Some(path) = record["writer_status_path"].as_str() {
         use pg_spawnd::record_file::{open_record, MAX_RECORD_BYTES};
@@ -51,7 +43,7 @@ fn unreported_items(record: &Value) -> Result<Vec<String>, (i32, String)> {
             declared.remove(key);
         }
     }
-    Ok(declared.into_iter().map(str::to_owned).collect())
+    Ok(declared.into_iter().collect())
 }
 
 /// Continue a batch after a commit or the first time an admitted key needs a status line.

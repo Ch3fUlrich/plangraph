@@ -6,6 +6,8 @@ mod test_python;
 
 #[path = "common/binary.rs"]
 mod binary;
+#[path = "native_writer_fixture/card.rs"]
+mod card_fixture;
 #[path = "native_writer_fixture/codex.rs"]
 mod codex_fixture;
 #[path = "native_writer_fixture/slices.rs"]
@@ -223,6 +225,11 @@ for tool in ('cargo', 'git', 'codex'):
     let base = git(&repo, &["rev-parse", "HEAD"]);
     let bin = dir.join("bin");
     fs::create_dir_all(&bin).unwrap();
+    std::os::unix::fs::symlink(
+        std::env::current_exe().unwrap(),
+        bin.join("fixture-writer-status"),
+    )
+    .unwrap();
     let home = dir.join("home");
     let codex = if systemd_path {
         let node_bin = home.join(".nvm/versions/node/v24.19.0/bin");
@@ -410,7 +417,7 @@ printf '{{"index_identity":"fixture-index","index_commit":"%s","index":"fixture-
         .env("FIXTURE_BATCH_RUN_VALUES", include_str!("fixtures/batch-writer-run-values.txt"))
         .env("GIT_AUTHOR_NAME", "Fixture").env("GIT_AUTHOR_EMAIL", "fixture@example.invalid")
         .env("GIT_COMMITTER_NAME", "Fixture").env("GIT_COMMITTER_EMAIL", "fixture@example.invalid")
-        .env("NATIVE_BINARY", spawnd)
+        .env("NATIVE_BINARY", spawnd).env("FIXTURE_CARD_HARNESS", std::env::current_exe().unwrap())
         .env("PLANGRAPH_NATIVE_REVIEW_CLI", serde_json::json!(["python3", review_cli]).to_string())
         .env("FIXTURE_DIR", &dir).env("FIXTURE_BASE", &base).env("PLANGRAPH_HOST_NAME", "fixture")
         .args(["-c", r#"
@@ -485,10 +492,7 @@ def check_slice_handoff():
         run = state/'runs'/run_id
         run.mkdir(parents=True)
         record_path = run/'record.json'
-        card = dict(run_kind='native-codex', repo=str(root/'checkout'), base_ref='refs/heads/main',
-            item_key='demo:FIXTURE', review_leg='claude-sonnet-5-5-high',
-            review_override_reason='D-6550 fixture credential review', review_dir=str(root/'review'),
-            writer_status_path=str(root/'review'/(name + '.txt')))
+        card = json.loads(subprocess.check_output([os.environ['FIXTURE_CARD_HARNESS'], '--exact', 'card_fixture::emit_card', '--nocapture'], env=dict(os.environ, FIXTURE_CARD_KIND=name), text=True).splitlines()[-1])
         item = batch['items'][0]
         original = item['brief']
         if name == 'stale':
@@ -558,8 +562,7 @@ async def check():
     from plangraph.routing_errors import SpawnRefused
     refusal = service.save_refusal(SpawnRefused('base_stale: fixture'))
     assert service.result(refusal['run_id'])['next_step'] == 'git fetch && git merge origin/main'
-    card = dict(run_kind='native-codex', repo=str(root/'checkout'), base_ref='refs/heads/main', item_key='demo:FIXTURE',
-                review_leg='claude-sonnet-5-5-high', review_override_reason='D-6550 fixture credential review')
+    card = json.loads(__import__('subprocess').check_output([os.environ['FIXTURE_CARD_HARNESS'], '--exact', 'card_fixture::emit_card', '--nocapture'], env=dict(os.environ, FIXTURE_CARD_KIND='writer-lifecycle'), text=True).splitlines()[-1])
     with patch('plangraph.fleet_snapshot._projection_binary', return_value=os.environ['NATIVE_BINARY']), (
          patch.object(seat_spawn, 'resources', return_value=(0, 50000))), (
          patch.object(overflow, 'local_writer_hardware', return_value=(8, 12288))):
