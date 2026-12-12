@@ -58,6 +58,7 @@ rust/pg-spawnd/tests/mcp_run_receipts.rs -> docs/SPAWNER.md
 rust/worker-core/src/bin/pg_disk_hygiene/transient_units.rs -> docs/host-tools.md
 rust/pg-repo-sync/src/preserve.rs -> docs/host-tools.md
 rust/worker-core/src/cargo_pool_command.rs -> docs/operations/spawner-disk-admission.md
+rust/worker-core/src/cargo_cache_windows.rs -> docs/operations/spawner-disk-admission.md
 rust/plangraph-cli/src/host_sync_release/refresh_main.rs -> deploy/systemd/README.md
 rust/plangraph-cli/tests/host_sync_release/refresh_main.rs -> deploy/systemd/README.md
 rust/plangraph-cli/src/land/finish_close.rs -> docs/landing-train.md
