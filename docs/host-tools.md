@@ -123,9 +123,10 @@ target. The pool's warm slots keep their existing capacity policy.
 Add exact repository names and absolute path globs to the JSON array at
 `$XDG_CONFIG_HOME/plangraph/protected-projects.json` (default
 `~/.config/plangraph/protected-projects.json`). This list adds to the built-in
-project protections. A protected Git owner keeps linked worktrees at other
-locations. A protected repository in a run record keeps its per-run Cargo
-target after the run ends. Invalid site protection data blocks cleanup.
+project protections. An absolute glob covers its resolved directory prefix as
+well as the configured spelling. A protected Git owner keeps linked worktrees
+at other locations. A protected repository in a run record keeps its per-run
+Cargo target after the run ends. Invalid site protection data blocks cleanup.
 
 Dry runs report eligible paths. Actual filesystem removals write to
 `cleanup.ndjson` in Plangraph state. Records contain `path`, `repo` (null
@@ -278,8 +279,9 @@ temporary linked Git worktree with both Git directories named as writable
 roots. The probes make no model call. Use `--scratch-root` for a
 filesystem matching the intended worktree. Readiness accepts configured hooks
 with an entry in the user's Codex `[hooks.state]` for the existing source file
-and handler. Codex checks the stored hash at execution. Operators can also list
-exact hook commands in `$XDG_CONFIG_HOME/plangraph/codex-hook-allowlist.json`
+and handler. On Windows, either the native or verbatim path spelling can
+identify that source file. Codex checks the stored hash at execution. Operators
+can also list exact hook commands in `$XDG_CONFIG_HOME/plangraph/codex-hook-allowlist.json`
 (default config root `~/.config`). The file is a JSON array of strings. Unknown
 hooks and plugin configuration cause a failed check.
 

@@ -9,6 +9,7 @@ fn hook_events_trusted(
     state: Option<&toml::Value>,
     allowed: &[String],
 ) -> bool {
+    let native_file = crate::workspace_launch::git_worktree_path(file);
     events.iter().all(|(event, groups)| {
         let mut name = String::new();
         for c in event.chars() {
@@ -22,14 +23,18 @@ fn hook_events_trusted(
                 group["hooks"].as_array().is_some_and(|hooks| {
                     !hooks.is_empty()
                         && hooks.iter().enumerate().all(|(h, hook)| {
-                            let key = format!("{}:{name}:{g}:{h}", file.display());
-                            state
-                                .and_then(|state| state.get(&key)?.get("trusted_hash")?.as_str())
-                                .is_some_and(|hash| !hash.is_empty())
-                                || (hook["type"].as_str() == Some("command")
-                                    && hook["command"].as_str().is_some_and(|command| {
-                                        allowed.iter().any(|entry| entry == command)
-                                    }))
+                            state.is_some_and(|state| {
+                                [file, native_file.as_path()].into_iter().any(|file| {
+                                    let key = format!("{}:{name}:{g}:{h}", file.display());
+                                    state
+                                        .get(&key)
+                                        .and_then(|entry| entry.get("trusted_hash")?.as_str())
+                                        .is_some_and(|hash| !hash.is_empty())
+                                })
+                            }) || (hook["type"].as_str() == Some("command")
+                                && hook["command"].as_str().is_some_and(|command| {
+                                    allowed.iter().any(|entry| entry == command)
+                                }))
                         })
                 })
             })

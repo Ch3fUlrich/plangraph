@@ -212,4 +212,5 @@ rust/plangraph-cli/src/land/deploy_process_reader.rs -> docs/host-tools.md
 rust/plangraph-cli/src/baseline_test_replay.rs -> docs/TESTING.md
 rust/plangraph-cli/src/baseline_test_result.rs -> docs/TESTING.md
 rust/plangraph-cli/tests/baseline_test_replay.rs -> docs/TESTING.md
+rust/plangraph-cli/tests/ci_workflow_rules/pytest_selection.rs -> docs/TESTING.md
 rust/pg-spawnd/src/review_check_receipt*.rs -> docs/SPAWNER.md

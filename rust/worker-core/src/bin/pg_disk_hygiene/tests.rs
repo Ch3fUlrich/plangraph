@@ -439,7 +439,10 @@ pub(super) fn age_tree(path: &Path, at: SystemTime) {
 
 #[test]
 fn idle_sweep_removes_idle_targets_and_dead_shm_runs_keeping_busy_ones_and_caps_the_rest() {
-    use pg_worker_core::{disk_hygiene::Layout, disk_runtime::DiskSpace};
+    use pg_worker_core::{
+        disk_hygiene::{reclaim_with_final_protection, Layout},
+        disk_runtime::DiskSpace,
+    };
     let (tmp, repo, trees) = support::fixture();
     let home = tmp.path();
     let primary = home.join("cache/cargo-target");
@@ -553,7 +556,14 @@ fn idle_sweep_removes_idle_targets_and_dead_shm_runs_keeping_busy_ones_and_caps_
         protection: &protection,
         space: &|_| Ok(100),
     };
-    assert!(reclaim(&mut report, found, &budget, &checks));
+    assert!(reclaim_with_final_protection(
+        &mut report,
+        found,
+        &budget,
+        &checks,
+        &protection,
+        Some(home),
+    ));
     let reason = |path: &Path| {
         let row = report.kept.iter().find(|row| row.path == path);
         row.map(|row| row.reason)
@@ -561,6 +571,16 @@ fn idle_sweep_removes_idle_targets_and_dead_shm_runs_keeping_busy_ones_and_caps_
     assert!(!nested("idle").exists(), "{report:?}");
     assert!(!pool.join("run-dead").exists(), "{report:?}");
     assert!(!pool.join("run-absent").exists(), "{report:?}");
+    let journal = fs::read_to_string(home.join("cleanup.ndjson")).unwrap();
+    for target in ["run-dead", "run-absent"] {
+        assert!(journal.lines().any(|line| {
+            let row: Value = serde_json::from_str(line).unwrap();
+            row["event"] == "removed"
+                && row["path"]
+                    .as_str()
+                    .is_some_and(|p| Path::new(p) == pool.join(target))
+        }));
+    }
     assert!(pool.join("run-12345678").exists());
     assert!(pool.join("run-leased").exists());
     assert!(pool.join("slot-1").exists());

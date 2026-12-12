@@ -1,4 +1,5 @@
 //! Site-wide filesystem and repository protection for automated cleaners.
+use crate::workspace_launch::git_worktree_path;
 use globset::{GlobBuilder, GlobMatcher};
 use std::{
     collections::BTreeSet,
@@ -11,7 +12,29 @@ const DEFAULT_PROJECTS: &[&str] = &["basic-analysis", "basic_analysis"];
 
 pub struct Policy {
     names: BTreeSet<String>,
-    globs: Vec<(PathBuf, GlobMatcher)>,
+    globs: Vec<ProtectedGlob>,
+}
+
+struct ProtectedGlob {
+    roots: [PathBuf; 2],
+    suffix: GlobMatcher,
+}
+
+impl ProtectedGlob {
+    /// Match the glob relative to either spelling of its literal prefix.
+    fn matches(&self, path: &Path) -> bool {
+        self.roots.iter().any(|root| {
+            path.strip_prefix(root)
+                .is_ok_and(|suffix| self.suffix.is_match(suffix))
+        })
+    }
+
+    /// A subtree can only contain a match if it intersects a literal prefix.
+    fn intersects(&self, path: &Path) -> bool {
+        self.roots
+            .iter()
+            .any(|root| root.starts_with(path) || path.starts_with(root))
+    }
 }
 
 impl Policy {
@@ -40,7 +63,7 @@ impl Policy {
             globs: vec![],
         };
         for entry in extra {
-            let path = Path::new(&entry);
+            let path = git_worktree_path(Path::new(&entry));
             if path.is_absolute() {
                 let prefix = path
                     .components()
@@ -48,16 +71,29 @@ impl Policy {
                         !component
                             .as_os_str()
                             .to_string_lossy()
-                            .contains(['*', '?', '{', '[', '\\'])
+                            .contains(['*', '?', '{', '['])
                     })
                     .collect::<PathBuf>();
-                let matcher = GlobBuilder::new(&entry)
+                let suffix = path
+                    .strip_prefix(&prefix)
+                    .expect("literal prefix came from the path")
+                    .to_string_lossy();
+                #[cfg(windows)]
+                let suffix = suffix.replace('\\', "/");
+                let suffix = GlobBuilder::new(&suffix)
                     .literal_separator(true)
                     .backslash_escape(false)
                     .build()
                     .map_err(|_| io::Error::other("invalid protected project glob"))?
                     .compile_matcher();
-                policy.globs.push((prefix, matcher));
+                let resolved = prefix
+                    .canonicalize()
+                    .map(|path| git_worktree_path(&path))
+                    .unwrap_or_else(|_| prefix.clone());
+                policy.globs.push(ProtectedGlob {
+                    roots: [prefix, resolved],
+                    suffix,
+                });
             } else if !entry.is_empty()
                 && entry
                     .bytes()
@@ -101,10 +137,13 @@ impl Policy {
                     .file_name()
                     .and_then(|name| name.to_str())
                     .is_some_and(|name| self.named(name))
-                    || self.globs.iter().any(|(_, glob)| glob.is_match(ancestor))
+                    || self.globs.iter().any(|glob| glob.matches(ancestor))
             })
         };
-        matches(path) || path.canonicalize().is_ok_and(|resolved| matches(&resolved))
+        matches(&git_worktree_path(path))
+            || path
+                .canonicalize()
+                .is_ok_and(|resolved| matches(&git_worktree_path(&resolved)))
     }
 
     /// Check the owner, including a linked checkout's common directory and origin repository name.
@@ -158,11 +197,8 @@ impl Policy {
             return Err(protected());
         }
         let resolved = path.canonicalize().unwrap_or_else(|_| path.to_path_buf());
-        if self
-            .globs
-            .iter()
-            .any(|(prefix, _)| prefix.starts_with(&resolved) || resolved.starts_with(prefix))
-        {
+        let resolved = git_worktree_path(&resolved);
+        if self.globs.iter().any(|glob| glob.intersects(&resolved)) {
             self.check_subtree(&resolved)?;
         }
         Ok(())
@@ -172,11 +208,7 @@ impl Policy {
     fn check_subtree(&self, root: &Path) -> io::Result<()> {
         let mut pending = vec![root.to_path_buf()];
         while let Some(path) = pending.pop() {
-            if self
-                .globs
-                .iter()
-                .any(|(_, matcher)| matcher.is_match(&path))
-            {
+            if self.globs.iter().any(|glob| glob.matches(&path)) {
                 return Err(protected());
             }
             match fs::symlink_metadata(&path) {
@@ -187,11 +219,7 @@ impl Policy {
             }
             for entry in fs::read_dir(path)? {
                 let path = entry?.path();
-                if self
-                    .globs
-                    .iter()
-                    .any(|(prefix, _)| prefix.starts_with(&path) || path.starts_with(prefix))
-                {
+                if self.globs.iter().any(|glob| glob.intersects(&path)) {
                     pending.push(path);
                 }
             }
@@ -303,6 +331,23 @@ mod tests {
         assert!(policy.protects_path(&tmp.path().join("extra-project/file")));
         assert!(policy.protects_path(&tmp.path().join(DEFAULT_PROJECTS[0]).join("artifact")));
         assert!(Policy::from_entries(vec!["relative/ambiguous".into()]).is_err());
+    }
+
+    /// A configured alias must protect the same subtree when a cleaner uses its resolved path.
+    #[cfg(unix)]
+    #[test]
+    fn protected_glob_keeps_the_subtree_when_the_configured_prefix_is_a_symlink() {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path().join("build");
+        let protected = root.join("clone-a/keep");
+        fs::create_dir_all(&protected).unwrap();
+        let alias = tmp.path().join("alias");
+        std::os::unix::fs::symlink(&root, &alias).unwrap();
+        let config = format!("{}/clone-*/keep", alias.display());
+        let policy = Policy::from_entries(vec![config]).unwrap();
+        assert!(policy.check(&root, None).is_err());
+        assert!(policy.check(&protected, None).is_err());
+        assert!(policy.check(&root.join("clone-a/remove"), None).is_ok());
     }
 
     /// An empty .git mount placeholder is unrelated to the cache beneath it.

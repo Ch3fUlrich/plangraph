@@ -143,6 +143,8 @@ fn a_project_hook_needs_the_users_trust_record_for_its_own_file() {
     assert!(!read());
     std::fs::write(&config, record(&hooks)).unwrap();
     assert!(read());
+    std::fs::write(&config, record(&hooks.canonicalize().unwrap())).unwrap();
+    assert!(read());
     std::fs::remove_file(&hooks).unwrap();
     assert!(read());
 }
