@@ -114,7 +114,9 @@ fn early_admission_queue_retains_identity_host_role_and_start_time() {
         .unwrap()
         .parent()
         .unwrap();
-    let out=test_python::command().current_dir(root).env("PYTHONPATH",root.join("src"))
+    let mut command = test_python::command();
+    test_python::use_cargo_binary(&mut command, "pg-spawnd");
+    let out=command.current_dir(root).env("PYTHONPATH",root.join("src"))
         .args(["-c",r#"import json, os
 from types import SimpleNamespace
 from unittest.mock import patch

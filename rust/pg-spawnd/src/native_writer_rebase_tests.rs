@@ -1,6 +1,104 @@
 use super::super::base::{lossless_path, Integrated};
 use super::*;
 
+#[test]
+fn review_delta_maps_the_reviewed_prefix_only_when_its_patches_are_preserved() {
+    for (changed, followup) in [(false, true), (false, false), (true, true)] {
+        let dir = tempfile::tempdir().unwrap();
+        let mut host = local_base_fixture(dir.path());
+        host.base_ref = "refs/heads/main".into();
+        let before = host.prepare().unwrap();
+        let commit = |path: &str, contents: &str| {
+            fs::write(host.cwd.join(path), contents).unwrap();
+            git_in(&host.cwd, &["add", "--", path]);
+            git_in(&host.cwd, &["commit", "-qm", path]);
+            git_in(&host.cwd, &["rev-parse", "HEAD"])
+        };
+        let old_head = commit("lane.txt", "reviewed\n");
+        let review_base = host.prepare_review_base(&old_head).unwrap();
+        git_in(&host.cwd, &["checkout", "-q", "--detach", &before]);
+        let new_base = commit("upstream.txt", "new main content\n");
+        git_in(
+            &dir.path().join("origin.git"),
+            &[
+                "fetch",
+                "-q",
+                host.cwd.to_str().unwrap(),
+                &format!("{new_base}:refs/heads/main"),
+            ],
+        );
+        let mapped = commit(
+            "lane.txt",
+            if changed { "different\n" } else { "reviewed\n" },
+        );
+        let head = if followup {
+            commit("fix.txt", "follow-up\n")
+        } else {
+            mapped.clone()
+        };
+        git_in(&host.cwd, &["update-ref", &host.base_pin(), &new_base]);
+        fs::create_dir_all(host.record_path.parent().unwrap()).unwrap();
+        fs::write(
+            &host.record_path,
+            serde_json::json!({
+                "review":{"head":old_head,"verdict":"ACCEPT","run_id":"run-seat"},
+                "reviews":[{"head":old_head,"verdict":"ACCEPT","run_id":"run-seat",
+                            "review_base":review_base,"head_acceptance":{"head":old_head}}],
+            })
+            .to_string(),
+        )
+        .unwrap();
+        let basis = host.prepare_review_base(&head).unwrap();
+        assert_eq!(
+            basis.diff_base,
+            if changed || !followup {
+                &new_base
+            } else {
+                &mapped
+            }
+            .as_str()
+        );
+        let checked = serde_json::to_value(basis).unwrap();
+        let scope = &checked["rebase_review"];
+        let diff_base = checked["diff_base"].as_str().unwrap();
+        let prompt = host
+            .review_prompt(
+                (&new_base, diff_base, scope),
+                &head,
+                Some((&old_head, "prior findings")),
+                &["openai".into()],
+                "VERSIONED BRIEF",
+                "",
+            )
+            .unwrap();
+        if changed {
+            assert_eq!(scope["mode"], "full");
+            assert!(
+                prompt.contains(&format!("git diff {new_base} {head}")),
+                "{prompt}"
+            );
+            assert!(
+                prompt.contains("the reviewed patch series changed on the new base"),
+                "{prompt}"
+            );
+        } else {
+            assert_eq!(scope["mode"], "delta");
+            assert_eq!(scope["previous_head"], old_head);
+            assert_eq!(scope["mapped_head"], mapped);
+            assert_eq!(
+                scope["base_changed_files"],
+                serde_json::json!(["upstream.txt"])
+            );
+            assert!(
+                prompt.contains(&format!("git diff {mapped} {head}")),
+                "{prompt}"
+            );
+            assert!(prompt.contains("upstream.txt"), "{prompt}");
+        }
+        assert!(prompt.contains("prior findings"), "{prompt}");
+    }
+}
+
 /// A part (lane) of two commits whose first patch main already holds under another commit id, on a
 /// clone whose main moved past the part's base; returns (host, old main, new main).
 fn part_with_upstream_first_patch(dir: &Path) -> (Host, String, String) {

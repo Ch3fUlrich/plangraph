@@ -27,3 +27,4 @@ pub mod step_runner_shell;
 mod step_runner_tests;
 #[cfg(unix)]
 pub mod unix_process;
+pub mod uv_guard;

@@ -12,14 +12,17 @@ use std::path::{Path, PathBuf};
 
 #[path = "round_replan_plan.rs"]
 mod plan;
-pub(crate) use plan::{counted, group_files, strongest_leg};
+#[cfg(test)]
+use plan::group_files;
+pub(super) use plan::shared_test_runner;
+pub(crate) use plan::{counted, strongest_leg};
 
 #[path = "round_replan_report.rs"]
 mod report;
 #[path = "round_replan_return.rs"]
 mod returns;
 pub(super) use report::TOO_LARGE;
-pub(crate) use returns::enqueue_return;
+pub(crate) use returns::{enqueue_native_return, enqueue_return};
 
 #[cfg(test)]
 #[path = "round_replan_tests.rs"]
@@ -28,7 +31,12 @@ pub(crate) mod tests;
 /// Rule 3.35: the target size of one slice in changed lines; a target, not a gate.
 pub(crate) const SLICE_TARGET_LINES: u64 = 1500;
 /// Refusal reasons of the admission that start a replan.
-pub(crate) const TRIGGERS: [&str; 3] = ["no_progress", "slow_progress", "round_cap"];
+pub(crate) const TRIGGERS: [&str; 4] = [
+    "no_progress",
+    "slow_progress",
+    "round_cap",
+    crate::round_progress::HIGH_FILE_CHURN,
+];
 
 /// One leg of the spawner route as the job sees it.
 #[derive(Clone, Debug, PartialEq)]
@@ -46,16 +54,18 @@ pub(crate) struct FileChange {
     pub lines: u64,
 }
 
-/// What the planning leg is given. The production planner adopts `proposal`; a leg-backed one
-/// reads the rest.
-#[cfg_attr(not(test), allow(dead_code))]
+/// Evidence and changed files supplied to the selected planning leg.
 pub(crate) struct PlanInput<'a> {
     pub item: &'a str,
+    pub ledger: &'a str,
+    pub pr: &'a str,
+    pub reason: &'a str,
     pub item_text: &'a str,
     pub files: &'a [FileChange],
     pub findings: &'a [String],
     pub target_lines: u64,
-    /// The deterministic grouping of `files`; a leg may return a better one.
+    /// The synthetic grouping used by the pure job fixtures.
+    #[cfg(test)]
     pub proposal: &'a [Vec<String>],
 }
 
@@ -174,6 +184,7 @@ pub(crate) fn enqueue_stall(
     )
 }
 
+/// Save a planning leg's partition only after it accounts for the complete counted diff.
 fn plan_step(job: &mut Value, ports: &dyn Ports) -> Result<(), ToolError> {
     let (item, pr) = (
         job["item"].as_str().unwrap_or("").to_string(),
@@ -186,15 +197,20 @@ fn plan_step(job: &mut Value, ports: &dyn Ports) -> Result<(), ToolError> {
     let ledger = job["batch_key"].as_str().unwrap_or(&item);
     let findings = ports.open_findings(ledger, &pr)?;
     let text = ports.item_text(&item)?;
+    #[cfg(test)]
     let proposal = group_files(&files, SLICE_TARGET_LINES);
     let groups = ports.plan(
         leg,
         &PlanInput {
             item: &item,
+            ledger,
+            pr: &pr,
+            reason: job["reason"].as_str().unwrap_or(""),
             item_text: &text,
             files: &files,
             findings: &findings,
             target_lines: SLICE_TARGET_LINES,
+            #[cfg(test)]
             proposal: &proposal,
         },
     )?;

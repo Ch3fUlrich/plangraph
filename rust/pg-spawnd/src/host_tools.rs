@@ -23,7 +23,7 @@ pub(crate) fn execute(args: &[String], out: &mut dyn Write) -> Result<(), String
                 .map_err(|error| error.to_string())?
         }
         ["work-disk"] => {
-            let (root, _) = pg_worker_core::work_disks::worktree_disk()
+            let (root, _) = pg_worker_core::work_disks::spawn_disk()
                 .map_err(|error| error.to_string())?
                 .ok_or("disk_low: no worktree mounts configured")?;
             let path = root.to_str().ok_or("worktree root is not UTF-8")?;

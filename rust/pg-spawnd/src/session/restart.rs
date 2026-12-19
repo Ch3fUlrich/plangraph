@@ -39,10 +39,10 @@ pub(super) fn prepare(
     };
     let caps = policy::select_caps(active_policy, &args.role, request.override_cap.as_ref()).caps;
     let supplied = Path::new(&args.prompt);
-    let supplied = read_writer_prompt(supplied)
+    let cwd = Path::new(&args.cwd);
+    let supplied = read_writer_prompt(supplied, &args.role, cwd)
         .map_err(|e| format!("prompt file: {}", io_text(&e, supplied)))?;
     let window = settings::effective_window(caps.hard);
-    let cwd = Path::new(&args.cwd);
     // Older text in a prompt never refuses a restart: the launcher writes the correct
     // preamble itself. What disagrees with it is reported as a warning.
     let mut warnings = Vec::new();

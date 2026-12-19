@@ -1,10 +1,7 @@
 use super::*;
 
-/// Git returns the port instruction before it advances the writer's head.
-#[test]
-fn writer_commit_refuses_frozen_python_with_port_instruction_in_the_same_turn() {
-    let dir = repo();
-    let root = dir.path();
+/// Stage the markers that enable the Rust language policy at the writer's base.
+pub(super) fn activate_policy(root: &Path) {
     std::fs::create_dir_all(root.join("rust/pg-policy/src")).unwrap();
     std::fs::write(
         root.join("rust/pg-policy/src/line_policy.rs"),
@@ -12,18 +9,26 @@ fn writer_commit_refuses_frozen_python_with_port_instruction_in_the_same_turn() 
     )
     .unwrap();
     std::fs::write(root.join("tools/new_code_allowlist.txt"), "").unwrap();
-    std::fs::write(root.join("existing.py"), "# old\n# second\n# third\n").unwrap();
     assert!(git(
         root,
         &[
             "add",
             "rust/pg-policy/src/line_policy.rs",
-            "tools/new_code_allowlist.txt",
-            "existing.py"
+            "tools/new_code_allowlist.txt"
         ]
     )
     .status
     .success());
+}
+
+/// Git returns the port instruction before it advances the writer's head.
+#[test]
+fn writer_commit_refuses_frozen_python_with_port_instruction_in_the_same_turn() {
+    let dir = repo();
+    let root = dir.path();
+    activate_policy(root);
+    std::fs::write(root.join("existing.py"), "# old\n# second\n# third\n").unwrap();
+    assert!(git(root, &["add", "existing.py"]).status.success());
     let initial = git(root, &["commit", "-qm", "base\n\nWriter: codex"]);
     assert!(initial.status.success(), "{initial:?}");
     let original = git(root, &["rev-parse", "HEAD"]).stdout;

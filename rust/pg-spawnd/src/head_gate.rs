@@ -9,6 +9,9 @@ use std::{
 
 #[path = "head_gate_policy.rs"]
 mod policy_binary;
+#[path = "head_gate_remote.rs"]
+mod remote;
+use remote::remote_head;
 
 /// The inputs pinned by the writer's run record.
 pub struct Gate<'a> {
@@ -116,6 +119,27 @@ pub fn run_with(
     command: impl Fn(&str) -> Command,
     prepare_policy: impl Fn(&mut Command) -> Result<Lease, String>,
 ) -> Result<Checks, String> {
+    run_for_push_with(gate, None, command, prepare_policy)
+}
+
+/// Scope the commit checks to an admitted push branch's advertised tip.
+pub fn run_for_push_with(
+    gate: &Gate<'_>,
+    target: Option<&str>,
+    command: impl Fn(&str) -> Command,
+    prepare_policy: impl Fn(&mut Command) -> Result<Lease, String>,
+) -> Result<Checks, String> {
+    run_with_commit_floor(gate, target, None, command, prepare_policy)
+}
+
+/// Keep the full package diff for file gates and use a verified ancestry floor for commit gates.
+pub fn run_with_commit_floor(
+    gate: &Gate<'_>,
+    target: Option<&str>,
+    commit_floor: Option<&str>,
+    command: impl Fn(&str) -> Command,
+    prepare_policy: impl Fn(&mut Command) -> Result<Lease, String>,
+) -> Result<Checks, String> {
     if gate.base.starts_with('-') {
         return Err("base must be a commit or ref".into());
     }
@@ -131,12 +155,17 @@ pub fn run_with(
     if git(gate.cwd, &["rev-parse", "HEAD"])? != gate.head {
         return Err(format!("worktree is not at {}", gate.head));
     }
-    check_item_trailers(gate)?;
-    let range = |extra: &[&str]| -> Vec<String> {
+    let commit_base = match target {
+        Some(target) => remote_head(gate.cwd, target, &command)?,
+        None => None,
+    };
+    let commit_base = commit_base.as_deref().or(commit_floor).unwrap_or(gate.base);
+    check_item_trailers(gate, commit_base)?;
+    let range = |base, extra: &[&str]| -> Vec<String> {
         extra
             .iter()
             .copied()
-            .chain(["--base", gate.base, "--head", gate.head])
+            .chain(["--base", base, "--head", gate.head])
             .map(str::to_owned)
             .collect()
     };
@@ -160,11 +189,11 @@ pub fn run_with(
     }
     let mut gates = vec![
         ("check_file_size.py", vec![]),
-        ("check_changelog_docs.py", vec![]),
-        ("ci_commit_gate.py", range(&["check"])),
+        ("check_changelog_docs.py", range(gate.base, &[])),
+        ("ci_commit_gate.py", range(commit_base, &["check"])),
     ];
     if let Some(words) = gate.words {
-        let mut args = range(&[]);
+        let mut args = range(gate.base, &[]);
         args.extend(["--words".into(), words.to_string_lossy().into_owned()]);
         gates.push(("preflight_private_scrub.py", args));
     }
@@ -225,11 +254,8 @@ pub fn run_with(
         child.arg(path).args(args).current_dir(gate.cwd);
         if docs || language {
             child
-                .env("CLASS_SEARCH_BASE", gate.base)
+                .env("CLASS_SEARCH_BASE", commit_base)
                 .env("NEWCODE_BASE", gate.base);
-        }
-        if docs {
-            child.args(range(&[]));
         }
         let started = std::time::Instant::now();
         if (language || docs)
@@ -292,8 +318,8 @@ pub fn run_with(
 }
 
 /// Bind all writer-owned commits to admitted keys, excluding upstream refresh imports.
-fn check_item_trailers(gate: &Gate<'_>) -> Result<(), String> {
-    let range = format!("{}..{}", gate.base, gate.head);
+fn check_item_trailers(gate: &Gate<'_>, base: &str) -> Result<(), String> {
+    let range = format!("{base}..{}", gate.head);
     let upstream = git(
         gate.cwd,
         &["rev-parse", "--verify", "refs/remotes/origin/main"],

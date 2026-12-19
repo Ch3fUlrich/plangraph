@@ -62,11 +62,106 @@ fn native_batch_steps_registers_and_honors_the_feeder_hold() {
         .exists());
 }
 
+/// A persisted deferral must keep the review step eligible for an explicit retry.
+#[test]
+fn batch_review_deferral_retries_review_without_push() {
+    for interrupted in [false, true] {
+        let fixture = Fixture::new();
+        let receipt = if interrupted {
+            fixture.interrupt("interrupt-deferred");
+            assert_eq!(fixture.rows().len(), 4);
+            // A restart recovers the first attempt and reports it before any live review.
+            fixture.run("accept")
+        } else {
+            fixture.run("defer")
+        };
+        assert_eq!(receipt.code, Some(12), "{receipt:?}");
+        let receipt = receipt.json();
+        assert_eq!(receipt["outcome"], "review_deferred");
+        assert_eq!(receipt["attempt"], 1);
+        assert_eq!(receipt["step_index"], 4);
+        assert_eq!(receipt["cause"]["kind"], "policy");
+        assert_eq!(receipt["cause"]["stage"], "split_dispatch");
+        assert_eq!(
+            receipt["cause"]["reason"],
+            "required_review_family_unavailable"
+        );
+        let before_retry = fixture.calls();
+        assert_eq!(
+            before_retry,
+            ["claim", "worktree", "write", "fast_checks", "review"]
+        );
+        let prefix = fixture.rows();
+        let saved = &prefix[4]["step"];
+        assert_eq!(saved["head"], receipt["head"]);
+        assert_eq!(saved["stamp"], receipt["stamp"]);
+        assert!(saved["result"]["output"]["review"].is_null());
+        assert!(saved["result"]["output"]["verdict"].is_null());
+        assert_eq!(fixture.run("accept").code, Some(0));
+        let rows = fixture.rows();
+        assert_eq!(&rows[..prefix.len()], prefix);
+        assert_eq!(rows[5]["stage"]["attempt"], 2);
+        assert_eq!(rows[5]["step"]["head"], saved["head"]);
+        assert_eq!(rows[5]["step"]["stamp"], saved["stamp"]);
+        assert_eq!(fixture.calls()[before_retry.len()], "review");
+        assert_eq!(
+            fixture
+                .calls()
+                .iter()
+                .filter(|call| *call == "write")
+                .count(),
+            1
+        );
+    }
+}
+
+/// Restart after the binding was published but before the deferred steps file was replaced.
+#[test]
+fn interrupted_deferred_checkpoint_recovers_only_the_bound_prefix() {
+    let fixture = Fixture::new();
+    fixture.interrupt("interrupt-deferred");
+    let steps = fixture.steps();
+    let intent = steps.with_file_name("batch-steps-intent.json");
+    let binding = steps.with_file_name("batch-steps-inputs.json");
+    let prefix = fs::read(&steps).unwrap();
+    let in_flight = fs::read(&intent).unwrap();
+    assert_eq!(fixture.run("accept").code, Some(12));
+    let committed = fs::read(&steps).unwrap();
+    let checkpoint: serde_json::Value =
+        serde_json::from_slice(&fs::read(binding).unwrap()).unwrap();
+    use sha2::{Digest, Sha256};
+    assert_eq!(
+        checkpoint["previous_review_prefix_sha256"],
+        format!("{:x}", Sha256::digest(&prefix))
+    );
+    assert_eq!(
+        checkpoint["steps_sha256"],
+        format!("{:x}", Sha256::digest(&committed))
+    );
+    fs::write(&intent, in_flight).unwrap();
+    let mut modified_prefix = prefix.clone();
+    modified_prefix.push(b' ');
+    fs::write(&steps, modified_prefix).unwrap();
+    fixture.run("accept").refusal("steps file digest differs");
+    fs::write(&steps, prefix).unwrap();
+    let receipt = fixture.run("accept");
+    assert_eq!(receipt.code, Some(12), "{receipt:?}");
+    assert_eq!(receipt.json()["attempt"], 1);
+    assert_eq!(receipt.json()["cause"]["stage"], "split_dispatch");
+    assert!(!intent.exists());
+    assert_eq!(fs::read(&steps).unwrap(), committed);
+    assert_eq!(
+        fixture.calls(),
+        ["claim", "worktree", "write", "fast_checks", "review"]
+    );
+}
+
 fn real_batch_steps_command(fixture: &Fixture) -> Command {
     use pg_worker_core::{
         cargo_build_target::Placement, executable_test_support::write_private_executable,
         git_test_support,
     };
+    use sha2::{Digest, Sha256};
     let root = fixture.root();
     let repo = root.join("repo");
     let git = |argv: &[&str]| {
@@ -90,6 +185,7 @@ fn real_batch_steps_command(fixture: &Fixture) -> Command {
         tools.join("pg"),
         r#"#!/bin/sh
 test "$1" = claim-batch || exit 99
+if flock -n "$B27_CHECKOUT_LOCK" true; then exit 97; fi
 first=
 test -e "$(pwd)/fixture-keeper-calls" || first=1
 printf '%s\n' "$PG_IDEMPOTENCY_KEY" >> "$(pwd)/fixture-keeper-calls"
@@ -108,6 +204,19 @@ exit 2
     );
     let provider = tools.join("provider");
     write_private_executable(&provider, "#!/bin/sh\ntouch provider-called\nexit 99\n");
+    let interpreter = root.join("managed/bin/python");
+    fs::create_dir_all(interpreter.parent().unwrap()).unwrap();
+    fs::write(root.join("managed/pyvenv.cfg"), "").unwrap();
+    let compiled = Command::new(std::env::var_os("RUSTC").unwrap_or_else(|| "rustc".into()))
+        .arg(
+            Path::new(env!("CARGO_MANIFEST_DIR"))
+                .join("tests/native_writer_fixture/review_transport.rs"),
+        )
+        .args(["--edition=2021", "-o"])
+        .arg(&interpreter)
+        .output()
+        .unwrap();
+    assert!(compiled.status.success(), "{compiled:?}");
     let record_path = fixture.request().with_file_name("record.json");
     let record = json!({"run_id":"run-fixture", "run_kind":"native-codex", "host":"fixture",
         "status":"running", "repo":repo, "role":"implement", "started":1, "tool_path":path, "base_ref":"refs/heads/main"});
@@ -138,6 +247,11 @@ exit 2
     let daemon = Path::new(env!("CARGO_BIN_EXE_pg-spawnd"))
         .canonicalize()
         .unwrap();
+    let checkout = record_path.with_file_name("worktree");
+    let lock_path = checkout.with_file_name(format!(
+        ".plangraph-writer-clone-{:x}.lock",
+        Sha256::digest(checkout.as_os_str().as_encoded_bytes())
+    ));
     let mut command = Command::new(&daemon);
     command
         .env_clear()
@@ -145,6 +259,8 @@ exit 2
         .env("PLANGRAPH_SPAWN_STATE", root)
         .env("PLANGRAPH_HOST_NAME", "fixture")
         .env("B27_FIXTURE_DAEMON", &daemon)
+        .env("B27_CHECKOUT_LOCK", &lock_path)
+        .env("PG_SPAWND_PYTHON", &interpreter)
         .env("PATH", &path)
         .arg("batch-steps")
         .args(&args);
@@ -169,6 +285,7 @@ fn native_batch_steps_refuses_legacy_target_without_configured_build_drive() {
 
 #[test]
 fn native_batch_steps_resumes_interrupted_claim_through_real_entry() {
+    use sha2::{Digest, Sha256};
     use std::os::unix::process::ExitStatusExt;
 
     let fixture = Fixture::new();
@@ -180,7 +297,31 @@ fn native_batch_steps_resumes_interrupted_claim_through_real_entry() {
         .env("PLANGRAPH_BUILD_MOUNTS", &mount)
         .env("PG_TEST_BUILD_MOUNT", &mount);
 
+    let record_path = fixture.request().with_file_name("record.json");
+    let record: serde_json::Value =
+        serde_json::from_slice(&fs::read(&record_path).unwrap()).unwrap();
+    let checkout = record_path.with_file_name("worktree");
+    let lock_path = checkout.with_file_name(format!(
+        ".plangraph-writer-clone-{:x}.lock",
+        Sha256::digest(checkout.as_os_str().as_encoded_bytes())
+    ));
+    let mut recovering = record.clone();
+    recovering["recovery"] = json!({"patch":"fixture.patch"});
+    recovering["reason"] = json!("uncommitted_edits");
+    fs::write(&record_path, recovering.to_string()).unwrap();
+    let recovery = command.output().unwrap();
+    assert_eq!(recovery.status.code(), Some(2), "{recovery:?}");
+    assert!(String::from_utf8_lossy(&recovery.stderr).contains("pending uncommitted edits"));
+    fs::write(&record_path, record.to_string()).unwrap();
+    let checkout_guard = pg_worker_core::lockfile::try_lock(&lock_path)
+        .unwrap()
+        .unwrap();
+    let busy = command.output().unwrap();
+    assert_eq!(busy.status.code(), Some(2), "{busy:?}");
+    assert!(String::from_utf8_lossy(&busy.stderr).contains("writer_clone_busy"));
+    drop(checkout_guard);
     let interrupted = command.output().unwrap();
+
     assert_eq!(
         interrupted.status.signal(),
         Some(libc::SIGKILL),
@@ -188,6 +329,10 @@ fn native_batch_steps_resumes_interrupted_claim_through_real_entry() {
     );
     assert!(fixture.steps().is_file());
     assert!(fixture.rows().is_empty());
+    let admitted: serde_json::Value =
+        serde_json::from_slice(&fs::read(&record_path).unwrap()).unwrap();
+    assert_eq!(admitted["round_cause"], "initial");
+    assert_eq!(admitted["round_item_key"], ITEMS[0]);
     let result = command.output().unwrap();
     assert_eq!(result.status.code(), Some(4), "{result:?}");
     let receipt: serde_json::Value = serde_json::from_slice(&result.stdout).unwrap();
@@ -244,6 +389,75 @@ fn killed_batch_steps_resumes_with_original_session() {
     fixture.run("accept").receipt(0, expected);
     assert_eq!(fixture.rows(), joined);
     assert_eq!(fixture.calls().len(), 11);
+}
+
+#[test]
+fn batch_push_recovers_after_remote_update_before_checkpoint() {
+    let fixture = Fixture::new();
+    fixture.interrupt("after-push");
+    assert_eq!(
+        fs::read_to_string(fixture.root().join("remote-effect")).unwrap(),
+        "7"
+    );
+    let prefix = fixture.rows();
+    let calls = fixture.calls();
+    assert_eq!(calls.last().map(String::as_str), Some("push"));
+    let effect = fixture.root().join("remote-effect");
+    fs::write(&effect, "moved").unwrap();
+    assert_eq!(fixture.run("accept").code, Some(6));
+    assert_eq!(fixture.rows(), prefix);
+    assert_eq!(fixture.calls(), calls);
+    fs::write(&effect, "7").unwrap();
+    fixture.run("accept").receipt(
+        0,
+        json!({
+            "batch_key":"batch-1", "steps":fixture.steps(), "outcome":"joined",
+            "train":"fixture-train", "manifest":"fixture-manifest"
+        }),
+    );
+    let rows = fixture.rows();
+    assert_eq!(&rows[..prefix.len()], prefix);
+    assert_eq!(rows[prefix.len()]["step"]["type"], "push");
+    assert_eq!(rows[prefix.len()]["stage"]["step_index"], prefix.len());
+    assert_eq!(rows[prefix.len()]["stage"]["attempt"], 1);
+    assert_eq!(&fixture.calls()[calls.len()..], ["ci_class", "train_join"]);
+}
+
+/// A checkpoint whose digest was advanced before the step file keeps the original push row.
+#[test]
+fn batch_push_completes_a_split_checkpoint() {
+    use pg_worker_core::batch_steps::BatchSteps;
+    use sha2::{Digest, Sha256};
+
+    let fixture = Fixture::new();
+    fixture.interrupt("after-push");
+    let steps = fixture.steps();
+    let old_steps = fs::read(&steps).unwrap();
+    let index = fixture.rows().len();
+    let intent_path = steps.with_file_name("batch-steps-intent.json");
+    let mut intent: serde_json::Value =
+        serde_json::from_slice(&fs::read(&intent_path).unwrap()).unwrap();
+    assert_eq!(fixture.run("accept").code, Some(0));
+    let mut candidate: BatchSteps = serde_json::from_slice(&fs::read(&steps).unwrap()).unwrap();
+    candidate.rows.truncate(index + 1);
+    let candidate_bytes = serde_json::to_vec_pretty(&candidate).unwrap();
+    let digest = format!("{:x}", Sha256::digest(&candidate_bytes));
+    intent["candidate"] = json!({"row":candidate.rows[index],"digest":digest});
+    fixture.intent(intent);
+    let binding_path = steps.with_file_name("batch-steps-inputs.json");
+    let mut binding: serde_json::Value =
+        serde_json::from_slice(&fs::read(&binding_path).unwrap()).unwrap();
+    binding["steps_sha256"] = json!(digest);
+    fs::write(binding_path, binding.to_string()).unwrap();
+    fs::write(steps, old_steps).unwrap();
+    let calls = fixture.calls();
+
+    assert_eq!(fixture.run("accept").code, Some(0));
+    assert_eq!(
+        fixture.rows()[index],
+        serde_json::to_value(&candidate.rows[index]).unwrap()
+    );
+    assert_eq!(&fixture.calls()[calls.len()..], ["ci_class", "train_join"]);
 }
 
 #[test]

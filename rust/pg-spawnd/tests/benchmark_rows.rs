@@ -304,3 +304,111 @@ assert legacy_path.read_bytes() == before
         String::from_utf8_lossy(&output.stderr)
     );
 }
+
+/// Load the Rust-projected seat as a configured planner candidate.
+fn kimi_catalog_leg() -> serde_json::Value {
+    let catalog = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../catalog/ai-registry.json");
+    let output = std::process::Command::new(env!("CARGO_BIN_EXE_pg-spawnd"))
+        .args(["render-review-order", "--catalog"])
+        .arg(catalog)
+        .output()
+        .unwrap();
+    assert!(output.status.success(), "{output:?}");
+    let registry: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
+    let id = "opencode-go-kimi-k3.1-pro";
+    let seat = &registry["policy"]["spawner_seats"][id];
+    let (provider, model) = seat["model"].as_str().unwrap().split_once('/').unwrap();
+    let model = &registry["models"][model];
+    let provider = &registry["providers"][provider.replace('-', "_")];
+    serde_json::json!({
+        "id":id, "tier":provider["tier"], "harness":seat["harness"], "model":seat["model"],
+        "family":model["family"], "roles":seat["roles"], "web_access":seat["web_access"],
+        "windows":["128k"], "max_request_tokens":model["context_usable"]["tokens"],
+        "trains_on_data":provider["trains_on_prompts"],
+    })
+}
+
+/// OpenCode Go supplies Kimi's subscription tier to the live review route.
+#[test]
+fn kimi_k31_pro_is_a_web_capable_moonshot_review_leg() {
+    let output = test_python::command()
+        .env_remove("PLANGRAPH_ROUTE_POLICY")
+        .args([
+            "-c",
+            r#"
+import json, sys
+from plangraph.planner.legs import Leg
+from plangraph.planner.routing import plan_spawn
+
+kimi = Leg(**json.loads(sys.argv[1]))
+catalog = (dict(id=kimi.model, available=1, active=True),)
+plan = plan_spawn({'estimate_tokens': 1000}, role='review',
+                  writer_families=('gpt',), catalog_rows=catalog, legs=(kimi,),
+                  installed=lambda _: True,
+                  leg_reader=lambda *args, **kwargs: {'state': 'available', 'evidence': None})
+print(json.dumps(plan.to_dict()['legs']))
+"#,
+        ])
+        .arg(kimi_catalog_leg().to_string())
+        .output()
+        .unwrap();
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let legs: Vec<serde_json::Value> = serde_json::from_slice(&output.stdout).unwrap();
+    let kimi = legs
+        .iter()
+        .find(|leg| leg["id"] == "opencode-go-kimi-k3.1-pro")
+        .expect("the review route should offer Kimi K3.1 Pro");
+    assert_eq!(kimi["model"], "opencode-go/kimi-k3.1-pro");
+    assert_eq!(kimi["family"], "moonshot");
+    assert_eq!(kimi["tier"], "subscription");
+    assert_eq!(kimi["web_access"], true);
+}
+
+#[test]
+fn kimi_k31_pro_implementation_admission_follows_go_quota() {
+    let output = test_python::command()
+        .env_remove("PLANGRAPH_ROUTE_POLICY")
+        .args([
+            "-c",
+            r#"
+import json, sys
+from plangraph.planner.legs import Leg
+from plangraph.planner.routing import plan_spawn
+
+model = 'opencode-go/kimi-k3.1-pro'
+legs = (Leg(**json.loads(sys.argv[1])),)
+catalog = (dict(id=legs[0].model, available=1, active=True),)
+def route(down):
+    return plan_spawn({'estimate_tokens': 1000}, role='implement', catalog_rows=catalog, legs=legs,
+                      installed=lambda _: True,
+                      leg_reader=lambda key, **scope: {
+                          'state': 'limited' if down and key == model else 'available',
+                          'evidence': None,
+                      }).to_dict()
+
+print(json.dumps({'available': route(False), 'limited': route(True)}))
+"#,
+        ])
+        .arg(kimi_catalog_leg().to_string())
+        .output()
+        .unwrap();
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let result: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
+    let includes_kimi = |stage: &str| {
+        result[stage]["legs"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|leg| leg["id"] == "opencode-go-kimi-k3.1-pro")
+    };
+    assert!(includes_kimi("available"), "available Go leg is eligible");
+    assert!(!includes_kimi("limited"), "limited Go leg is skipped");
+}

@@ -1,6 +1,6 @@
 //! Run independent family slots through the ordinary spawner and the part executor.
 use crate::{
-    errors::ToolError,
+    errors::{RefusalKind, ToolError},
     placement::{parameter, Args},
     runs::Runs,
 };
@@ -16,12 +16,8 @@ pub(crate) fn dispatch(
     route: &Value,
 ) -> Result<Value, ToolError> {
     use pg_worker_core::review_split as core;
-    let mut seat_plans = crate::seat_fallback::seat_plans(route).map_err(|error| {
-        parameter(format!(
-            "verdict=MISSING second family: {}",
-            error.into_error_data().message
-        ))
-    })?;
+    let mut seat_plans = crate::seat_fallback::seat_plans(route)
+        .map_err(|error| required_family_refusal(route, error))?;
     if args.get("no_fallthrough") != Some(&json!(true)) {
         for plan in &mut seat_plans {
             add_family_alternates(plan, route);
@@ -170,6 +166,32 @@ pub(crate) fn dispatch(
         crate::review_part_shadow::start(state, args, host, runs, route, &result);
     }
     Ok(result)
+}
+
+/// Attach stable policy evidence only when a valid route misses a required family.
+fn required_family_refusal(route: &Value, error: ToolError) -> ToolError {
+    use pg_worker_core::batch_steps::{ReviewRouteCause, ReviewRouteKind, ReviewRouteStage};
+    let message = format!(
+        "verdict=MISSING second family: {}",
+        error.into_error_data().message
+    );
+    if !route["legs"]
+        .as_array()
+        .is_some_and(|legs| legs.iter().all(|leg| leg["id"].is_string()))
+    {
+        return parameter(message);
+    }
+    let mut cause = ReviewRouteCause::new(
+        ReviewRouteKind::Policy,
+        ReviewRouteStage::SplitDispatch,
+        "required_review_family_unavailable",
+    );
+    cause.reasons.push(json!({"diagnostic":message}));
+    ToolError::Refused {
+        kind: RefusalKind::ReviewRoute(cause),
+        message,
+        legs: Vec::new(),
+    }
 }
 
 /// Validate a joined review while retaining an all-NOREVIEW outcome in history.

@@ -33,11 +33,10 @@ fn project_keys(row: &Value) -> Value {
     })
 }
 
-fn occupancy(runs: &Value) -> Value {
+/// Project occupied native writer places into the readiness protocol.
+fn occupancy<'a>(runs: impl IntoIterator<Item = &'a Value>) -> Value {
     json!(runs
-        .as_array()
         .into_iter()
-        .flatten()
         .filter(|row| live_writer(row))
         .map(project_keys)
         .collect::<Vec<_>>())
@@ -51,7 +50,17 @@ fn scope<'a>(profile: &'a Value, keys: &Value) -> Option<&'a str> {
         .find_map(|key| limits.get_key_value(key).map(|(id, _)| id.as_str()))
 }
 
+/// Controllers need an explicit host-wide limit before native writers can use their places.
 fn limit(profile: &Value, project: Option<&str>, fleet: &Value) -> Value {
+    let controller_without_places = profile["orchestration_only"] == true
+        && profile["writer_places"].as_u64().unwrap_or_default() == 0;
+    if controller_without_places
+        || profile["roles"]
+            .as_array()
+            .is_some_and(|roles| !roles.iter().any(|role| role == "implement"))
+    {
+        return json!(0);
+    }
     project.map_or_else(
         || fleet.clone(),
         |name| profile["project_writer_places"][name].clone(),
@@ -66,16 +75,16 @@ fn hardware_writer_places(cores: &Value, total_mb: &Value) -> Option<u64> {
 /// Evaluate one request against compact readiness evidence or current target records.
 fn decision(request: &Value, action: &str) -> Result<Value, String> {
     Ok(match action {
-        "occupancy" => occupancy(request),
+        "occupancy" => occupancy(request.as_array().into_iter().flatten()),
         "writer-places" => json!(hardware_writer_places(
             &request["cores"],
             &request["total_mb"]
         )),
         "duplicate-batch" => {
             let state = crate::state::resolve_state(None, |key| std::env::var_os(key))?;
-            match crate::native_batch_admission::check_card(&state, &request["card"]) {
+            match check_card(&state, request) {
                 Ok(()) => json!({"admitted":true}),
-                Err(error) => json!({"admitted":false,"error":error.into_error_data().message}),
+                Err(error) => json!({"admitted":false,"error":error}),
             }
         }
         "profile" => {
@@ -115,12 +124,19 @@ fn decision(request: &Value, action: &str) -> Result<Value, String> {
             let places = limit(profile, project, &request["places"]);
             match action {
                 "limit" => places,
-                "record" => json!({"writer_places":places,"writer_capacity_scope":project}),
+                "record" => registration(request, places, project),
                 _ => {
-                    let rows = request["state"]
-                        .as_str()
-                        .map(|state| occupancy(&json!(crate::records::list_runs(Path::new(state)))))
-                        .or_else(|| request.get("runs").map(occupancy));
+                    let rows = if let Some(state) = request["state"].as_str() {
+                        let state = Path::new(state);
+                        if request["card"]["lane_admitted"] == true {
+                            check_card(state, request)?;
+                        }
+                        Some(occupancy(&crate::records::local_writer_records(state)))
+                    } else {
+                        request
+                            .get("runs")
+                            .map(|runs| occupancy(runs.as_array().into_iter().flatten()))
+                    };
                     let observed = rows.as_ref().unwrap_or(&request["occupancy"]);
                     let count = observed
                         .as_array()
@@ -136,6 +152,26 @@ fn decision(request: &Value, action: &str) -> Result<Value, String> {
         }
         _ => return Err("unknown native writer policy action".into()),
     })
+}
+
+/// Keep the batch destination and the bootstrap identity on the first durable record.
+fn registration(request: &Value, places: Value, project: Option<&str>) -> Value {
+    let record = json!({"writer_places":places,"writer_capacity_scope":project,
+        "push_ref":request["card"]["push_ref"]});
+    #[cfg(target_os = "linux")]
+    if let Some((pid, started)) = crate::writer_control::bootstrap_identity() {
+        let mut record = record;
+        record["pid"] = json!(pid);
+        record["pid_start"] = json!(started);
+        return record;
+    }
+    record
+}
+
+/// Preserve the refusal reason for placement and target callers.
+fn check_card(state: &Path, request: &Value) -> Result<(), String> {
+    crate::native_batch_admission::check_card(state, &request["card"])
+        .map_err(|error| error.into_error_data().message.into_owned())
 }
 
 /// JSON bridge for the Python dispatch boundary.
@@ -164,6 +200,30 @@ pub(crate) fn execute(
 mod tests {
     use super::*;
 
+    /// Local admission frees proven dead writer places while retaining live and unknown owners.
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn placement_counts_only_live_or_unverified_local_writer_owners() {
+        use pg_worker_core::run::{group_unix::proc_start_time, record::run_dir};
+
+        let state = tempfile::tempdir().unwrap();
+        let pid = std::process::id();
+        let ticks = proc_start_time(Path::new("/proc"), pid).unwrap();
+        for (name, start) in [
+            ("run-live", json!(ticks)),
+            ("run-reused", json!(ticks + 1)),
+            ("run-unknown", Value::Null),
+        ] {
+            let dir = run_dir(state.path(), name).unwrap();
+            std::fs::create_dir_all(&dir).unwrap();
+            let row = json!({"run_id":name,"run_kind":"native-codex","status":"running",
+                "pid":pid,"pid_start":start});
+            std::fs::write(dir.join("record.json"), row.to_string()).unwrap();
+        }
+        let request = json!({"state":state.path(),"places":3});
+        assert_eq!(decision(&request, "capacity").unwrap(), json!([2, 3]));
+    }
+
     #[test]
     fn writer_places_support_one_writer_per_four_cores_and_six_gib() {
         for (cores, total_mb, expected) in [(31, 36 * 1024 - 1, 5), (32, 96 * 1024, 8), (0, 0, 0)] {
@@ -188,7 +248,7 @@ mod tests {
             {"role":"research","run_kind":"native-codex","status":"running","repo":"/fixture/ordinary"},
             {"role":"implement","run_kind":"native-codex","status":"running","overflow_remote":true},
         ]);
-        let seen = occupancy(&rows);
+        let seen = occupancy(rows.as_array().unwrap());
         for (repo, expectation) in [("ordinary", json!([1, 1])), ("standalone", json!([1, 10]))] {
             for (key, values) in [("occupancy", &seen), ("runs", &rows)] {
                 let mut request =
@@ -198,4 +258,55 @@ mod tests {
             }
         }
     }
+
+    /// A registry role restriction wins over both host-wide and project reservations.
+    #[test]
+    fn native_writer_capacity_respects_registry_roles() {
+        let mut request = json!({
+            "profile":{"roles":["orchestrate","review"],
+                       "project_writer_places":{"fixture":3}},
+            "card":{"item_key":"fixture:WAITING"},
+            "places":2,
+            "occupancy":[]
+        });
+        assert_eq!(decision(&request, "limit").unwrap(), 0);
+        assert_eq!(decision(&request, "capacity").unwrap(), json!([0, 0]));
+        request["profile"]["roles"] = json!(["implement", "review"]);
+        assert_eq!(decision(&request, "limit").unwrap(), 3);
+    }
+
+    /// A controller's explicit places are used during placement and target admission.
+    #[test]
+    fn controller_writer_capacity_honors_explicit_places() {
+        let mut request = json!({
+            "profile":{"orchestration_only":true,"writer_places":2},
+            "places":2
+        });
+        assert_eq!(decision(&request, "limit").unwrap(), 2);
+        for occupied in [0, 1, 2] {
+            request["occupancy"] = json!(occupied);
+            assert_eq!(
+                decision(&request, "capacity").unwrap(),
+                json!([occupied, 2])
+            );
+        }
+        assert_eq!(decision(&request, "record").unwrap()["writer_places"], 2);
+
+        request["profile"]["writer_places"] = json!(0);
+        request["places"] = json!(0);
+        assert_eq!(decision(&request, "limit").unwrap(), 0);
+        assert_eq!(decision(&request, "capacity").unwrap(), json!([2, 0]));
+    }
+}
+
+/// A controller without explicit host places cannot use hardware or project capacity.
+#[cfg(test)]
+#[test]
+fn orchestration_only_host_cannot_place_native_writers() {
+    let request = json!({
+        "profile":{"orchestration_only":true,"project_writer_places":{"demo":4}},
+        "card":{"item_keys":["demo:ITEM"]}, "places":8
+    });
+    assert_eq!(decision(&request, "limit").unwrap(), 0);
+    assert_eq!(decision(&request, "capacity").unwrap()[1], 0);
 }

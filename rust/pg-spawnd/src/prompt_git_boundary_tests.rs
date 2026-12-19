@@ -84,29 +84,36 @@ fn batch_fix_joint_review_preserves_requested_paths() {
         &[serde_json::json!({"tool_mode":"tools"})],
     )
     .unwrap_or_else(|error| panic!("{}", error.into_error_data().message));
-    let paths: Vec<_> = plan
-        .plan
-        .manifest
-        .parts
-        .iter()
-        .flat_map(|part| &part.paths)
-        .collect();
-    assert_eq!(paths, ["selected"]);
+    let parts = &plan.plan.manifest.parts;
+    assert_eq!(parts.len(), 2);
+    assert_eq!(parts[0].paths, ["selected"]);
+    assert_eq!(parts[1].name.as_deref(), Some("integration"));
+    assert_eq!(parts[1].paths, ["selected"]);
     std::fs::remove_dir_all(root).unwrap();
 }
 
+/// Ordinary repository seats can use CLI validation while split seats need a resolvable range.
 #[test]
 fn batch_fix_repository_tool_review_does_not_require_patch_planning() {
-    let (root, launch, _, _) = review_fixture();
-    let args = serde_json::json!({"role":"review", "card":{"diff_ref":{
+    let (root, launch, fixture, _) = review_fixture();
+    let mut args = serde_json::json!({"role":"review", "card":{"diff_ref":{
         "repo":root,"base":"missing-base","head":"HEAD"
     }}});
     let leg = serde_json::json!({
-        "harness":"agy","model":"gemini-4-hydrogen-high","tool_mode":"tools"
+        "harness":"agy","model":"gemini-4-hydrogen-high","tool_mode":"tools",
+        "review_limits":{"max_changed_lines":1}
     });
-    let result = crate::review_part_scope::plan(args.as_object().unwrap(), &leg, &launch);
+    let plan = |args: &serde_json::Value| {
+        crate::review_part_scope::plan(args.as_object().unwrap(), &leg, &launch)
+    };
+    assert!(matches!(plan(&args), Ok(None)));
+    args["card"]["review_parts"] = true.into();
+    assert!(plan(&args).is_err());
+    args["card"]["review_parts"] = false.into();
+    args["card"]["diff_ref"]["base"] = fixture["card"]["diff_ref"]["base_sha"].clone();
+    let result = plan(&args).unwrap_or_else(|error| panic!("{}", error.into_error_data().message));
     std::fs::remove_dir_all(root).unwrap();
-    assert!(matches!(result, Ok(None)));
+    assert!(result.unwrap().plan.manifest.parts.len() > 1);
 }
 
 #[test]

@@ -50,6 +50,7 @@ fn role_class(role: &str) -> Option<RunClass> {
     }
 }
 
+/// Replay the captured resources under the current registry policy, with no reservation.
 fn observe(state: &Path, role: &str) -> Result<(), String> {
     let Some(class) = role_class(role) else {
         return Ok(());
@@ -70,6 +71,7 @@ fn observe(state: &Path, role: &str) -> Result<(), String> {
         .map_err(|_| "system clock predates epoch")?
         .as_secs();
     let registry = crate::worker_liveness::registry()?;
+    let local = &registry.self_host().id;
     request.hosts.retain_mut(|reading| {
         let Some(host) = registry
             .resolve(&reading.host)
@@ -79,6 +81,9 @@ fn observe(state: &Path, role: &str) -> Result<(), String> {
         };
         reading.host_class = host.class;
         reading.mem_floor_mb = reading.mem_floor_mb.max(host.caps.mem_floor_mb);
+        reading.controller |= host.orchestration_only;
+        reading.placement_fallback |= host.placement_fallback;
+        reading.placement_open &= host.id == *local || host.remote_placement;
         true
     });
     request.completed_runs = crate::records::list_runs(state)

@@ -12,7 +12,9 @@ use std::sync::OnceLock;
 
 /// Shared Python catalogue plus the Rust-only settings tool.
 pub(crate) const TOOLS_JSON: &str = include_str!("tools_list.json");
+const PACKAGE_TOOLS_JSON: &str = include_str!("package_probe_tools.json");
 
+/// Advertise native tool options on top of the shared catalogue.
 pub(crate) fn tools() -> Vec<Tool> {
     static TOOLS: OnceLock<Vec<Tool>> = OnceLock::new();
     TOOLS
@@ -20,6 +22,11 @@ pub(crate) fn tools() -> Vec<Tool> {
             let mut catalogue: serde_json::Value =
                 serde_json::from_str(TOOLS_JSON).expect("tool catalogue");
             for tool in catalogue.as_array_mut().expect("tool array") {
+                if tool["name"] == "plangraph_agent_route" {
+                    tool["inputSchema"]["properties"]["verbose"] = serde_json::json!({
+                        "type":"boolean", "description":"Return the full route plan"
+                    });
+                }
                 if matches!(
                     tool["name"].as_str(),
                     Some("plangraph_agent_route" | "plangraph_agent_spawn")
@@ -30,7 +37,13 @@ pub(crate) fn tools() -> Vec<Tool> {
                     });
                 }
             }
-            serde_json::from_value(catalogue).expect("valid native tool catalogue")
+            let mut tools: Vec<Tool> =
+                serde_json::from_value(catalogue).expect("valid native tool catalogue");
+            tools.extend(
+                serde_json::from_str::<Vec<Tool>>(PACKAGE_TOOLS_JSON)
+                    .expect("valid package probe catalogue"),
+            );
+            tools
         })
         .clone()
 }
@@ -91,6 +104,15 @@ pub(crate) fn dispatch(
     runs: Option<&crate::runs::Runs>,
 ) -> Result<CallToolResult, McpError> {
     let name = request.name.as_ref();
+    if matches!(name, "plangraph_package_probe" | "plangraph_package_wait") {
+        let args = request.arguments.clone().unwrap_or_default();
+        let payload =
+            crate::package_probe::mcp(state, host, name == "plangraph_package_wait", &args)
+                .map_err(crate::errors::ToolError::into_error_data)?;
+        return Ok(CallToolResult::success(vec![ContentBlock::text(
+            payload.to_string(),
+        )]));
+    }
     let verbose = request
         .arguments
         .as_ref()
@@ -136,7 +158,7 @@ pub(crate) fn dispatch(
             let text = if name == "plangraph_agent_steer" {
                 serde_json::to_string_pretty(&payload).expect("JSON value")
             } else {
-                crate::records::mcp_run_text(payload, state, verbose)
+                crate::mcp_receipts::mcp_run_text(payload, state, verbose)
             };
             return Ok(CallToolResult::success(vec![ContentBlock::text(text)]));
         }
@@ -160,10 +182,11 @@ pub(crate) fn dispatch(
                 if let Some(error) = crate::errors::refused_record_error(&record) {
                     return Err(error);
                 }
-                Ok(crate::records::mcp_run_text(record, state, verbose))
+                Ok(crate::mcp_receipts::spawn_text(record, state, verbose))
             }
             "plangraph_agent_probe" => crate::placement::probe(state, &args),
-            _ => crate::placement::route(state, &args),
+            _ => crate::placement::route(state, &args)
+                .and_then(|text| crate::mcp_receipts::route_text(text, &args)),
         }
         .map_err(crate::errors::ToolError::into_error_data)?;
         return Ok(CallToolResult::success(vec![ContentBlock::text(payload)]));
@@ -184,6 +207,7 @@ pub(crate) fn dispatch(
             use serde_json::json;
             match name {
                 "plangraph_agent_ps" => {
+                    crate::records::reap::reap(state)?;
                     Ok(json!({"runs": crate::records_ps::list(state, false, false)}))
                 }
                 "plangraph_agent_result" | "plangraph_agent_status"
@@ -192,6 +216,11 @@ pub(crate) fn dispatch(
                     let id = required("run_id")?
                         .as_str()
                         .ok_or_else(|| crate::errors::ToolError::Value("unknown run id".into()))?;
+                    if name == "plangraph_agent_status" {
+                        if let Some(row) = crate::records::reap::dead_status(state, id) {
+                            return Ok(row);
+                        }
+                    }
                     crate::run_owner_client::read(
                         state,
                         id,
@@ -221,7 +250,7 @@ pub(crate) fn dispatch(
             return Err(error);
         }
         let text = if matches!(name, "plangraph_agent_status" | "plangraph_agent_result") {
-            crate::records::mcp_run_text(payload, state, verbose)
+            crate::mcp_receipts::mcp_run_text(payload, state, verbose)
         } else {
             serde_json::to_string_pretty(&payload)
                 .map_err(|e| crate::errors::ToolError::Internal(e.to_string()).into_error_data())?
@@ -320,172 +349,5 @@ fn python_repr(value: &serde_json::Value) -> String {
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn native_steer_mcp_queues_for_a_running_run_by_run_id() {
-        let state = tempfile::tempdir().unwrap();
-        let run = state.path().join("runs/run-fixture");
-        std::fs::create_dir_all(&run).unwrap();
-        std::fs::write(
-            run.join("record.json"),
-            r#"{"run_id":"run-fixture","run_kind":"native-codex","status":"running","host":"fixture"}"#,
-        )
-        .unwrap();
-        let request = serde_json::from_value(serde_json::json!({
-            "name":"plangraph_agent_steer",
-            "arguments":{"run_id":"run-fixture","message":"remove the sample item"}
-        }))
-        .unwrap();
-        assert!(dispatch(&request, state.path(), "fixture", None).is_ok());
-        assert!(std::fs::read_to_string(run.join("steer.json"))
-            .unwrap()
-            .contains("remove the sample item"));
-    }
-
-    #[test]
-    fn job_tools_require_registry() {
-        for verb in ["cancel", "steer", "status"] {
-            let request: CallToolRequestParams = serde_json::from_value(serde_json::json!({
-                "name":format!("plangraph_agent_{verb}"), "arguments":{}
-            }))
-            .unwrap();
-            let error = dispatch(&request, std::path::Path::new("."), "local", None).unwrap_err();
-            assert_eq!(error.message, "no run registry attached");
-            assert_eq!(error.code, rmcp::model::ErrorCode::INTERNAL_ERROR);
-        }
-    }
-
-    #[test]
-    fn python_float_coercion() {
-        let large = serde_json::from_str("123456789012345678901234567890").unwrap();
-        assert_eq!(python_str(&large), "1.2345678901234568e+29");
-        for (value, expected) in [
-            (1e30, "1e+30"),
-            (1.5, "1.5"),
-            (1e-5, "1e-05"),
-            (0.0001, "0.0001"),
-            (1e16, "1e+16"),
-            (123.0, "123.0"),
-            (-0.5, "-0.5"),
-            (12345678901234567.0, "1.2345678901234568e+16"),
-        ] {
-            assert_eq!(python_str(&serde_json::json!(value)), expected);
-        }
-    }
-
-    #[test]
-    fn python_string_coercion() {
-        for (value, expected) in [
-            (serde_json::json!(12), "12"),
-            (serde_json::json!(true), "True"),
-            (serde_json::json!(false), "False"),
-            (serde_json::json!(null), "None"),
-            (serde_json::json!("text"), "text"),
-            (
-                serde_json::json!(["text", null, true]),
-                "['text', None, True]",
-            ),
-            (serde_json::json!({"a":false}), "{'a': False}"),
-        ] {
-            assert_eq!(python_str(&value), expected);
-        }
-    }
-
-    fn request(name: &str) -> CallToolRequestParams {
-        serde_json::from_value(serde_json::json!({ "name": name })).expect("request")
-    }
-
-    #[test]
-    fn lists_the_embedded_fixture() {
-        let listed = list_tools().tools;
-        let mut fixture: serde_json::Value = serde_json::from_str(TOOLS_JSON).expect("fixture");
-        let mut base = serde_json::to_value(&listed).expect("tools");
-        for tool in base.as_array_mut().unwrap() {
-            if matches!(
-                tool["name"].as_str(),
-                Some("plangraph_agent_route" | "plangraph_agent_spawn")
-            ) {
-                let leg = tool["inputSchema"]["properties"]
-                    .as_object_mut()
-                    .unwrap()
-                    .remove("leg")
-                    .unwrap();
-                assert_eq!(leg["type"], "string");
-                assert_eq!(leg["enum"], serde_json::json!(["agy-cli", "claude-cli"]));
-                assert!(leg["description"].as_str().unwrap().contains("agy-cli"));
-            }
-        }
-        for tool in fixture.as_array_mut().unwrap() {
-            tool["inputSchema"]["properties"]
-                .as_object_mut()
-                .unwrap()
-                .remove("leg");
-        }
-        // Probe keeps its existing array selector in both catalogues.
-        for tool in base.as_array_mut().unwrap() {
-            if tool["name"] == "plangraph_agent_probe" {
-                tool["inputSchema"]["properties"]
-                    .as_object_mut()
-                    .unwrap()
-                    .remove("leg");
-            }
-        }
-        assert_eq!(base, fixture);
-        assert_eq!(listed.len(), 16);
-    }
-
-    #[test]
-    fn tool_names_are_cached() {
-        assert!(std::ptr::eq(tool_names(), tool_names()));
-        assert_eq!(tool_names().len(), tools().len());
-    }
-
-    #[test]
-    fn health_payload_shape() {
-        let result = call_tool(
-            &request("plangraph_agent_health"),
-            std::path::Path::new("unused"),
-        )
-        .expect("health");
-        assert_eq!(result.is_error, Some(false));
-        let text = result.content[0].as_text().expect("text").text.clone();
-        let payload: serde_json::Value = serde_json::from_str(&text).expect("payload");
-        assert_eq!(payload["status"], "healthy");
-        assert_eq!(payload["daemon"], "pg-spawnd");
-        assert_eq!(
-            payload["spawner_version"],
-            format!("pg-spawnd {}", env!("CARGO_PKG_VERSION"))
-        );
-        assert_eq!(payload["placement"], "off");
-        for key in [
-            "runner_jobs_total",
-            "active_jobs_count",
-            "catalog_models_count",
-        ] {
-            assert_eq!(payload[key], 0, "{key}");
-        }
-        assert_eq!(payload["gateway_default_url"], "");
-    }
-
-    #[test]
-    fn not_implemented_is_tool_error_naming_r6a_3() {
-        let result = call_tool(
-            &request("plangraph_session_list"),
-            std::path::Path::new("unused"),
-        )
-        .expect("tool error");
-        assert_eq!(result.is_error, Some(true));
-        let text = result.content[0].as_text().expect("text").text.clone();
-        assert!(text.contains("not implemented in pg-spawnd yet (R9)"));
-    }
-
-    #[test]
-    fn unknown_tool_is_protocol_error_naming_no_internals() {
-        let error = call_tool(&request("no_such_tool"), std::path::Path::new("unused"))
-            .expect_err("unknown tool");
-        assert_eq!(error.code, ErrorCode::INVALID_PARAMS);
-        assert_eq!(error.message, "unknown tool: no_such_tool");
-    }
-}
+#[path = "tools_tests.rs"]
+mod tests;

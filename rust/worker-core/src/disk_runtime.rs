@@ -78,12 +78,19 @@ pub(crate) fn anchored_slot(parent: Option<&fs::File>, slot: &Path) -> Option<st
     parent.and_then(|fd| slot.file_name().map(|name| fd_path(fd).join(name)))
 }
 
-#[cfg(target_os = "linux")]
-pub(crate) fn create_dir_at(parent: &fs::File, name: &std::ffi::OsStr) -> io::Result<fs::File> {
+/// Create or open one real child directory of an already open directory.
+#[cfg(unix)]
+pub fn create_dir_at(parent: &fs::File, name: &std::ffi::OsStr) -> io::Result<fs::File> {
     use std::os::{
-        fd::AsRawFd,
-        unix::{ffi::OsStrExt, fs::OpenOptionsExt},
+        fd::{AsRawFd, FromRawFd},
+        unix::ffi::OsStrExt,
     };
+    if Path::new(name).file_name() != Some(name) {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidInput,
+            "expected one directory component",
+        ));
+    }
     let c_name = std::ffi::CString::new(name.as_bytes())?;
     // SAFETY: c_name is a single terminated component and parent holds the directory open.
     if unsafe { libc::mkdirat(parent.as_raw_fd(), c_name.as_ptr(), 0o777) } != 0 {
@@ -92,10 +99,19 @@ pub(crate) fn create_dir_at(parent: &fs::File, name: &std::ffi::OsStr) -> io::Re
             return Err(error);
         }
     }
-    fs::OpenOptions::new()
-        .read(true)
-        .custom_flags(libc::O_DIRECTORY | libc::O_NOFOLLOW)
-        .open(fd_path(parent).join(name))
+    // SAFETY: both arguments address live storage and an open directory descriptor.
+    let fd = unsafe {
+        libc::openat(
+            parent.as_raw_fd(),
+            c_name.as_ptr(),
+            libc::O_RDONLY | libc::O_DIRECTORY | libc::O_NOFOLLOW | libc::O_CLOEXEC,
+        )
+    };
+    if fd < 0 {
+        return Err(io::Error::last_os_error());
+    }
+    // SAFETY: openat returned a new owned descriptor.
+    Ok(unsafe { fs::File::from_raw_fd(fd) })
 }
 
 /// No subprocess (in particular no unbounded df invocation).

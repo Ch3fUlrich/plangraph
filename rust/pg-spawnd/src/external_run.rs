@@ -62,6 +62,11 @@ impl Registered {
         self.record["run_id"].as_str().unwrap()
     }
 
+    /// Path of the lifecycle record for children launched on behalf of this session.
+    pub(crate) fn path(&self) -> &Path {
+        &self.path
+    }
+
     /// Whether the launch carries a verified batch base and needs gated recovery.
     pub fn is_admitted_batch(&self) -> bool {
         self.record["admitted_base"].is_string()

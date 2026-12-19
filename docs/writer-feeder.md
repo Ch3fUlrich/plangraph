@@ -332,10 +332,14 @@ admission refusal if it cannot run the CLI or verify that exception. See [writer
 ## Batch brief rendering
 
 Versioned batch briefs render the item specs before the Run values block. The
-block has a 150-word limit, including the trailers and gate paths. Admission
-identifies the item key when its text contains a Keeper truncation marker or a
-Markdown heading without content. Code examples can quote the marker and heading
-syntax.
+block has a 150-word limit. Plan-Item trailers and the checkout's gate paths
+are exempt from the limit. The trailer list accepts commit trailers, and run
+directives belong in their typed fields. Admission identifies the item key
+when its text contains a Keeper truncation marker or a Markdown heading
+without content. Code examples can quote the marker and heading syntax.
+
+Native fix prompts group findings by their cited file and keep each finding's
+original review number for the class-search report.
 
 Batch formation excludes Keeper rows marked `merged_on_default`.
 

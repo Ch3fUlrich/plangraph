@@ -6,7 +6,9 @@
 //! before it is recorded, so a stage row exists per step and the list can be resumed.
 //! What a step does is behind `StepActions`; deterministic and agent steps use one seam.
 
-use pg_worker_core::batch_steps::{BatchSteps, ResultOf, Stage, Step, StepAttempt};
+use pg_worker_core::batch_steps::{
+    BatchSteps, ResultOf, ReviewOutcome, ReviewRouteCause, Stage, Step, StepAttempt,
+};
 
 #[path = "step_runner_state.rs"]
 mod state;
@@ -58,6 +60,14 @@ pub enum Outcome {
         step: &'static str,
         step_index: usize,
         reason: String,
+    },
+    /// The checked head remains on its review step for an explicit restart.
+    ReviewDeferred {
+        head: String,
+        stamp: String,
+        step_index: usize,
+        attempt: u32,
+        cause: ReviewRouteCause,
     },
     FixRoundsExhausted {
         rounds: u32,
@@ -128,6 +138,7 @@ struct Progress {
     state: State,
     index: usize,
     attempt: u32,
+    failed_attempts: u32,
     fix_rounds: u32,
 }
 
@@ -136,6 +147,9 @@ impl Progress {
     fn advance(&mut self, step: &Step) -> bool {
         let Some(next) = self.state.after(step) else {
             self.attempt += 1;
+            if step.review_deferral().is_none() {
+                self.failed_attempts += 1;
+            }
             return false;
         };
         if matches!(next, State::Fix { .. }) {
@@ -144,6 +158,7 @@ impl Progress {
         self.state = next;
         self.index += 1;
         self.attempt = 1;
+        self.failed_attempts = 0;
         true
     }
 }
@@ -179,6 +194,7 @@ impl Runner {
             state: State::Claim,
             index: 0,
             attempt: 1,
+            failed_attempts: 0,
             fix_rounds: 0,
         };
         let mut last_end = i64::MIN;
@@ -209,6 +225,61 @@ impl Runner {
 
     pub fn steps(&self) -> &BatchSteps {
         &self.steps
+    }
+
+    /// Reconstruct a settled deferred row only when it matches the pending review step.
+    pub fn recover_review(
+        &mut self,
+        actions: &mut dyn StepActions,
+        index: usize,
+        attempt: u32,
+        time: i64,
+    ) -> Result<bool, String> {
+        let State::Review { head, stamp, .. } = &self.progress.state else {
+            return Ok(false);
+        };
+        if (index, attempt) != (self.progress.index, self.progress.attempt) {
+            return Ok(false);
+        }
+        let Some(cause) =
+            actions.recover_review_deferral(&self.steps, head, stamp, index, attempt)?
+        else {
+            return Ok(false);
+        };
+        let time = time.max(self.last_end);
+        self.steps.rows.push(StepAttempt {
+            stage: Stage {
+                step_index: index,
+                attempt,
+                started_at_ms: time,
+                ended_at_ms: time,
+            },
+            step: Step::Review {
+                head: head.clone(),
+                stamp: stamp.clone(),
+                result: ResultOf::Completed {
+                    output: ReviewOutcome::deferred(cause),
+                },
+            },
+        });
+        self.steps.validate()?;
+        let step = &self.steps.rows.last().expect("recovered review").step;
+        self.progress.advance(step);
+        self.last_end = time;
+        Ok(true)
+    }
+
+    /// Read the latest durable deferral for a recovery receipt.
+    pub fn deferred_outcome(&self) -> Option<Outcome> {
+        let row = self.steps.rows.last()?;
+        let (head, stamp, cause) = row.step.review_deferral()?;
+        Some(Outcome::ReviewDeferred {
+            head: head.into(),
+            stamp: stamp.into(),
+            cause: cause.clone(),
+            step_index: row.stage.step_index,
+            attempt: row.stage.attempt,
+        })
     }
 
     fn terminal(&self) -> Option<Outcome> {
@@ -265,7 +336,10 @@ impl Runner {
             State::Review { head, stamp, .. } => Step::Review {
                 head: head.clone(),
                 stamp: stamp.clone(),
-                result: attempt!("review", actions.review(head, stamp)),
+                result: attempt!(
+                    "review",
+                    actions.review_outcome(head, stamp, self.progress.index, self.progress.attempt)
+                ),
             },
             State::Fix {
                 head,
@@ -281,12 +355,15 @@ impl Runner {
                 head,
                 stamp,
                 review,
-            } => Step::Push {
-                head: head.clone(),
-                stamp: stamp.clone(),
-                review: review.clone(),
-                result: attempt!("push", actions.push(head, stamp, review)),
-            },
+            } => {
+                sink.before_attempt("push", self.progress.index, self.progress.attempt)?;
+                Step::Push {
+                    head: head.clone(),
+                    stamp: stamp.clone(),
+                    review: review.clone(),
+                    result: wrap(actions.push_attempt(head, stamp, review, sink)?),
+                }
+            }
             State::CiClass { head, pr } => Step::CiClass {
                 head: head.clone(),
                 pr: *pr,
@@ -331,7 +408,7 @@ impl Runner {
                 }
             };
             let ended = clock().max(started);
-            let row = StepAttempt {
+            let row = match sink.settle_row(StepAttempt {
                 step,
                 stage: Stage {
                     step_index: index,
@@ -339,7 +416,16 @@ impl Runner {
                     started_at_ms: started,
                     ended_at_ms: ended,
                 },
+            }) {
+                Ok(row) => row,
+                Err(reason) => {
+                    return Outcome::NotSaved {
+                        step_index: index,
+                        reason,
+                    }
+                }
             };
+            let ended = row.stage.ended_at_ms;
             let name = step_name(&row.step);
             self.steps.rows.push(row);
             if let Err(reason) = self.steps.validate() {
@@ -359,7 +445,11 @@ impl Runner {
             self.last_end = ended;
             let step = &self.steps.rows.last().expect("row just pushed").step;
             let reason = failure(step).unwrap_or_default().to_owned();
-            if !self.progress.advance(step) && self.progress.attempt > self.limits.attempts {
+            let advanced = self.progress.advance(step);
+            if let Some(outcome) = self.deferred_outcome() {
+                return outcome;
+            }
+            if !advanced && self.progress.failed_attempts >= self.limits.attempts {
                 return Outcome::Failed {
                     step: name,
                     step_index: index,

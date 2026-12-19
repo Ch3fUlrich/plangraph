@@ -32,7 +32,7 @@ pub(crate) fn spawnd() -> &'static str {
     })
 }
 
-/// Reuse the CLI for checkout-local and verified archive targets, isolating shared builds.
+/// Reuse the CLI for checkout-local, managed run and verified archive targets.
 pub(crate) fn resolve(
     checkout: &Path,
     target: Option<&Path>,
@@ -43,7 +43,8 @@ pub(crate) fn resolve(
     };
     let checkout = absolute(checkout);
     let target = absolute(target);
-    if target.starts_with(&checkout) {
+    let binary = env!("CARGO_BIN_EXE_pg-spawnd");
+    if target.starts_with(&checkout) || managed_run_target(&target, Path::new(binary)) {
         return env!("CARGO_BIN_EXE_pg-spawnd").to_owned();
     }
     #[cfg(target_os = "linux")]
@@ -56,6 +57,12 @@ pub(crate) fn resolve(
     let hash = Sha256::digest(checkout.as_os_str().as_encoded_bytes());
     let key = format!("{hash:x}");
     build_cli(&target.join("cli-tests").join(&key[..16]))
+}
+
+/// The run pool leases a target exclusively and stamps it for its owning writer.
+pub(crate) fn managed_run_target(target: &Path, binary: &Path) -> bool {
+    pg_worker_core::cargo_run_target::is_managed_run_target(target)
+        && absolute(binary).starts_with(absolute(target))
 }
 
 /// Select the CLI already extracted into this CI shard's namespace.

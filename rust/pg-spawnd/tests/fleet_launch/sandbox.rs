@@ -14,6 +14,11 @@ pub const REMOTE: &str = "fixture-remote";
 pub const PROMPT: &str = "Fixture prompt";
 pub const SID: &str = "12345678-1234-1234-1234-123456789abc";
 
+/// Expected plain writer prompt on the sandbox's designated host.
+pub fn writer_prompt(text: &str, host: &str) -> String {
+    format!("{text}\n\nTEST_AND_BUILD_HOST: {host}\n")
+}
+
 pub enum Launcher {
     Explicit(PathBuf),
     Pinned(PathBuf),
@@ -216,6 +221,7 @@ impl Sandbox {
                 encoded,
             ])
             .env("HOME", self.path("target"))
+            .env("PLANGRAPH_HOST_NAME", REMOTE)
             .env(
                 "ROUTING_STATE_DIR",
                 self.path("target/.local/state/routing"),
@@ -257,6 +263,7 @@ impl Sandbox {
             .env("CTX_GUARD_SESSION_DIR", self.path("guard"))
             .env("FLEET_HOST_POLICY", self.path("hosts.json"))
             .env("FLEET_LOCAL_HOST", LOCAL)
+            .env("PLANGRAPH_HOST_NAME", LOCAL)
             .env("FLEET_MCP_CONFIG", self.path("mcp.json"))
             .env("FLEET_RESOLVE_BUDGET", "0")
             .env("PLANGRAPH_FLEET_OPS", self.path("router/ops"))

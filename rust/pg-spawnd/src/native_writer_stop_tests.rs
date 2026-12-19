@@ -58,3 +58,30 @@ fn round_stop_is_the_round_progress_rule_capped_at_max_rounds() {
         2
     );
 }
+
+/// A delayed supervisor cannot reopen a run already cancelled before it acquired the run lock.
+#[cfg(target_os = "linux")]
+#[test]
+fn native_writer_never_reopens_cancelled_launch() {
+    let state = tempfile::tempdir().unwrap();
+    let run = state.path().join("runs/run-cancelled");
+    std::fs::create_dir_all(&run).unwrap();
+    let record = run.join("record.json");
+    let request = run.join("native-request.json");
+    let cancelled = json!({"run_id":"run-cancelled","run_kind":"native-codex",
+        "role":"implement","status":"cancelled","ended":1});
+    std::fs::write(&record, cancelled.to_string()).unwrap();
+    std::fs::write(
+        &request,
+        json!({
+            "record_path":record,"record":{"run_id":"run-cancelled","status":"running"},
+            "card":{"sandbox":"danger-full-access"}
+        })
+        .to_string(),
+    )
+    .unwrap();
+
+    crate::native_writer_host::execute(vec![request.to_str().unwrap().to_owned()]).unwrap();
+    let after: serde_json::Value = serde_json::from_slice(&std::fs::read(record).unwrap()).unwrap();
+    assert_eq!(after, cancelled);
+}

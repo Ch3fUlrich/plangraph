@@ -1,1 +1,1 @@
-rust/pg-spawnd/src/records_reap.rs -> docs/SPAWNER.md
+rust/pg-spawnd/src/records_reap.rs -> docs/SPAWNER.md, docs/spawner-ps.md

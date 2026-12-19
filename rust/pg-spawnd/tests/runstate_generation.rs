@@ -179,6 +179,7 @@ fn owner_orphan_identity() {
         publish(
             root.path(),
             &json!({"run_id":id,"status":"running","started":1,"run_kind":kind,
+            "role":"implement","host":"owner-fixture",
             "pid":child.map(|_| pid),"pid_start":child,"supervisor_pid":pid,
             "supervisor_pid_start":supervisor_start,"exit_code":0,"survivors":survivors}),
         );

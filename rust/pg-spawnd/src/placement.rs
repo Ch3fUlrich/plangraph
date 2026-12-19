@@ -4,7 +4,14 @@ use crate::{
 };
 use serde_json::{Map, Value};
 use std::{path::Path, time::Duration};
+#[path = "muse_placement.rs"]
+mod muse_placement;
+pub(crate) use muse_placement::probe;
+use muse_placement::project_muse_plan;
+
 pub(crate) type Args = Map<String, Value>;
+/// Budget for the spawn adapter to return a placement receipt before any caller wait.
+pub(crate) const SPAWN_ADMISSION_TIMEOUT_SECS: f64 = 380.0;
 
 #[cfg(test)]
 #[path = "placement_validation_tests.rs"]
@@ -87,8 +94,13 @@ pub(crate) fn run(
         ))),
     }
 }
-/// Build planner arguments, translating a validated registered comparison into the adapter's form.
+/// Prepare the card and arguments shared by the adapter's route and spawn verbs.
 pub(crate) fn route_args(args: &Args) -> Result<Vec<String>, ToolError> {
+    route_args_for_card(args, route_card(args)?)
+}
+
+/// Apply site policy and resolve a registered diff reference to an adapter checkout.
+pub(crate) fn route_card(args: &Args) -> Result<Value, ToolError> {
     crate::leg_ref::check_review_role(args)?;
     let mut card = args
         .get("card")
@@ -116,6 +128,11 @@ pub(crate) fn route_args(args: &Args) -> Result<Vec<String>, ToolError> {
             card["diff_ref"]["paths"] = serde_json::json!(paths);
         }
     }
+    Ok(card)
+}
+
+/// Serialize a resolved card with the requested routing options.
+pub(crate) fn route_args_for_card(args: &Args, card: Value) -> Result<Vec<String>, ToolError> {
     let card = card.to_string();
     let role = args
         .get("role")
@@ -163,10 +180,78 @@ pub(crate) fn route_args(args: &Args) -> Result<Vec<String>, ToolError> {
     argv.push("--json".into());
     Ok(argv)
 }
+
+/// Recover the interpreter for a locally supervised split from its private writer record.
+pub(crate) fn split_review_python(
+    state: &Path,
+    card: &Value,
+) -> Result<Option<pg_worker_core::writer_families::ReviewPython>, ToolError> {
+    let Some(id) = card["native_writer_run"]
+        .as_str()
+        .filter(|_| card["review_parts"] == true && card["review_checkout"].is_string())
+    else {
+        return Ok(None);
+    };
+    let unavailable = |detail: &str| parameter(format!("review_interpreter_unavailable: {detail}"));
+    let directory = pg_worker_core::run::record::run_dir(state, id)
+        .map_err(|_| unavailable("invalid split writer run"))?;
+    let writer = crate::records::read_record_file(&directory.join("record.json"))?;
+    let head = &card["diff_ref"]["head"];
+    if writer["run_kind"] != "native-codex"
+        || writer["run_id"] != id
+        || writer["cwd"] != card["review_checkout"]
+        || writer["repo"] != card["diff_ref"]["repo"]
+        || !head.is_string()
+        || (&writer["review_ready"]["head"] != head && &writer["fast_checks"]["head"] != head)
+    {
+        return Err(unavailable(
+            "split review differs from the owning writer record",
+        ));
+    }
+    if !writer["review_python"].is_object() {
+        return Err(unavailable("no saved interpreter pin"));
+    }
+    let repo = writer["repo"]
+        .as_str()
+        .ok_or_else(|| unavailable("missing owning repo"))?;
+    let python =
+        crate::native_writer_host::configured_review_python(&writer, Path::new(repo), state, id)
+            .map_err(|reason| unavailable(&reason))?;
+    Ok(Some(python))
+}
+
 pub(crate) fn route(state: &Path, args: &Args) -> Result<String, ToolError> {
+    let text = route_plan(state, args)?;
+    let role = args
+        .get("role")
+        .and_then(Value::as_str)
+        .unwrap_or("implement");
+    crate::route_utility_shadow::record(state, role, &text);
+    Ok(text)
+}
+/// Select the local route and apply host-specific review evidence.
+fn route_plan(state: &Path, args: &Args) -> Result<String, ToolError> {
     crate::card_sandbox::check(args)?;
     let args = &crate::leg_ref::admit(&crate::leg_ref::AdapterCatalog::new(state), args)?;
-    let mut argv = route_args(args)?;
+    let native_muse = std::env::var_os("PG_SPAWND_ADAPTER").is_none();
+    let role = args
+        .get("role")
+        .and_then(Value::as_str)
+        .unwrap_or("implement");
+    let installed = (native_muse || crate::muse::pinned(args))
+        && crate::muse::role_allowed(role)
+        && crate::muse::executable().is_some();
+    let native_pair = installed
+        && args.get("role") == Some(&Value::from("review"))
+        && args["card"]["required_review_pair"] == true
+        && args["card"]["review_parts"] != true;
+    let mut card = route_card(args)?;
+    if native_pair {
+        // The legacy planner supplies admitted candidates for the native pair.
+        card["required_review_pair"] = Value::Bool(false);
+        card["repository_review_required"] = Value::Bool(true);
+    }
+    let mut argv = route_args_for_card(args, card)?;
     let fallback = std::env::current_dir().map_err(|e| ToolError::Internal(e.to_string()))?;
     let repo = args["card"]
         .get("repo")
@@ -185,7 +270,34 @@ pub(crate) fn route(state: &Path, args: &Args) -> Result<String, ToolError> {
             .and_then(Value::as_str)
             .unwrap_or("implement"),
     );
-    let text = crate::cli_review::select(args, run(state, argv, Duration::from_secs(30), false)?)?;
+    let prepared = run(state, argv, Duration::from_secs(30), false)?;
+    let text = if native_muse || crate::muse::pinned(args) {
+        let plan: Value =
+            serde_json::from_str(&prepared).map_err(|_| parameter("invalid route plan"))?;
+        let request = Value::Object(args.clone());
+        let request = if installed {
+            crate::launch::with_head_writers(&request, &crate::prompt::repos())?
+        } else {
+            request
+        };
+        project_muse_plan(
+            plan,
+            request.as_object().unwrap(),
+            installed,
+            native_pair,
+            || {
+                // Reapply the legacy pair policy when native Muse was ineligible.
+                let mut legacy = route_args(args)?;
+                if mode == pg_worker_core::work_mode::WorkMode::Auto {
+                    legacy.push("--writer-snapshot".into());
+                }
+                run(state, legacy, Duration::from_secs(30), false)
+            },
+        )?
+    } else {
+        prepared
+    };
+    let text = crate::cli_review::select(args, text)?;
     let lab = crate::lab::Lab::load().map_err(parameter)?;
     let text = if lab.enabled {
         let repos = crate::prompt::repos();
@@ -197,13 +309,42 @@ pub(crate) fn route(state: &Path, args: &Args) -> Result<String, ToolError> {
         text
     };
     let text = resolve_work_mode(mode, &text)?;
-    if args.get("role").and_then(Value::as_str) != Some("review") || args.contains_key("leg") {
+    if args.get("role").and_then(Value::as_str) != Some("review") {
         return Ok(text);
     }
     let mut plan: Value = serde_json::from_str(&text)
         .map_err(|_| ToolError::Internal("invalid review plan".into()))?;
-    crate::review_health::demote(state, &mut plan, &crate::records::list_runs(state));
+    if !plan["legs"].is_array() {
+        return Ok(text);
+    }
+    for key in ["legs", "review_seats"] {
+        for leg in plan[key].as_array_mut().into_iter().flatten() {
+            bind_review_limits(leg);
+        }
+    }
+    bind_review_limits(&mut plan["first_leg"]);
+
+    let records = crate::records::list_runs(state);
+    crate::seat_admission::report_usage(&mut plan, &records);
+    if args.contains_key("leg") || crate::muse::pinned(args) {
+        return Ok(plan.to_string());
+    }
+    crate::review_health::suppress_silent(
+        &mut plan,
+        &records,
+        pg_worker_core::run::finalize::now(),
+    );
+    crate::review_health::demote(state, &mut plan, &records);
     Ok(plan.to_string())
+}
+
+/// Record the catalog ceilings in each routed review leg.
+fn bind_review_limits(leg: &mut Value) {
+    if leg.is_object() {
+        leg["review_limits"] = serde_json::json!(
+            pg_worker_core::review_leg_limits::ReviewLegLimits::for_leg(leg)
+        );
+    }
 }
 
 fn resolve_work_mode(
@@ -231,25 +372,7 @@ fn resolve_work_mode(
     plan["work_mode_reason"] = Value::String(result.work_mode_reason);
     Ok(plan.to_string())
 }
-pub(crate) fn probe(state: &Path, args: &Args) -> Result<String, ToolError> {
-    crate::leg_ref::check_review_role(args)?;
-    let mut argv = vec!["probe".into()];
-    strings(args, "leg", "--leg", &mut argv)?;
-    boolean(args, "all_writers", "--all-writers", &mut argv)?;
-    let mut timeout = 30.0;
-    if let Some(value) = args.get("timeout") {
-        let n = value
-            .as_f64()
-            .filter(|n| *n > 0.0)
-            .ok_or_else(|| parameter("timeout must be a number > 0"))?;
-        timeout = (n + 15.0).clamp(30.0, 600.0);
-        argv.extend(["--timeout".into(), value.to_string()]);
-    }
-    argv.push("--json".into());
-    run(state, argv, Duration::from_secs_f64(timeout), true)
-}
-
-/// Native cards share Python's existing RAM/SSH admission, then one Rust lifecycle.
+/// Validate the native card's whole scope before using the shared RAM/SSH admission.
 pub(crate) fn native_spawn(state: &Path, args: &Args) -> Result<Value, ToolError> {
     crate::card_sandbox::check(args)?;
     crate::spawn::validate(args)?;
@@ -273,7 +396,48 @@ pub(crate) fn native_spawn(state: &Path, args: &Args) -> Result<Value, ToolError
         return Err(parameter("native-codex requires implement role"));
     }
     crate::native_writer_host::check_launch_card(&args["card"]).map_err(parameter)?;
-    spawn_adapter(state, args, Vec::new())
+    let extra =
+        crate::lane_admit::card_keys(&args["card"], std::env::var("PLANGRAPH_SPAWN_ITEM").ok());
+    let keys = pg_spawnd::lane_guard::launch_keys(args["prompt"].as_str().unwrap(), &extra)
+        .map_err(parameter)?;
+    crate::native_batch_admission::check(state, &args["card"], &keys)?;
+    native_spawn_after_admission(
+        state,
+        args,
+        &keys,
+        |launch| spawn_adapter(state, launch, Vec::new()),
+        |mut record, wait| {
+            crate::run_owner_client::wait_spawn(state, &mut record, Duration::from_secs_f64(wait))?;
+            Ok(record)
+        },
+    )
+}
+
+/// Hold the scope through placement acknowledgement, then wait for the run independently.
+fn native_spawn_after_admission(
+    state: &Path,
+    args: &Args,
+    keys: &[String],
+    launch: impl FnOnce(&Args) -> Result<Value, ToolError>,
+    wait_for_run: impl FnOnce(Value, f64) -> Result<Value, ToolError>,
+) -> Result<Value, ToolError> {
+    let (wait, _) = spawn_budget(args)?;
+    let mut launch_args = args.clone();
+    launch_args.remove("wait_seconds");
+    let (_, acknowledgement) = spawn_budget(&launch_args)?;
+    let admission = crate::native_batch_admission::reserve(
+        state,
+        &args["card"],
+        keys,
+        acknowledgement.saturating_add(Duration::from_secs(5)),
+    )?;
+    crate::native_batch_admission::check(state, &args["card"], keys)?;
+    let record = launch(&launch_args)?;
+    drop(admission);
+    if wait > 0.0 && !crate::runs::terminal(&record) {
+        return wait_for_run(record, wait);
+    }
+    Ok(record)
 }
 
 /// Explicit writer checkouts use the same admission and SSH transfer as the spawn CLI.
@@ -281,6 +445,21 @@ pub(crate) fn checkout_spawn(state: &Path, args: &Args) -> Result<Value, ToolErr
     crate::card_sandbox::check(args)?;
     let args = crate::leg_ref::admit(&crate::leg_ref::AdapterCatalog::new(state), args)?;
     crate::spawn::validate(&args)?;
+    let cwd = args
+        .get("cwd")
+        .and_then(Value::as_str)
+        .or_else(|| args["card"]["cwd"].as_str());
+    if args.get("dry_run") != Some(&Value::Bool(true))
+        && cwd
+            .map(Path::new)
+            .is_some_and(crate::base_admission::checkout_lacks_origin)
+    {
+        return Err(ToolError::Refused {
+            kind: RefusalKind::Base(crate::base_admission::NO_ORIGIN_MAIN),
+            message: crate::base_admission::MISSING_MAIN.into(),
+            legs: vec![],
+        });
+    }
     let mut flags = Vec::new();
     if let Some(cwd) = args.get("cwd").filter(|cwd| !cwd.is_null()) {
         flags.extend([
@@ -317,18 +496,7 @@ fn spawn_adapter(state: &Path, args: &Args, flags: Vec<String>) -> Result<Value,
     let mut argv = route_args(args)?;
     argv[0] = "spawn".into();
     argv.extend(flags);
-    let wait = args
-        .get("wait_seconds")
-        .map(|wait| {
-            wait.as_f64()
-                .filter(|n| *n >= 0.0)
-                .ok_or_else(|| parameter("wait_seconds must be a number >= 0"))
-        })
-        .transpose()?
-        .unwrap_or(0.0);
-    // Preserve the adapter duration limit before admission can start a run.
-    Duration::try_from_secs_f64(380.0 + wait)
-        .map_err(|_| parameter("wait_seconds exceeds the supported adapter duration"))?;
+    let (wait, _) = spawn_budget(args)?;
     argv.extend(["--".into(), prompt.into()]);
     // The origin may wait five minutes for a worker before returning a receipt.
     let mut record = native_call(state, &argv, Duration::from_secs(380))?;
@@ -374,4 +542,57 @@ pub(crate) fn owner_control(state: &Path, record: &Value, verb: &str) -> Result<
         ));
     }
     Ok(result)
+}
+
+/// Use the adapter's acknowledgement budget when serializing overlapping launches.
+fn spawn_budget(args: &Args) -> Result<(f64, Duration), ToolError> {
+    let wait = args
+        .get("wait_seconds")
+        .map(|wait| {
+            wait.as_f64()
+                .filter(|n| *n >= 0.0)
+                .ok_or_else(|| parameter("wait_seconds must be a number >= 0"))
+        })
+        .transpose()?
+        .unwrap_or(0.0);
+    let timeout = Duration::try_from_secs_f64(SPAWN_ADMISSION_TIMEOUT_SECS + wait)
+        .map_err(|_| parameter("wait_seconds exceeds the supported adapter duration"))?;
+    Ok((wait, timeout))
+}
+
+/// A long caller wait cannot retain an acknowledged launch's admission lock.
+#[test]
+fn alpha_regression_native_ack_releases_scope_before_wait() {
+    let state = tempfile::tempdir().unwrap();
+    let args = serde_json::json!({"card":{},"wait_seconds":600.0});
+    let keys = ["demo:ONE".to_owned()];
+    let result = native_spawn_after_admission(
+        state.path(),
+        args.as_object().unwrap(),
+        &keys,
+        |launch| {
+            assert!(!launch.contains_key("wait_seconds"));
+            assert!(crate::native_batch_admission::reserve(
+                state.path(),
+                &args["card"],
+                &keys,
+                Duration::ZERO
+            )
+            .is_err());
+            Ok(serde_json::json!({"run_id":"run-fixture","status":"running"}))
+        },
+        |record, wait| {
+            assert_eq!(wait, 600.0);
+            let _successor = crate::native_batch_admission::reserve(
+                state.path(),
+                &args["card"],
+                &keys,
+                Duration::ZERO,
+            )?;
+            Ok(record)
+        },
+    )
+    .map_err(|error| error.into_error_data().message)
+    .unwrap();
+    assert_eq!(result["run_id"], "run-fixture");
 }

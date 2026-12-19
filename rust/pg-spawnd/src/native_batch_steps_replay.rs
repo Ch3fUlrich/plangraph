@@ -1,13 +1,119 @@
-//! Restore exact native evidence from successfully saved batch rows.
-use super::{native_writer, Actions};
+//! Bind native review outcomes and restore exact evidence from saved batch rows.
+use super::{native_writer, Actions, Driver};
 use pg_worker_core::batch_steps::{
-    BatchSteps, CiClass, Claim, Classification, ResultOf, Step, Verdict,
+    BatchSteps, CiClass, Claim, Classification, ResultOf, Review, ReviewOutcome, ReviewRouteCause,
+    Step, Verdict,
 };
-use serde_json::json;
+use pg_worker_core::run::record::valid_run_id;
+use serde_json::{json, Value};
 
 impl Actions {
+    /// Save the verified review outcome before the runner publishes its checkpoint row.
+    pub(super) fn record_review_outcome(
+        &mut self,
+        run: Value,
+        head: &str,
+        stamp: &str,
+        step_index: usize,
+        attempt: u32,
+    ) -> Result<ReviewOutcome, String> {
+        if run["head"] != head {
+            return Err("native review returned another head".into());
+        }
+        if run["status"] == native_writer::REVIEW_DEFERRED {
+            let cause = native_writer::review_record::route_cause(&run)?;
+            native_writer::review_record::record_deferral(&mut self.record, head, &cause);
+            self.record["batch_deferred_review"] = json!({
+                "head":head, "stamp":stamp, "cause":cause, "step_index":step_index,
+                "attempt":attempt, "run_id":self.host.run_id,
+                "basis":self.record["review_base"], "session":self.record["session_id"],
+                "claim":self.claim.as_ref().map(|claim| &claim.claim),
+            });
+            self.host.save(&self.record)?;
+            return Ok(ReviewOutcome::deferred(cause));
+        }
+        let id = run["run_id"]
+            .as_str()
+            .filter(|id| valid_run_id(id))
+            .ok_or("native review did not return a run receipt")?
+            .to_owned();
+        let verdict = match run["verdict"].as_str() {
+            Some("ACCEPT") => Verdict::Accept,
+            Some("REQUEST_CHANGES")
+                if run["text"]
+                    .as_str()
+                    .is_some_and(|text| !text.trim().is_empty()) =>
+            {
+                Verdict::RequestChanges
+            }
+            _ => return Err("native reviewer did not provide an exact, actionable verdict".into()),
+        };
+        self.record["batch_review_receipts"][&id] = run.clone();
+        self.save_review(run, verdict);
+        self.record
+            .as_object_mut()
+            .expect("native batch record")
+            .remove("batch_deferred_review");
+        self.host.save(&self.record)?;
+        Ok(ReviewOutcome::Verdict(Review {
+            verdict,
+            review: id,
+        }))
+    }
+
+    /// Prove the saved disposition still belongs to the current claim, session and checked head.
+    pub(super) fn recover_deferral(
+        &mut self,
+        steps: &BatchSteps,
+        head: &str,
+        stamp: &str,
+        index: usize,
+        attempt: u32,
+    ) -> Result<Option<ReviewRouteCause>, String> {
+        let pending = &self.record["batch_deferred_review"];
+        if pending["step_index"] != index || pending["attempt"] != attempt {
+            return Ok(None);
+        }
+        let claim = steps
+            .rows
+            .iter()
+            .find_map(|row| match &row.step {
+                Step::Claim {
+                    result: ResultOf::Completed { output },
+                    ..
+                } => Some(&output.claim),
+                _ => None,
+            })
+            .ok_or("deferred review has no bound Keeper claim")?;
+        if pending["head"] != head
+            || pending["stamp"] != stamp
+            || pending["run_id"] != self.host.run_id
+            || pending["claim"] != *claim
+            || pending["session"] != self.record["session_id"]
+            || pending["basis"] != self.record["review_base"]
+            || pending["basis"]["head"] != head
+            || pending["cause"] != self.record["review_cause"]
+            || native_writer::review_record::deferred_head(&self.record) != Some(head)
+        {
+            return Err("native review deferral differs from the bound review intent".into());
+        }
+        let cause: ReviewRouteCause = serde_json::from_value(pending["cause"].clone())
+            .map_err(|error| format!("invalid saved review cause: {error}"))?;
+        if !cause.valid() {
+            return Err("invalid saved review cause".into());
+        }
+        self.claim = Some(Claim {
+            claim: claim.clone(),
+        });
+        self.renew()?;
+        self.clean_head(Some(head))?;
+        self.stamp(head, Some(stamp))?;
+        Ok(Some(cause))
+    }
+
     pub(super) fn restore_checkpoint(&mut self, steps: &BatchSteps) -> Result<(), String> {
         let mut latest_review = None;
+        let mut saved_deferral = None;
         for row in &steps.rows {
             match &row.step {
                 Step::Claim {
@@ -32,7 +138,10 @@ impl Actions {
                 }
                 Step::Review {
                     head,
-                    result: ResultOf::Completed { output },
+                    result:
+                        ResultOf::Completed {
+                            output: ReviewOutcome::Verdict(output),
+                        },
                     ..
                 } => {
                     let receipt = self.load_review(head, &output.review, output.verdict)?;
@@ -45,6 +154,23 @@ impl Actions {
                         self.previous_review = None;
                     }
                     latest_review = Some(receipt);
+                }
+                Step::Review {
+                    head,
+                    result:
+                        ResultOf::Completed {
+                            output: ReviewOutcome::Deferred(deferred),
+                        },
+                    ..
+                } => {
+                    latest_review = None;
+                    if steps
+                        .rows
+                        .last()
+                        .is_some_and(|latest| std::ptr::eq(row, latest))
+                    {
+                        saved_deferral = Some((head.as_str(), &deferred.cause));
+                    }
                 }
                 Step::CiClass {
                     head,
@@ -73,11 +199,12 @@ impl Actions {
         if self.terminal_replay {
             return Ok(());
         }
+        crate::writer_control::require_clear_recovery(&self.record)?;
         if let Some(review) = latest_review {
             self.record["review"] = review;
         }
         let _guard = crate::writer_control::mutation_guard(&self.host.record_path)?;
-        self.activate()
+        self.activate(saved_deferral)
     }
 }
 

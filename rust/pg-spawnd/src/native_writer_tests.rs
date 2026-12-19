@@ -5,6 +5,28 @@ use serde_json::json;
 
 include!("native_writer_test_driver.rs");
 
+/// A timed-out native run settles under the launch id before any model turn.
+#[test]
+fn base_admission_timeout_settles_the_original_run() {
+    let mut driver = Fake {
+        disk: 1000,
+        prepare_error: Some("base_admission_timeout: fetch origin/main"),
+        ..Default::default()
+    };
+    let record = run(&mut driver, json!({"run_id":"run-admission"}), "brief");
+    assert_eq!(record["run_id"], "run-admission");
+    assert_eq!(record["status"], "failed");
+    assert_eq!(record["reason"], "base_admission_timeout");
+    assert_eq!(record["admission_step"], "fetch origin/main");
+    assert!(record["ended"].is_number());
+    assert_eq!(driver.last_saved, record);
+    assert!(driver.calls.is_empty());
+    assert_eq!(driver.heads, 0);
+}
+
+#[path = "native_writer_ledger_tests.rs"]
+mod ledger_tests;
+
 #[path = "native_writer_alpha_tests.rs"]
 mod alpha;
 #[test]
@@ -46,7 +68,12 @@ fn fix_round_refuses_when_head_moves_during_review() {
         let record = run(&mut driver, json!({"item_key":"demo:FIX"}), "brief");
         assert_eq!(driver.calls, vec![None]);
         assert!(driver.pushed.is_empty());
-        let reason = record["reason"].as_str().unwrap();
+        let reason = if dirty {
+            assert_eq!(record["reason"], "uncommitted_edits");
+            record["terminal_error"].as_str().unwrap()
+        } else {
+            record["reason"].as_str().unwrap()
+        };
         for required in [
             "demo:FIX",
             "same-session",
@@ -704,31 +731,48 @@ fn batch_driver_retries_weak_or_other_head_reviews_then_blocks() {
         .unwrap()
         .starts_with("weak_verdict"));
 }
+/// Keep the open findings, class-search contract and round count across a crash.
 #[test]
 fn batch_driver_relaunch_keeps_open_findings_and_round_counts() {
-    // Writer crashes during the fix turn after one REQUEST_CHANGES round.
+    let temp = tempfile::tempdir().unwrap();
+    let status = temp.path().join("status.txt");
     let mut driver = Fake {
         verdicts: vec![("REQUEST_CHANGES", 2)],
+        head_script: vec!["base", "reviewed", "reviewed", "fixed"],
+        statuses: vec![
+            "",
+            "",
+            "CLASS reviewed/1 | fixture | searched: a.rs | none\nCLASS reviewed/2 | fixture | searched: a.rs | none\n",
+        ],
         ..fake()
     };
     let record = {
-        let mut wrapped = CrashOnSecond { inner: &mut driver };
-        run(&mut wrapped, json!({}), "brief")
+        let mut wrapped = CrashOnSecond {
+            inner: &mut driver,
+            dirty_after_crash: false,
+        };
+        run(
+            &mut wrapped,
+            json!({"writer_status_path": status}),
+            "---\nname: batch-writer\n---\n",
+        )
     };
     assert_eq!(record["exit_code"], 0);
     assert_eq!(driver.calls, vec![None, Some("same-session".into()), None]);
     assert!(driver.prompts[2].contains("Open findings of the last review"));
     assert!(driver.prompts[2].contains("HIGH a.rs:1 - finding"));
+    assert!(driver.prompts[2].contains("CLASS reviewed/N"));
     assert_eq!(record["round_counts"], json!([2]));
     assert_eq!(record["manifest"]["try_count"], 2);
     assert_eq!(record["writer_fix_round"]["status"], "completed");
     assert_eq!(record["writer_fix_round"]["head"], record["final_head"]);
-    let final_head = record["final_head"].as_str().unwrap();
-    assert_eq!(driver.pushed, [final_head]);
+    assert_eq!(record["writer_fix_round"]["head"], "fixed");
     assert_eq!(
-        driver.alpha_heads.last().map(String::as_str),
-        Some(final_head)
+        record["writer_fix_round"]["session_id"],
+        "replacement-session"
     );
+    assert_eq!(driver.pushed, ["fixed"]);
+    assert_eq!(driver.alpha_heads, ["fixed"]);
 }
 #[path = "native_writer_crash_fixture.rs"]
 mod crash_fixture;
@@ -757,25 +801,52 @@ mod push;
 #[path = "native_writer_quota_tests.rs"]
 mod quota_tests;
 
-/// The hook's refusal restarts the same session with a port brief and a bounded retry count.
+#[test]
+fn native_turn_persists_public_memory_receipt_only_after_success() {
+    let report = json!({"code":0, "report":{"verified":1,"blocked":[]}});
+    let mut ok = Fake {
+        memory: Some(report.clone()),
+        memory_brief: Some("OG-MEMORY RECALL fixture\n".into()),
+        ..Fake::default()
+    };
+    let mut record = json!({});
+    super::timing::execute_turn(&mut ok, &mut record, None, "fixture brief").unwrap();
+    assert_eq!(record["og_memory_submit"], report);
+    assert_eq!(record["writer_turns"][0]["og_memory_submit"], report);
+    assert_eq!(ok.prompts[0], "OG-MEMORY RECALL fixture\nfixture brief");
+    super::timing::execute_turn(&mut ok, &mut record, Some("same-session"), "follow-up").unwrap();
+    assert_eq!(ok.prompts[1], "follow-up");
+
+    let mut failed = Fake {
+        memory: Some(report),
+        failures: 1,
+        ..Fake::default()
+    };
+    let mut record = json!({});
+    assert!(super::timing::execute_turn(&mut failed, &mut record, None, "fixture brief").is_err());
+    assert!(record["og_memory_submit"].is_null());
+}
+
+/// A port refusal resumes the same session even if Git left HEAD at the original base.
 #[test]
 fn fix2_native_writer_resumes_same_session_with_a_rust_port_brief() {
-    for (refusals, exit) in [(1, 0), (3, 7)] {
+    for (refused_turns, expected_exit) in [(1, 0), (3, 7)] {
         let mut driver = Fake {
-            python_refusals: refusals,
-            uncommitted_turns: refusals,
+            python_refusals: refused_turns,
+            uncommitted_turns: refused_turns,
             ..fake()
         };
         let record = run(&mut driver, json!({}), "brief");
-        assert_eq!(record["exit_code"], exit, "{record}");
-        assert_eq!(record["python_port_resumes"], refusals.min(2));
-        assert_eq!(driver.calls.len(), refusals.min(2) + 1);
-        for (session, prompt) in driver.calls[1..].iter().zip(&driver.prompts[1..]) {
-            assert_eq!(session.as_deref(), Some("same-session"));
-            assert!(
-                prompt.contains("existing.py") && prompt.contains("Python-Edit: port"),
-                "{prompt}"
-            );
+        assert_eq!(record["exit_code"], expected_exit, "{record}");
+        assert_eq!(record["python_port_resumes"], refused_turns.min(2));
+        assert_eq!(driver.calls.len(), refused_turns.min(2) + 1);
+        for prompt in &driver.prompts[1..] {
+            for required in ["existing.py", "Port", "Rust", "Python-Edit: port"] {
+                assert!(prompt.contains(required), "{prompt}");
+            }
         }
+        assert!(driver.calls[1..]
+            .iter()
+            .all(|id| id.as_deref() == Some("same-session")));
     }
 }

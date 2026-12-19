@@ -1,6 +1,7 @@
 //! Backend check for Python tests already identified by their Keeper imports.
-use pg_worker_core::pytest_postgres::supports_postgres;
 use std::io::{Read, Write};
+
+use pg_worker_core::pytest_postgres::{inventory, supports_postgres};
 
 pub(crate) fn execute(mut input: impl Read, out: &mut dyn Write) -> Result<(), String> {
     let mut source = String::new();
@@ -8,6 +9,12 @@ pub(crate) fn execute(mut input: impl Read, out: &mut dyn Write) -> Result<(), S
         .read_to_string(&mut source)
         .map_err(|error| error.to_string())?;
     serde_json::to_writer(out, &supports_postgres(&source)).map_err(|error| error.to_string())
+}
+
+pub(crate) fn list(head: &str, out: &mut dyn Write) -> Result<(), String> {
+    let root = std::env::current_dir().map_err(|error| error.to_string())?;
+    let paths = inventory(&root, head).map_err(|error| error.to_string())?;
+    serde_json::to_writer(out, &paths).map_err(|error| error.to_string())
 }
 
 #[cfg(test)]

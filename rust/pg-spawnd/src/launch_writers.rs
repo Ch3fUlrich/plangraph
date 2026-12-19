@@ -21,8 +21,8 @@ pub(super) fn prepare_writers(
     Ok(request)
 }
 
-#[cfg(all(test, unix))]
-pub(super) fn with_head_writers(request: &Value, repos: &RepoMap) -> Result<Value, ToolError> {
+/// Supply registered head exclusions for native Muse route planning.
+pub(crate) fn with_head_writers(request: &Value, repos: &RepoMap) -> Result<Value, ToolError> {
     let mut request = request.clone();
     add_registered_head_writers(&mut request, repos)?;
     Ok(request)

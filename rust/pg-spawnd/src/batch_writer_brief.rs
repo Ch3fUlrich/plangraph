@@ -2,10 +2,14 @@
 
 use serde::Deserialize;
 use std::{borrow::Cow, fmt::Write, path::Path};
+#[path = "batch_writer_inputs.rs"]
+mod inputs;
+#[path = "batch_writer_run.rs"]
+mod run_values;
+use run_values::RunValues;
 
 const PREFIX: &str = "PLANGRAPH-BATCH-INPUT-V1\n";
-const FAST_CHECKS_COMMAND: &str = "plangraph fast-checks --owned-worktree";
-const RUN_WORD_LIMIT: usize = 150;
+pub(crate) const RENDERED_HEADER: &str = "# Batch writer brief\n\n# Items\n";
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -14,6 +18,8 @@ struct BatchInput {
     run: RunValues,
     #[serde(default)]
     lane_override: Option<String>,
+    #[serde(default)]
+    required_input_manifest: inputs::Manifest,
 }
 
 #[derive(Deserialize)]
@@ -22,122 +28,49 @@ struct Item {
     key: String,
     title: String,
     brief: String,
-}
-
-#[derive(Deserialize)]
-#[serde(deny_unknown_fields)]
-struct RunValues {
-    name: String,
-    worktree: String,
-    base: String,
-    writer_family: String,
-    status_file: String,
-    /// Older producers still send their own list; the brief names the one stamp command instead.
     #[serde(default)]
-    #[allow(dead_code)]
-    fast_checks: Vec<String>,
-    /// The writer pushes `lane/<NAME>` with its receipt once per round, on the stamped final
-    /// head; a producer whose host pushes the accepted head itself (the feeder) sets this to
-    /// `false`.
-    #[serde(default = "push_by_default")]
-    push: bool,
-    review_cmd: String,
-    review_wait_seconds: u64,
-    round_cap: u8,
-    trailers: Vec<String>,
-}
-
-fn push_by_default() -> bool {
-    true
+    required_inputs: Vec<inputs::Requirement>,
 }
 
 fn single_line(value: &str) -> bool {
     !value.trim().is_empty() && !value.chars().any(char::is_control)
 }
 
-impl RunValues {
-    /// Render the run-specific instructions within the word budget.
-    fn render(self, brief: &mut String, checkout: &Path) -> Result<(), String> {
-        let worktree = self.worktree.clone();
-        let name = self.name.clone();
-        let fields = [
-            ("NAME", self.name.clone()),
-            ("WORKTREE", self.worktree),
-            ("BASE", self.base),
-            ("WRITER_FAMILY", self.writer_family),
-            ("STATUS_FILE", self.status_file),
-        ];
-        if fields.iter().any(|(_, value)| !single_line(value))
-            || !single_line(&self.review_cmd)
-            || self.review_wait_seconds == 0
-            || !(1..=8).contains(&self.round_cap)
-            || self.trailers.is_empty()
-            || self.trailers.iter().any(|value| !single_line(value))
-        {
-            return Err("invalid batch writer Run values".into());
-        }
-        brief.push_str("# Run values\n");
-        let run_start = brief.len();
-        for (label, value) in fields {
-            writeln!(brief, "{label}: {value}").unwrap();
-        }
-        // One command runs every fast check of the head and writes its receipt; a list of
-        // separate commands is how a failing early batch was once read past.
-        writeln!(brief, "FAST_CHECKS: {FAST_CHECKS_COMMAND}").unwrap();
-        if self.push {
-            let target = format!("refs/heads/lane/{}", name.replace('\'', "'\"'\"'"));
-            writeln!(
-                brief,
-                "PUSH: plangraph fast-checks --push-lane \"$(git rev-parse HEAD)\" '{target}'"
-            )
-            .unwrap();
-        }
-        writeln!(
-            brief,
-            "REVIEW_CMD: {}\nREVIEW_WAIT_SECONDS: {}\nROUND_CAP: {}\nTrailers:",
-            self.review_cmd, self.review_wait_seconds, self.round_cap
-        )
-        .unwrap();
-        for trailer in self.trailers {
-            writeln!(brief, "{trailer}").unwrap();
-        }
-        // The live list of the checkout, never a copy: an edit of one of these needs a router Gate-Edit D-id.
-        // The real checkout of the caller is read first; `WORKTREE` may be a display value.
-        // The word budget bounds the prose of the run values; the item trailers grow with the batch and
-        // the gate path list is the checkout's own, so neither counts.
-        let words = brief[run_start..]
-            .lines()
-            .filter(|line| !line.starts_with("Plan-Item:"))
-            .map(|line| line.split_whitespace().count())
-            .sum::<usize>();
-        let paths = match crate::brief_gate_paths::read(&checkout.to_string_lossy())? {
-            Some(paths) => Some(paths),
-            None => crate::brief_gate_paths::read(&worktree)?,
-        };
-        if let Some(paths) = paths {
-            writeln!(
-                brief,
-                "GATE_PATHS (do not edit; a Gate-Edit D-id is required): {}",
-                paths.join(" ")
-            )
-            .unwrap();
-        }
-        if words > RUN_WORD_LIMIT {
-            return Err(format!(
-                "batch writer Run values must contain at most {RUN_WORD_LIMIT} words (got {words})"
-            ));
-        }
-        Ok(())
-    }
+/// Return the versioned payload, including briefs received with CRLF line endings.
+fn payload(text: &str) -> Option<&str> {
+    text.strip_prefix(PREFIX).or_else(|| {
+        text.strip_prefix(PREFIX.trim_end_matches('\n'))?
+            .strip_prefix("\r\n")
+    })
+}
+
+/// Rebind a typed batch request, refusing malformed run values before mutation.
+pub fn relocate_run(text: &str, worktree: &Path, status: &str) -> Result<Option<String>, String> {
+    let Some(payload) = payload(text) else {
+        return Ok(None);
+    };
+    let mut input: serde_json::Value =
+        serde_json::from_str(payload).map_err(|error| error.to_string())?;
+    let run = input
+        .get_mut("run")
+        .and_then(serde_json::Value::as_object_mut)
+        .ok_or("invalid batch writer run values")?;
+    run.insert("worktree".into(), serde_json::json!(worktree));
+    run.insert("status_file".into(), serde_json::json!(status));
+    Ok(Some(format!("{PREFIX}{input}")))
 }
 
 /// The parsed versioned batch input of `text`; none for a plain brief.
 fn parse(text: &str) -> Option<Result<BatchInput, String>> {
-    let payload = text.strip_prefix(PREFIX).or_else(|| {
-        text.strip_prefix(PREFIX.trim_end_matches('\n'))?
-            .strip_prefix("\r\n")
-    })?;
-    Some(serde_json::from_str(payload).map_err(|err| format!("invalid batch writer input: {err}")))
+    let payload = payload(text)?;
+    Some(
+        serde_json::from_str::<BatchInput>(payload)
+            .map_err(|err| format!("invalid batch writer input: {err}"))
+            .and_then(|input| {
+                input.run.check()?;
+                Ok(input)
+            }),
+    )
 }
 
 /// The members of a batch input, checked once for the renderer and for admission: at least one,
@@ -246,6 +179,7 @@ pub fn ensure_expanded(brief: &str) -> Result<(), String> {
 pub fn typed_keys(text: &str) -> Option<Result<Vec<String>, String>> {
     Some(parse(text)?.and_then(|input| {
         check_items(&input.items)?;
+        inputs::check(&input.items, &input.required_input_manifest)?;
         Ok(input.items.into_iter().map(|item| item.key).collect())
     }))
 }
@@ -261,6 +195,16 @@ pub fn render_in<'a>(text: &'a str, checkout: &Path) -> Result<Cow<'a, str>, Str
     render_input(text, checkout).map(|(brief, _)| brief)
 }
 
+/// Render with the destination host from the admitted run record.
+pub fn render_for_host(text: &str, checkout: &Path, host: &str) -> Result<String, String> {
+    let (brief, batch) = render_input_on_host(text, checkout, host)?;
+    Ok(if batch.is_some() {
+        brief.into_owned()
+    } else {
+        format!("{brief}\n\nTEST_AND_BUILD_HOST: {host}\n")
+    })
+}
+
 /// Launch metadata from the typed input, independently of rendered item prose.
 pub(crate) struct BatchMetadata {
     pub base: String,
@@ -273,6 +217,19 @@ pub(crate) fn render_input<'a>(
     text: &'a str,
     checkout: &Path,
 ) -> Result<(Cow<'a, str>, Option<BatchMetadata>), String> {
+    let host = crate::host_policy::test_build_host();
+    render_input_on_host(text, checkout, &host)
+}
+
+/// Render with the host known at launch so controller identity cannot substitute for the writer.
+fn render_input_on_host<'a>(
+    text: &'a str,
+    checkout: &Path,
+    host: &str,
+) -> Result<(Cow<'a, str>, Option<BatchMetadata>), String> {
+    if !pg_worker_core::fleet_series::valid_host(host) {
+        return Err("invalid test and build host".into());
+    }
     let Some(parsed) = parse(text) else {
         return Ok((Cow::Borrowed(text), None));
     };
@@ -280,8 +237,10 @@ pub(crate) fn render_input<'a>(
         items,
         run,
         lane_override,
+        required_input_manifest,
     } = parsed?;
     check_items(&items)?;
+    inputs::check(&items, &required_input_manifest)?;
     let lane_override = lane_override.map(|reason| reason.trim().to_owned());
     if lane_override
         .as_deref()
@@ -294,7 +253,7 @@ pub(crate) fn render_input<'a>(
         item_keys: items.iter().map(|item| item.key.clone()).collect(),
         lane_override,
     };
-    let mut rendered = "# Batch writer brief\n\n# Items\n".to_owned();
+    let mut rendered = RENDERED_HEADER.to_owned();
     for item in items {
         writeln!(
             rendered,
@@ -304,9 +263,10 @@ pub(crate) fn render_input<'a>(
             item.brief.trim_end()
         )
         .unwrap();
+        inputs::render(&mut rendered, &item, &required_input_manifest);
     }
     rendered.push('\n');
-    run.render(&mut rendered, checkout)?;
+    run.render(&mut rendered, checkout, host)?;
     if let Some(reason) = &metadata.lane_override {
         writeln!(rendered, "LANE_OVERRIDE: {reason}").unwrap();
     }
@@ -317,6 +277,7 @@ const REQUIRED_TESTS: &str = "Required test files:";
 
 /// Query the repository's shared cross-language test inventory using its installed selector.
 pub fn named_tests(
+    mut python: std::process::Command,
     tool_checkout: &Path,
     checkout: &Path,
     paths: &[&str],
@@ -325,18 +286,20 @@ pub fn named_tests(
     if paths.is_empty() || !tool.is_file() {
         return Ok(Vec::new());
     }
-    let result = pg_worker_core::writer_families::python_command(Some(tool_checkout))
+    python
         .arg(tool)
         .arg("brief-tests")
         .arg("--root")
         .arg(checkout)
         .arg("--")
-        .args(paths)
-        .current_dir(tool_checkout)
-        .output()
-        .map_err(|error| error.to_string())?;
+        .args(paths);
+    let result =
+        pg_worker_core::host_command::capture(&mut python, std::time::Duration::from_secs(30))
+            .map_err(|error| error.to_string())?;
     if !result.status.success() {
-        return Err(String::from_utf8_lossy(&result.stderr).trim().to_owned());
+        return Err(pg_worker_core::redact::redact(
+            String::from_utf8_lossy(&result.stderr).trim(),
+        ));
     }
     serde_json::from_slice(&result.stdout)
         .map_err(|error| format!("invalid required test list: {error}"))

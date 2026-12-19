@@ -173,14 +173,22 @@ The landing check is `plangraph land-train require-full-stamp --repo DIR --repo-
 --host HOST --run-id RUN --job-id JOB --sha256 DIGEST`; it refuses a head without a verified stamp.
 The stamp proves that a trusted runner claimed a registered host name for this head and the policy
 suites, not more.
-It saves the admitted host, run, job, repository and delivered digest beside
-the site registry in `full-host-suite-deliveries/`. Keep that registry and its
-delivery directory outside the candidate checkout and its Git directory.
-The automated landing and oversight checks revalidate the report against
-this delivery and the current registry.
 Each required suite has exactly one `{id, cases, exit}` row. Verification requires
 positive case counts, zero exits for the suites and the overall run, and a
 registered non-inventory host carrying the admitted repository.
 
 Require this verified host evidence at the integration head before offering it
 for landing. Lane fast-check receipts and hosted CI reports cannot satisfy it.
+Host suite deliveries are recorded under `full-host-suite-deliveries/` in
+the Git common state directory. Use the explicit stamp check above to verify
+the report for the candidate head.
+
+## Consecutive silent reviews
+
+Automatic Rust review routing omits a leg after three consecutive terminal
+reviews without a verdict. It counts each durable local run ID once and resets the streak on a completed
+review. The three outcomes must occur within 24 hours of one another, and
+suppression lasts 24 hours from the latest silent outcome.
+An omitted leg has a `no_verdict_leg` entry in `skipped`, with its expiry.
+If every leg in the plan is silent, routing keeps the ordered plan available
+as a fallback.

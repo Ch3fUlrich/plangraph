@@ -1,79 +1,23 @@
 use super::*;
-use std::cell::RefCell;
+#[path = "round_replan_ports_fixture.rs"]
+pub(crate) mod fixture;
+use fixture::{Recorder, SHARED_RUNNER};
 
-/// Answers every command like the real tools and records `<tool> <args>`.
-#[derive(Default)]
-struct Recorder {
-    calls: RefCell<Vec<String>>,
-    defined: RefCell<Vec<Value>>,
-    known: RefCell<Vec<String>>,
-    close_fails: RefCell<bool>,
-    bus_queues: RefCell<bool>,
-    bus_incomplete: RefCell<bool>,
-}
-impl Recorder {
-    fn count(&self, prefix: &str) -> usize {
-        self.calls
-            .borrow()
-            .iter()
-            .filter(|c| c.starts_with(prefix))
-            .count()
-    }
-}
-impl Exec for Recorder {
-    fn run(&self, tool: Tool, args: &[String]) -> Result<String, ToolError> {
-        self.calls
-            .borrow_mut()
-            .push(format!("{tool:?} {}", args.join(" ")));
-        let word = |n: usize| args.get(n).map(String::as_str).unwrap_or("");
-        match (tool, word(0), word(1)) {
-            // The route lists the weaker leg first: the scores decide the planner.
-            (Tool::Spawner, "route", _) => Ok(json!({"legs":[
-                {"id":"first-listed", "roles":["implement","orchestrate"]},
-                {"id":"strongest", "roles":["orchestrate"]},
-                {"id":"a-just-below", "roles":["orchestrate"]},
-                {"id":"unscored", "roles":["orchestrate"]},
-                {"id":"review-only", "roles":["review"]}],
-                "leg_scores":{"first-listed":10.0, "strongest":46.8, "a-just-below":46.0,
-                    "unscored":null, "review-only":99.0}})
-            .to_string()),
-            (Tool::Gh, "pr", "view") => Ok(json!({"files":[
-                {"path":"a/one.rs", "additions":700, "deletions":200},
-                {"path":"a/two.rs", "additions":800, "deletions":0},
-                {"path":"Cargo.lock", "additions":9000, "deletions":0}]})
-            .to_string()),
-            (Tool::Gh, "pr", "close") if *self.close_fails.borrow() => {
-                Err(parameter("replan_gh_failed: gh down"))
-            }
-            (Tool::Gh, "pr", "close") => Ok(String::new()),
-            (Tool::Keeper, "--json", "show") if args[2] == "p:I" => Ok(json!({"key":"p:I",
-                "kind":"lane", "track":"T3", "owner":"alice", "description":"Why: w\nHow: h"})
-            .to_string()),
-            (Tool::Keeper, "--json", "show") if self.known.borrow().contains(&args[2]) => {
-                Ok("{}".into())
-            }
-            (Tool::Keeper, "--json", "show") => Err(parameter("not found")),
-            (Tool::Keeper, "define", "--file") => {
-                let body: Value =
-                    serde_json::from_slice(&std::fs::read(&args[2]).unwrap()).unwrap();
-                let item = body["items"][0].clone();
-                self.known.borrow_mut().push(format!(
-                    "{}:{}",
-                    item["project"].as_str().unwrap(),
-                    item["id"].as_str().unwrap()
-                ));
-                self.defined.borrow_mut().push(item);
-                Ok(String::new())
-            }
-            (Tool::Bus, "send", "--msg-id") if *self.bus_queues.borrow() => {
-                Ok(format!("queued {} (will retry)", args[2]))
-            }
-            (Tool::Bus, "send", "--msg-id") if *self.bus_incomplete.borrow() => {
-                Ok(format!("sent {} seq=None", args[2]))
-            }
-            (Tool::Bus, "send", "--msg-id") => Ok(format!("sent {} seq=1", args[2])),
-            _ => panic!("unexpected command {tool:?} {args:?}"),
-        }
+/// Timed-out planner attempts are cancelled before another pass can launch one.
+#[test]
+fn alpha_regression_replan_cancels_queued_planners() {
+    for status in ["running", "queued"] {
+        let dir = tempfile::tempdir().unwrap();
+        replan::tests::refused_run(dir.path());
+        let exec = Recorder {
+            planner_wait_status: Some(status),
+            ..Recorder::default()
+        };
+        assert!(pass(dir.path(), &exec)[0]
+            .1
+            .contains("selected leg did not complete"));
+        assert_eq!(exec.count("Spawner cancel run-planner"), 1, "{status}");
+        assert!(exec.defined.borrow().is_empty());
     }
 }
 
@@ -82,16 +26,20 @@ fn a_refusal_runs_to_completion_through_the_command_ports() {
     let dir = tempfile::tempdir().unwrap();
     let refused = replan::tests::refused_run(dir.path());
     assert_eq!(refused["replan"], "queued");
-    let exec = Recorder::default();
+    let exec = Recorder {
+        split_by_area: true,
+        ..Recorder::default()
+    };
     let done = pass(dir.path(), &exec);
     assert_eq!(done.len(), 1);
     assert_eq!(done[0].1, "done");
     // The PR's files and the legs come from gh and the route; the lockfile is not counted.
     assert_eq!(exec.count("Gh pr view https://forge/p/1 --json files"), 1);
     assert_eq!(exec.count("Spawner route --role orchestrate --json"), 1);
-    // Two slices of 1500 target lines: a/one.rs (900) and a/two.rs (800) split.
+    assert_eq!(exec.count("Spawner spawn --role orchestrate"), 1);
+    // The planner splits the areas and isolates the runner even though all three fit together.
     let defined = exec.defined.borrow();
-    assert_eq!(defined.len(), 2);
+    assert_eq!(defined.len(), 3);
     assert_eq!(defined[0]["id"], "I-S1");
     assert_eq!(defined[0]["project"], "p");
     assert_eq!(defined[0]["track"], "T3");
@@ -107,6 +55,9 @@ fn a_refusal_runs_to_completion_through_the_command_ports() {
         .unwrap();
     let job: Value = serde_json::from_slice(&std::fs::read(job.path()).unwrap()).unwrap();
     assert_eq!(job["plan"]["leg"], "strongest");
+    assert_eq!(job["plan"]["slices"][0]["files"], json!(["a/one.rs"]));
+    assert_eq!(job["plan"]["slices"][1]["files"], json!(["b/two.rs"]));
+    assert_eq!(job["plan"]["slices"][2]["files"], json!([SHARED_RUNNER]));
     // Every open finding of the last round rides on every slice, verbatim.
     for item in defined.iter() {
         assert!(item["description"].as_str().unwrap().contains("HIGH t"));
@@ -122,7 +73,7 @@ fn a_refusal_runs_to_completion_through_the_command_ports() {
         .cloned()
         .collect();
     assert_eq!(sent.len(), 1);
-    assert!(sent[0].contains("routing REPLAN p:I no_progress | PR https://forge/p/1 closed unmerged | slices p:I-S1 p:I-S2"));
+    assert!(sent[0].contains("routing REPLAN p:I no_progress | PR https://forge/p/1 closed unmerged | slices p:I-S1 p:I-S2 p:I-S3"));
     // The next pass changes nothing.
     let before = exec.calls.borrow().len();
     assert_eq!(pass(dir.path(), &exec)[0].1, "done");
@@ -153,6 +104,41 @@ fn a_slice_the_keeper_already_knows_is_not_defined_again() {
     let defined = exec.defined.borrow();
     assert_eq!(defined.len(), 1);
     assert_eq!(defined[0]["id"], "I-S2");
+}
+
+/// A partial planner response cannot define slices, close the PR or send a report.
+#[test]
+fn an_incomplete_planner_response_leaves_the_job_pending() {
+    let dir = tempfile::tempdir().unwrap();
+    replan::tests::refused_run(dir.path());
+    let exec = Recorder {
+        split_by_area: true,
+        ..Recorder::default()
+    };
+    *exec.incomplete_plan.borrow_mut() = true;
+    assert!(pass(dir.path(), &exec)[0]
+        .1
+        .contains("every counted file once"));
+    assert!(exec.defined.borrow().is_empty());
+    assert_eq!(exec.count("Gh pr close"), 0);
+    assert_eq!(exec.count("Bus send"), 0);
+    *exec.incomplete_plan.borrow_mut() = false;
+    assert_eq!(pass(dir.path(), &exec)[0].1, "done");
+}
+
+/// The job enforces isolation for known shared runners even when the planner omits the label.
+#[test]
+fn a_planner_cannot_group_the_shared_runner_with_another_file() {
+    let dir = tempfile::tempdir().unwrap();
+    replan::tests::refused_run(dir.path());
+    let exec = Recorder {
+        split_by_area: true,
+        group_runner_with_source: true,
+        ..Recorder::default()
+    };
+    assert!(pass(dir.path(), &exec)[0].1.contains("isolated slice"));
+    assert!(exec.defined.borrow().is_empty());
+    assert_eq!(exec.count("Gh pr close"), 0);
 }
 
 #[test]

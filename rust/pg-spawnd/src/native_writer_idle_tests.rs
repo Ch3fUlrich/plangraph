@@ -2,6 +2,55 @@
 use super::*;
 
 #[test]
+fn a_fix_round_that_exhausts_its_turns_without_a_commit_fails() {
+    let mut driver = Fake {
+        head_script: vec!["base", "final-head"],
+        verdicts: vec![("REQUEST_CHANGES", 1)],
+        ..fake()
+    };
+    let record = run(&mut driver, json!({}), "brief");
+    assert_eq!(record["exit_code"], 7, "{record}");
+    assert!(record["reason"]
+        .as_str()
+        .unwrap()
+        .starts_with("NO-PROGRESS"));
+    assert_eq!(record["writer_fix_round"]["status"], "failed");
+    assert_eq!(driver.reviews.len(), 1);
+    assert!(driver.pushed.is_empty());
+}
+
+#[test]
+fn native_turn_fails_before_review_when_tracked_edits_remain() {
+    for uncommitted_turns in [0, 1] {
+        let mut driver = Fake {
+            dirty_after_turn: true,
+            uncommitted_turns,
+            ..fake()
+        };
+        let record = run(&mut driver, json!({}), "brief");
+        assert_eq!(record["status"], "failed", "{record}");
+        assert_eq!(record["exit_code"], 7, "{record}");
+        assert_eq!(record["reason"], "uncommitted_edits", "{record}");
+        assert_eq!(driver.calls.len(), 1);
+        assert!(driver.reviews.is_empty());
+    }
+}
+
+#[test]
+fn native_review_deferral_cannot_finish_with_tracked_edits() {
+    let mut driver = Fake {
+        dirty_after_review: true,
+        defer_review_on: Some(1),
+        ..fake()
+    };
+    let record = run(&mut driver, json!({}), "brief");
+    assert_eq!(driver.reviews.len(), 1);
+    assert_eq!(record["status"], "failed", "{record}");
+    assert_eq!(record["exit_code"], 7, "{record}");
+    assert_eq!(record["reason"], "uncommitted_edits", "{record}");
+}
+
+#[test]
 fn cherry_picked_head_beyond_the_base_is_reviewed_and_pushed() {
     let mut driver = Fake {
         head_script: vec!["picked-head"],
@@ -114,7 +163,10 @@ fn a_relaunch_turn_without_a_commit_does_not_repeat_the_last_review() {
         ..fake()
     };
     let record = {
-        let mut wrapped = CrashOnSecond { inner: &mut driver };
+        let mut wrapped = CrashOnSecond {
+            inner: &mut driver,
+            dirty_after_crash: false,
+        };
         run(&mut wrapped, json!({}), "brief")
     };
     assert_eq!(record["exit_code"], 0, "{record}");
@@ -135,4 +187,47 @@ fn a_writer_that_never_commits_fails_without_running_a_gate() {
     assert!(record["reason"].as_str().unwrap().starts_with("no_commit"));
     assert_eq!(driver.calls.len(), 1 + NO_COMMIT_RESUMES);
     assert!(driver.stamped.is_empty() && driver.reviews.is_empty());
+}
+
+/// Two newly written reports of the same blocker on the same head end the retry loop.
+#[test]
+fn a_repeated_writer_blocker_keeps_the_head_and_stops_asking_for_a_commit() {
+    let directory = tempfile::tempdir().unwrap();
+    let mut driver = Fake {
+        gates: false,
+        head_script: vec!["base", "final-head"],
+        statuses: vec![
+            "BLOCKED deployment pending\n",
+            "BLOCKED deployment pending\nNOTE repeated after the follow-up\n",
+        ],
+        ..fake()
+    };
+    let record = run(
+        &mut driver,
+        json!({"writer_status_path": directory.path().join("status.txt")}),
+        "brief",
+    );
+    assert_eq!(record["result"], "BLOCKED", "{record}");
+    assert_eq!(record["reason"], "writer_blocked: deployment pending");
+    assert_eq!(record["final_head"], "final-head");
+    assert_eq!(driver.calls.len(), 2, "{:?}", driver.prompts);
+    assert!(driver.reviews.is_empty());
+}
+
+/// An old BLOCKED line left in place is not a new report.
+#[test]
+fn an_untouched_writer_status_does_not_repeat_a_blocker() {
+    let directory = tempfile::tempdir().unwrap();
+    let mut driver = Fake {
+        gates: false,
+        head_script: vec!["base", "final-head"],
+        statuses: vec!["BLOCKED deployment pending\n"],
+        ..fake()
+    };
+    let record = run(
+        &mut driver,
+        json!({"writer_status_path": directory.path().join("status.txt")}),
+        "brief",
+    );
+    assert!(record["reason"].as_str().unwrap().starts_with("no_commit"));
 }

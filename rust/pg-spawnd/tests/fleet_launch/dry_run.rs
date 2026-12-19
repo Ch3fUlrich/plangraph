@@ -1,4 +1,4 @@
-use super::sandbox::{Launcher, Sandbox};
+use super::sandbox::{writer_prompt, Launcher, Sandbox, LOCAL, PROMPT};
 use serde::Deserialize;
 use serde_json::json;
 use std::fs;
@@ -16,6 +16,7 @@ struct Case {
     deny_question: bool,
 }
 
+/// Compare previews, including the destination host label on plain Rust writer briefs.
 pub fn check(launcher: &Launcher) {
     let cases: Vec<Case> =
         serde_json::from_str(include_str!("../fixtures/fleet-launch/dry-run.json")).unwrap();
@@ -41,6 +42,12 @@ pub fn check(launcher: &Launcher) {
             let length =
                 style.trim_end_matches('\n').chars().count() + ROUTER_CORE_APPEND.chars().count();
             expected.replace("<881 chars>", &format!("<{length} chars>"))
+        } else {
+            expected
+        };
+        let expected = if case.session_role == "writer" && matches!(launcher, Launcher::Rust(_)) {
+            let prompt = writer_prompt(PROMPT, LOCAL);
+            expected.replace("<14 chars>", &format!("<{} chars>", prompt.chars().count()))
         } else {
             expected
         };

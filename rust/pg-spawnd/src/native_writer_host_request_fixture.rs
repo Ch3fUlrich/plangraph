@@ -59,9 +59,13 @@ fn native_request_saves_explicit_writer_artifact_paths() {
                 "repo": root,
                 "base_ref":"refs/heads/main",
                 "tool_path": root.join("no-tools"),
+                "parent_session": "fixture-orchestrator",
+                "plan": {},
             },
             "record_path": record_path,
             "card": {
+                "effort": "max",
+                "effort_decision": "D-42",
                 "review_dir": root.join("review"),
                 "writer_status_path": status,
                 "writer_slices_path": slices,
@@ -77,6 +81,9 @@ fn native_request_saves_explicit_writer_artifact_paths() {
         .unwrap_or_else(|error| panic!("{}", error.into_error_data().message));
     assert_eq!(record["writer_status_path"], json!(status));
     assert_eq!(record["writer_slices_path"], json!(slices));
+    assert_eq!(record["effort"], "max");
+    assert_eq!(record["plan"]["legs"][0]["effort"], "max");
+    assert_eq!(record["parent_session"], "fixture-orchestrator");
     assert!(!record_path.with_file_name("native.log").exists());
 }
 
@@ -176,6 +183,7 @@ fn reviews_rendered_from_saved_writer_records_quote_only_their_own_done_lines() 
 #[test]
 fn card_refusals_exit_five_before_codex_starts() {
     for (card, reason) in [
+        (json!({"effort":10}), "effort_invalid"),
         (json!({"effort":"xhigh"}), "effort_needs_decision"),
         (json!({"effort":"low"}), "effort_invalid"),
         (json!({"push_ref":"main"}), "push_ref must name refs/heads/"),

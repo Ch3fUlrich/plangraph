@@ -112,10 +112,12 @@ pub(crate) fn seat_plans(open_route: &Value) -> Result<Vec<Value>, ToolError> {
     let legs = open_route["legs"].as_array().map_or(&[][..], Vec::as_slice);
     REQUIRED_LEGS
         .iter()
-        .map(|(choices, _)| {
-            let leg = choices
+        .enumerate()
+        .map(|(slot, (choices, _))| {
+            let native = (slot == 0).then(|| legs.iter().find(|leg| crate::muse::is_muse(leg))).flatten();
+            let leg = native.or_else(|| choices
                 .iter()
-                .find_map(|id| legs.iter().find(|leg| leg["id"] == *id))
+                .find_map(|id| legs.iter().find(|leg| leg["id"] == *id)))
                 .ok_or_else(|| {
                     let primary = choices[0];
                     let message = format!(
@@ -125,7 +127,13 @@ pub(crate) fn seat_plans(open_route: &Value) -> Result<Vec<Value>, ToolError> {
                 })?;
             let mut plan = open_route.clone();
             plan["first_leg"] = leg.clone();
-            plan["legs"] = json!([leg]);
+            plan["legs"] = if native.is_some() {
+                json!(std::iter::once(leg).chain(choices.iter().filter_map(|id| {
+                    legs.iter().find(|candidate| candidate["id"] == *id)
+                })).collect::<Vec<_>>())
+            } else {
+                json!([leg])
+            };
             Ok(plan)
         })
         .collect()

@@ -126,3 +126,20 @@ fn a_saved_held_claim_is_renewed_through_the_keeper_heartbeat() {
     };
     assert!(services.renew(&items, &other).is_err());
 }
+
+/// A CI wait applies only to the PR and head requested by this writer.
+#[test]
+fn native_batch_pending_ci_preserves_the_exact_head() {
+    let dir = tempfile::tempdir().unwrap();
+    let services = fixture(dir.path());
+    let pending = |head| {
+        format!("#!/bin/sh\nprintf '%s\\n' '{{\"repo\":\"demo/repo\",\"head\":\"{head}\",\"pr\":7,\"status\":\"queued\"}}'\n")
+    };
+    write_private_executable(&services.ci, pending(HEAD));
+    assert!(services
+        .ci_class(HEAD, 7)
+        .unwrap_err()
+        .starts_with("ci_pending:"));
+    write_private_executable(&services.ci, pending("different"));
+    assert!(services.ci_class(HEAD, 7).unwrap_err().contains("head"));
+}

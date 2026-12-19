@@ -11,19 +11,19 @@ use std::{
 pub(crate) struct Dispatch {
     pub head: String,
     pub binding: Option<Value>,
+    pub(crate) base: Option<String>,
 }
 
 impl Dispatch {
     pub fn new(cwd: &Path, head: String, reference: &Value) -> Result<Self, ToolError> {
-        let binding = reference
+        let base = reference
             .get("base_sha")
             .or_else(|| reference.get("base"))
-            .filter(|_| reference["paths"].is_null())
             .map(|base| {
                 let base = base
                     .as_str()
                     .ok_or_else(|| parameter("invalid review base"))?;
-                let base = git(
+                git(
                     cwd,
                     &[
                         "rev-parse",
@@ -31,11 +31,19 @@ impl Dispatch {
                         "--end-of-options",
                         &format!("{base}^{{commit}}"),
                     ],
-                )?;
-                binding(cwd, &base, &head)
+                )
             })
             .transpose()?;
-        Ok(Self { head, binding })
+        let binding = base
+            .as_deref()
+            .filter(|_| reference["paths"].is_null())
+            .map(|base| binding(cwd, base, &head))
+            .transpose()?;
+        Ok(Self {
+            head,
+            binding,
+            base,
+        })
     }
 
     pub fn apply(&self, metadata: &mut Value) {
@@ -46,6 +54,7 @@ impl Dispatch {
         }
     }
 
+    /// Describe the checked head and the harness's final review format.
     pub fn prompt(
         &self,
         launch: &LaunchSpec,
@@ -62,7 +71,24 @@ impl Dispatch {
         let range = base.filter(|_| !inline_diff).map_or_else(String::new, |base| {
             format!(" Review the full diff using `git --no-replace-objects diff --no-ext-diff --no-textconv {base} {head} --`.")
         });
-        let prompt = format!("{access}Read-only repository review of HEAD {head}.{range} Open callers and tests; never edit. Do not run background commands; wait for every command to finish before deciding. Name at least one reviewed path from the diff or a file:line in your review. End with exactly VERDICT: PASS or VERDICT: FAIL, then TEST_GAMING: no or TEST_GAMING: yes. Report findings before the verdict.\n\n{original}");
+        let paths = crate::review_citation::diff_paths(&launch.cwd, self.base.as_deref(), head);
+        let contract =
+            if crate::review_test_evidence::keeper_change(paths.iter().map(String::as_str)) {
+                format!(" {}", crate::review_test_evidence::keeper_instruction())
+            } else {
+                String::new()
+            };
+        let head_line = if inline_diff {
+            format!(" Include a standalone HEAD: {head} line before the verdict.")
+        } else {
+            String::new()
+        };
+        let verdicts = if crate::muse::is_muse(leg) {
+            "VERDICT: ACCEPT or VERDICT: REQUEST_CHANGES"
+        } else {
+            "VERDICT: PASS or VERDICT: FAIL"
+        };
+        let prompt = format!("{access}Read-only repository review of HEAD {head}.{range} Open callers and tests; never edit. Do not run background commands; wait for every command to finish before deciding.{contract} Name at least one reviewed path from the diff or a file:line in your review.{head_line} End with exactly {verdicts}, then TEST_GAMING: no or TEST_GAMING: yes. Report findings before the verdict.\n\n{original}");
         let Some(base) = base.filter(|_| inline_diff) else {
             return Ok(prompt);
         };

@@ -620,24 +620,47 @@ print(json.dumps(dict(argv=argv, status=record['status'])))
 
 #[test]
 fn agy_argon_and_neon_review_legs_are_eligible() {
-    for model in [
-        "gemini-4-hydrogen-high",
-        "gemini-4-argon-low",
-        "gemini-4-argon-medium",
-        "gemini-4-neon-medium",
-    ] {
+    let catalog: Value = serde_json::from_str(include_str!("../../../catalog/ai-registry.json"))
+        .expect("AI registry is valid JSON");
+    for model in ["gemini-4-hydrogen-high", "gemini-4-neon-high"] {
+        assert_eq!(catalog["models"][model]["client_bound"], "agy", "{model}");
         assert!(eligible(&json!({"harness":"agy","model":model})), "{model}");
     }
-    assert!(!eligible(
-        &json!({"harness":"agy","model":"gemini-4-argon-high"})
-    ));
+    for (family, efforts) in [
+        ("argon", &["low", "medium", "high", "xhigh"][..]),
+        ("carbon", &["low", "medium", "high"][..]),
+    ] {
+        for effort in efforts {
+            let model = format!("gemini-4-{family}-{effort}");
+            assert!(
+                !eligible(&json!({"harness":"agy","model":model})),
+                "{model}"
+            );
+        }
+    }
 }
 
 #[test]
 fn agy_cli_selector_refuses_a_stale_neon_route() {
     let args = json!({"leg":"agy-cli"});
-    let neon =
-        json!({"id":"agy-gemini-4-neon-medium", "harness":"agy", "model":"gemini-4-neon-medium"});
+    let neon = json!({"id":"agy-gemini-4-neon-low", "harness":"agy", "model":"gemini-4-neon-low"});
     let route = json!({"first_leg":neon, "legs":[neon]});
     assert!(select(args.as_object().unwrap(), route.to_string()).is_err());
+}
+
+#[test]
+fn agy_cli_selector_keeps_neon_and_drops_retired_argon() {
+    let args = json!({"leg":"agy-cli"});
+    let neon =
+        json!({"id":"agy-gemini-4-neon-high", "harness":"agy", "model":"gemini-4-neon-high"});
+    let retired =
+        json!({"id":"agy-gemini-4-argon-low", "harness":"agy", "model":"gemini-4-argon-low"});
+    let route = json!({"first_leg":retired, "legs":[retired, neon]});
+    let selected = select(args.as_object().unwrap(), route.to_string())
+        .ok()
+        .expect("Neon remains eligible");
+    assert_eq!(
+        serde_json::from_str::<Value>(&selected).unwrap(),
+        json!({"first_leg":neon, "legs":[neon]})
+    );
 }

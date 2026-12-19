@@ -255,9 +255,20 @@ for tool in ('cargo', 'git', 'codex'):
     let bin = dir.join("bin");
     fs::create_dir_all(&bin).unwrap();
     let home = dir.join("home");
-    if !systemd_path {
-        card_fixture::write_local_registry(&home, &repo);
-    }
+    let source = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../../src")
+        .canonicalize()
+        .unwrap();
+    let venv = dir.join("review-venv");
+    let created = test_python::command()
+        .args(["-m", "venv", "--without-pip", "--system-site-packages"])
+        .arg(&venv)
+        .output()
+        .unwrap();
+    assert!(created.status.success(), "{created:?}");
+    let imports = ".git/fixture-python-src";
+    std::os::unix::fs::symlink(source, repo.join(imports)).unwrap();
+    card_fixture::write_local_registry(&home, &repo, &venv.join("bin/python"), imports);
     let codex = if systemd_path {
         let node_bin = home.join(".nvm/versions/node/v24.19.0/bin");
         fs::create_dir_all(&node_bin).unwrap();
@@ -442,7 +453,7 @@ printf '{{"index_identity":"fixture-index","index_commit":"%s","index":"fixture-
         .env("FIXTURE_LEGACY_NAV", legacy_nav)
         .env("FIXTURE_NATIVE_CARD_CMD", card_fixture::command("emit_card"))
         .env("FIXTURE_BATCH_INPUT", include_str!("fixtures/batch-writer-input.txt"))
-        .env("FIXTURE_BATCH_RUN_VALUES", include_str!("fixtures/batch-writer-run-values.txt"))
+        .env("FIXTURE_BATCH_RUN_VALUES", include_str!("fixtures/batch-writer-run-values.txt").replace("$HOST", "fixture"))
         .env("GIT_AUTHOR_NAME", "Fixture").env("GIT_AUTHOR_EMAIL", "fixture@example.invalid")
         .env("GIT_COMMITTER_NAME", "Fixture").env("GIT_COMMITTER_EMAIL", "fixture@example.invalid")
         .env("NATIVE_BINARY", spawnd)
@@ -641,8 +652,9 @@ async def check():
         assert str(expected.parent) in record['tool_path'].split(os.pathsep), record
         # The record the real supervisor published, held again: the follow-up launches meet it.
         assert '### demo:BODYONLY' in brief and record['item_keys'] == ['demo:FIXTURE', 'demo:SECOND'], record
-        held = dict(record, status='running')
-        held.pop('ended', None)
+        held = dict(record, status='running', pid=os.getpid(), supervisor_pid=os.getpid())
+        for field in ['ended', 'exit_code', 'pid_start', 'supervisor_pid_start']:
+            held.pop(field, None)
         service._path(run['run_id']).write_text(json.dumps(held))
         from plangraph.routing_errors import SpawnRefused
         follow = dict(run_kind='native-codex', repo=str(root/'checkout'))
@@ -705,11 +717,11 @@ async def check():
         final = service.result(retried['run_id'])
         assert final['status'] == status, final
         assert final['manifest']['try_count'] == tries, final
-        assert final['manifest']['brief'] == brief, final
+        assert final['manifest']['brief'] == brief + '\n\nTEST_AND_BUILD_HOST: ' + os.environ['PLANGRAPH_HOST_NAME'] + '\n\nPlan item: demo:FIXTURE\n', final
         assert final['manifest']['worktree'] == final['cwd'], final
         if marker == 'reject marker':
             assert final['exit_code'] == 3 and final['review']['verdict'] == 'REQUEST_CHANGES', final
-            assert final['round_stop'] == 'no_progress' and final['review_rounds'] == 3, final
+            assert final['round_stop'] == 'high_file_churn' and final['review_rounds'] == 3, final
             assert final['resumes'] == 2 and final['session_id'] == 'fixture-session', final
             messages = final['steer_messages']
             assert len(messages) == 1 and messages[0]['message'] == 'drop the fixture scope', messages
@@ -735,7 +747,31 @@ async def check():
     for marker in ('client marker', 'late marker'):
         with patch('plangraph.fleet_snapshot._projection_binary', return_value=os.environ['NATIVE_BINARY']), patch.object(seat_spawn, 'resources', return_value=(0, 50000)):
             reviewed = await admitted_spawn(service, dict(card=card, prompt='brief marker ' + marker))
-            await service.tasks[reviewed['run_id']]
+            if marker == 'late marker':
+                waiting = service.result(reviewed['run_id'])
+                review_dir = pathlib.Path(waiting['review_dir'])
+                for _ in range(200):
+                    receipts = list(review_dir.glob('late-review-*.json'))
+                    if receipts: break
+                    await asyncio.sleep(.05)
+                assert len(receipts) == 1, receipts
+                pending = receipts[0]
+                receipt = json.loads(pending.read_text())
+                head = receipt['head']
+                assert head and pending.name.startswith(f'late-review-{head}-'), receipt
+                assert receipt['expected_leg'] == 'claude-sonnet-5-5-high', receipt
+                assert service.result(reviewed['run_id'])['status'] == 'running'
+                run_file = root/'state'/'runs'/receipt['run_id']/'record.json'
+                run = json.loads(run_file.read_text())
+                run.update(status='completed', host='fixture-worker', head_sha=head, overflow_remote=True,
+                           chosen_leg={'id':'claude-sonnet-5-5-high','harness':'claude','tool_mode':'tools'},
+                           stdout_tail='FILES READ: writer.txt\nTESTS: cargo test -p fixture — 1 passed\nVERDICT: ACCEPT\n')
+                updated = run_file.with_suffix('.tmp')
+                updated.write_text(json.dumps(run))
+                updated.replace(run_file)
+                await asyncio.wait_for(service.tasks[reviewed['run_id']], timeout=75)
+            else:
+                await service.tasks[reviewed['run_id']]
         final = service.result(reviewed['run_id'])
         if marker == 'client marker':
             assert final['exit_code'] == 10 and final['reason'].endswith('FAIL client_missing /fixture/codex'), final
@@ -747,23 +783,9 @@ async def check():
             assert final['session_id'] == 'fixture-session', final
             assert pathlib.Path(final['review']['path']).read_text() == final['review']['text'], final
         else:
-            head = final['final_head']
-            # The pending receipt is keyed by the checked review basis as well as the head.
-            receipts = list(pathlib.Path(final['review_dir']).glob(f'late-review-{head}-*.json'))
-            assert len(receipts) == 1, (head, receipts)
-            pending = receipts[0]
-            receipt = json.loads(pending.read_text())
-            assert receipt['head'] == head and receipt['expected_leg'] == 'claude-sonnet-5-5-high', receipt
-            assert final['exit_code'] == 4 and receipt['run_id'] in final['reason'], final
-            assert 'expected end' in final['reason'], final
-            run_file = root/'state'/'runs'/receipt['run_id']/'record.json'
-            run = json.loads(run_file.read_text())
-            run.update(status='completed', host='fixture-worker', head_sha=head, overflow_remote=True,
-                       chosen_leg={'id':'claude-sonnet-5-5-high','harness':'claude','tool_mode':'tools'},
-                       stdout_tail='FILES READ: writer.txt\nTESTS: cargo test -p fixture — 1 passed\nVERDICT: ACCEPT\n')
-            updated = run_file.with_suffix('.tmp')
-            updated.write_text(json.dumps(run))
-            updated.replace(run_file)
+            assert final['status'] == 'completed' and final['final_head'] == head, final
+            assert final['review']['verdict'] == 'ACCEPT', final
+            assert final['review']['run_id'] == receipt['run_id'], final
             artifact = pending.with_suffix('.txt')
             for _ in range(150):
                 if artifact.is_file(): break
@@ -832,14 +854,14 @@ else:
     }
     // The plain, local-only-base and missing-marker runs commit writer.txt and
     // writer-path, one line each; the kill-marker relaunch also keeps the killed
-    // attempt's partial.txt.
+    // attempt's partial.txt. The completed late review carries its marker line.
     completed.sort_unstable();
     let expected: &[u64] = if slices.is_some() {
         &[2, 2]
     } else if systemd_path {
         &[2]
     } else {
-        &[2, 2, 2, 3]
+        &[2, 2, 2, 3, 3]
     };
     assert_eq!(completed, expected);
     fixture.close().unwrap();

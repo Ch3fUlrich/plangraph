@@ -511,6 +511,49 @@
       ],
       "additionalProperties": false,
       "properties": {
+        "spawner_review_order": {
+          "type": "array",
+          "description": "Priority among eligible native review legs. Required review pairs and specialized seat policies still apply.",
+          "minItems": 1,
+          "uniqueItems": true,
+          "items": {
+            "oneOf": [
+              { "type": "string", "minLength": 1 },
+              {
+                "type": "object",
+                "required": ["harness"],
+                "additionalProperties": false,
+                "properties": { "harness": { "const": "codex" } }
+              }
+            ]
+          }
+        },
+        "spawner_review_late": {
+          "type": "array",
+          "description": "Review legs ranked after the unlisted fallbacks, in catalog order.",
+          "uniqueItems": true,
+          "items": { "type": "string", "minLength": 1 }
+        },
+        "spawner_seats": {
+          "type": "object",
+          "description": "Native spawner seat IDs bound to a provider/model in the registry.",
+          "additionalProperties": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": ["model", "harness", "roles", "web_access"],
+            "properties": {
+              "model": { "type": "string", "pattern": "^[^/]+/.+$" },
+              "harness": { "const": "opencode" },
+              "roles": {
+                "type": "array",
+                "minItems": 1,
+                "uniqueItems": true,
+                "items": { "enum": ["review", "research", "implement"] }
+              },
+              "web_access": { "type": "boolean" }
+            }
+          }
+        },
         "modes": {
           "type": "object",
           "description": "spec 5.4: theta (min success probability to pick a route) and lambda (USD per minute of wall clock) per mode.",
@@ -633,13 +676,29 @@
             "items": { "type": "string", "minLength": 1 }
           }
         },
-        "free_concurrency": {
-          "type": "object",
-          "description": "SPAWNFREE (S2) item 2: how many workers a free provider leg may serve at once on this host, keyed by the provider prefix of a free model id ('opencode/...' -> 'opencode'). A --free run at or above its cap waits for a slot instead of starting into a 429; tools/autoos-agent.py free_concurrency_cap defaults to 1 for an unlisted provider. Every leg is one shared account, so a cap below 1 would deadlock the queue.",
-          "properties": { "$comment": { "$ref": "#/$defs/comment" } },
-          "additionalProperties": {
-            "type": "integer",
-            "minimum": 1
+        "review_fallback_order": {
+          "type": "array",
+          "description": "Preference order for eligible fallback legs when a native review reaches its seat limit. Unlisted legs retain their relative route order.",
+          "uniqueItems": true,
+          "items": { "type": "string", "minLength": 1 }
+        },
+        "review_concurrency": {
+          "type": "array",
+          "minItems": 1,
+          "description": "Native review admission rules matched by harness, tier and optional model namespace. Each plan limit is shared, and a model limit applies independently to each model.",
+          "items": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": ["provider", "harness", "tier", "scope", "seats", "source"],
+            "properties": {
+              "provider": { "type": "string", "minLength": 1 },
+              "harness": { "type": "string", "minLength": 1 },
+              "model_namespace": { "type": "string", "minLength": 1 },
+              "tier": { "type": "string", "minLength": 1 },
+              "scope": { "enum": ["plan", "model"] },
+              "seats": { "type": "integer", "minimum": 1 },
+              "source": { "type": "string", "minLength": 1 }
+            }
           }
         },
         "handoff_caps": {

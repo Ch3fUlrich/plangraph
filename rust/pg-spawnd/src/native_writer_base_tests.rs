@@ -99,6 +99,9 @@ fn host_reaps_a_writer_when_disk_crosses_the_stop_floor() {
     let dir = tempfile::tempdir_in(root).unwrap();
     let mut host = local_base_fixture(dir.path());
     host.cwd = host.repo.clone();
+    let run = host.state.join("runs").join(&host.run_id);
+    fs::create_dir_all(&run).unwrap();
+    host.record_path = run.join("record.json");
     pg_worker_core::executable_test_support::write_private_executable(
         dir.path().join("codex"),
         "#!/bin/sh\necho $$ > writer.pid\nexec sleep 600\n",
@@ -173,7 +176,7 @@ fn base_ref_that_exists_only_in_the_host_repo_starts_and_pushes_its_result() {
     );
     let head = git_in(&host.cwd, &["rev-parse", "HEAD"]);
     assert_eq!(
-        host.push(&head).unwrap().as_deref(),
+        host.push_at_quota(&head).unwrap().as_deref(),
         Some("refs/heads/phase/local-result")
     );
     let origin = dir.path().join("origin.git");
@@ -181,11 +184,27 @@ fn base_ref_that_exists_only_in_the_host_repo_starts_and_pushes_its_result() {
         git_in(&origin, &["rev-parse", "refs/heads/phase/local-result"]),
         head
     );
+    let saved = commands::read_record(&host.record_path).unwrap();
+    assert_eq!(saved["push_publication"]["authority"]["quota_stop"], true);
+    assert_eq!(saved["push_publication"]["pending"]["entered_git"], true);
+    assert!(saved["push_publication"]["pending"]["stamp"]
+        .as_str()
+        .unwrap()
+        .is_empty());
+    fs::write(host.cwd.join("tracked"), "staged fixture").unwrap();
+    git_in(&host.cwd, &["add", "tracked"]);
+    let refusal = host.push_at_quota(&head).unwrap_err();
+    assert!(
+        refusal.contains("HEAD or tracked files changed"),
+        "{refusal}"
+    );
 }
 
-#[cfg(target_os = "linux")]
+#[cfg(unix)]
 #[path = "native_writer_base_push_tests.rs"]
 mod push_tests;
+#[cfg(unix)]
+pub(crate) use push_tests::check_host_publication_retry;
 
 #[test]
 fn batch_fix_merge_card_starts_conflicting_merge_from_an_older_base() {
@@ -435,3 +454,28 @@ fn native_disk_admission_uses_the_host_filesystem_counters() {
     host.cwd = host.cwd.join("missing/checkout");
     assert_eq!(host.worktree_free().unwrap().path, host.repo);
 }
+
+/// Alpha always comes from origin, even when the host has an unpushed branch of the same name.
+#[test]
+fn native_writer_base_uses_origin_alpha_and_refuses_local_alpha() {
+    let temp = tempfile::tempdir().unwrap();
+    let mut host = local_base_fixture(temp.path());
+    host.base_ref = "refs/heads/alpha".into();
+    git_in(&host.repo, &["branch", "alpha", "HEAD"]);
+    let pin = host.base_pin();
+    assert_eq!(
+        host.pin_base(&super::worktree::Admission::new(None), &pin)
+            .unwrap_err(),
+        "writer base: origin/alpha is unavailable"
+    );
+    git_in(&host.repo, &["push", "origin", "main:alpha"]);
+    host.pin_base(&super::worktree::Admission::new(None), &pin)
+        .unwrap();
+    assert_eq!(
+        git_in(&host.repo, &["rev-parse", &pin]),
+        git_in(&host.repo, &["rev-parse", "main"])
+    );
+}
+
+#[path = "native_writer_origin_tests.rs"]
+mod upstream_origin;

@@ -18,6 +18,12 @@ struct Fake {
     placements: usize,
     selected_hosts: Vec<String>,
     reclaims: Vec<bool>,
+    no_replacement: bool,
+    shared_build: Option<(std::sync::Arc<std::sync::atomic::AtomicUsize>, usize)>,
+    shared_review: Option<(std::sync::Arc<std::sync::atomic::AtomicUsize>, usize)>,
+    review_busy: usize,
+    pre_review_failure: Option<&'static str>,
+    park_checks_until: usize,
 }
 fn fake(checks: Vec<&'static str>) -> Fake {
     Fake {
@@ -34,9 +40,20 @@ fn fake(checks: Vec<&'static str>) -> Fake {
         placements: 0,
         selected_hosts: vec![],
         reclaims: vec![],
+        no_replacement: false,
+        shared_build: None,
+        shared_review: None,
+        review_busy: 0,
+        pre_review_failure: None,
+        park_checks_until: 0,
     }
 }
 impl Driver for Fake {
+    fn supports_capacity_wait(&self) -> bool {
+        self.shared_build.is_some()
+            || self.checked.len() <= self.park_checks_until && self.park_checks_until > 0
+    }
+
     fn end_cargo_target(&mut self, reclaim: bool) {
         self.reclaims.push(reclaim);
     }
@@ -71,12 +88,30 @@ impl Driver for Fake {
         if !self.checks.is_empty() {
             return Err(self.checks.remove(0).into());
         }
+        if let Some((slot, id)) = &self.shared_build {
+            if slot
+                .compare_exchange(
+                    *id,
+                    id + 1,
+                    std::sync::atomic::Ordering::SeqCst,
+                    std::sync::atomic::Ordering::SeqCst,
+                )
+                .is_err()
+            {
+                return Err(BUSY.into());
+            }
+        }
         self.stamped.push(head.into());
         Ok(())
     }
     fn place_fast_checks(&mut self, _: &Value) -> Option<Value> {
         self.placements += 1;
         Some(json!({"host":"idle","remote":"idle","reason":"spare capacity"}))
+    }
+    fn replace_fast_check_host(&mut self, _: &Value, busy_host: &str) -> Option<Value> {
+        assert_eq!(busy_host, "idle");
+        (!self.no_replacement)
+            .then(|| json!({"host":"alternate","remote":"alternate","reason":"spare capacity"}))
     }
     fn fast_checks_at(&mut self, head: &str, placement: &Value) -> Result<(), String> {
         assert_ne!(self.last_saved["writer_place_released"], true);
@@ -89,16 +124,49 @@ impl Driver for Fake {
     }
     fn review(&mut self, head: &str, _: Option<&Value>) -> Result<Value, String> {
         assert!(self.last_saved["review_wait_started"].is_number());
+        if self.review_busy > 0 {
+            self.review_busy -= 1;
+            return Err("seat_queue_timeout: fixture review seat is busy".into());
+        }
+        if let Some((slot, id)) = &self.shared_review {
+            if slot
+                .compare_exchange(
+                    *id,
+                    id + 1,
+                    std::sync::atomic::Ordering::SeqCst,
+                    std::sync::atomic::Ordering::SeqCst,
+                )
+                .is_err()
+            {
+                return Err("seat_queue_timeout: fixture review seat is busy".into());
+            }
+        }
         Ok(json!({"verdict":"ACCEPT","head":head,"run_id":"run-review","text":"VERDICT: ACCEPT\n"}))
     }
     fn gates(&mut self) -> Result<(), String> {
         Ok(())
     }
+    /// Supply an infrastructure failure only to the gate before review.
+    fn pre_review_gates(&mut self) -> Result<(), String> {
+        self.pre_review_failure
+            .map_or(Ok(()), |why| Err(why.into()))
+    }
     fn infra_wait(&mut self, attempt: u32) {
         self.waits.push(attempt);
-        self.parked.push(self.last_saved.clone());
+        if self.shared_build.is_some() {
+            std::thread::yield_now();
+        }
     }
+    /// Capture the first wait for each phase and the busy fast-check records.
     fn save(&mut self, record: &Value) -> Result<(), String> {
+        if !record["capacity_wait"].is_null()
+            && !self
+                .parked
+                .iter()
+                .any(|prior| prior["capacity_wait"]["phase"] == record["capacity_wait"]["phase"])
+        {
+            self.parked.push(record.clone());
+        }
         self.last_saved = record.clone();
         if record["fast_checks"]["status"] == "busy" && record["ended"].is_null() {
             self.saved_busy.push(record["fast_checks"].clone());
@@ -119,6 +187,36 @@ fn terminal_failure_reclaims_the_writer_target() {
 }
 
 const SLOT: &str = "fast checks: all 2 cargo pool slots are busy; timed out after 30s";
+
+/// A pre-review timeout leaves the current commit available for a gate-only recheck.
+#[test]
+fn a_pre_review_timeout_blocks_without_asking_for_a_commit() {
+    for failure in [
+        "route adapter timed out",
+        "cargo clippy -p pg-spawnd timed out after 900 seconds",
+    ] {
+        let mut driver = Fake {
+            commit_turns: 1,
+            pre_review_failure: Some(failure),
+            ..fake(vec![])
+        };
+        let record = run(&mut driver, json!({}), "brief");
+        assert_eq!(record["result"], "BLOCKED", "{record}");
+        assert!(record["reason"]
+            .as_str()
+            .unwrap()
+            .starts_with("gate_unavailable:"));
+        assert_eq!(record["pre_review_gate_failure"]["output"], failure);
+        assert_eq!(record["final_head"], "head-1");
+        assert_eq!(driver.turns, 1, "{:?}", driver.prompts);
+
+        driver.pre_review_failure = None;
+        let rechecked = run_recheck(&mut driver, record);
+        assert_eq!(rechecked["status"], "completed", "{rechecked}");
+        assert_eq!(rechecked["final_head"], "head-1");
+        assert_eq!(driver.turns, 1);
+    }
+}
 
 #[test]
 fn a_slot_timeout_reruns_the_gate_on_the_same_head_without_a_writer_turn() {
@@ -187,6 +285,18 @@ fn infra_cause_names_only_infrastructure_refusals() {
 
 // The host's exit-code marker takes precedence over text in a holder label.
 const BUSY: &str = "fast_checks_busy: slot held by FAILED-fixture";
+
+/// The busy budget still applies when the host stops supporting capacity waits.
+#[test]
+fn alpha_regression_busy_budget_survives_parking() {
+    let mut driver = Fake {
+        park_checks_until: FAST_CHECK_BUSY_TRIES as usize,
+        ..fake(vec![BUSY; FAST_CHECK_BUSY_TRIES as usize + 1])
+    };
+    let record = run(&mut driver, json!({}), "brief");
+    assert_eq!(record["exit_code"], 7, "{record}");
+    assert_eq!(driver.checked.len(), FAST_CHECK_BUSY_TRIES as usize + 1);
+}
 
 #[test]
 fn busy_fast_checks_rerun_without_a_writer_turn() {
@@ -261,5 +371,52 @@ fn remote_check_exhausting_its_slot_wait_uses_the_writers_lease() {
     assert_eq!(result["exit_code"], 0, "{result}");
     assert_eq!(driver.selected_hosts, ["idle", "writer"]);
     assert_eq!(driver.stamped, ["head-1"]);
+    assert!(driver.waits.is_empty());
+}
+
+/// A host that became busy after placement gives the same head one attempt elsewhere.
+#[test]
+fn host_busy_retries_the_same_head_on_one_other_eligible_host() {
+    let busy = "host_busy: affected-tests step exceeded its 240 second bound";
+    let mut driver = fake(vec![busy]);
+    let record = run(&mut driver, json!({"host":"writer"}), "brief");
+    assert_eq!(record["exit_code"], 0, "{record}");
+    assert_eq!(driver.turns, 1);
+    assert_eq!(driver.checked, ["head-1", "head-1"]);
+    assert_eq!(driver.selected_hosts, ["idle", "alternate"]);
+    assert!(driver.waits.is_empty());
+    assert_eq!(
+        record["fast_check_placements"]["head-1"]["host_busy_retry_from"],
+        "idle"
+    );
+
+    let mut driver = fake(vec![busy, busy]);
+    let record = run(&mut driver, json!({"host":"writer"}), "brief");
+    assert_eq!(record["result"], "BLOCKED", "{record}");
+    assert_eq!(driver.turns, 1);
+    assert_eq!(driver.selected_hosts, ["idle", "alternate"]);
+    assert!(record["reason"].as_str().unwrap().starts_with("host_busy:"));
+
+    let mut driver = Fake {
+        no_replacement: true,
+        ..fake(vec![busy])
+    };
+    let record = run(&mut driver, json!({"host":"writer"}), "brief");
+    assert_eq!(record["result"], "BLOCKED", "{record}");
+    assert_eq!(driver.selected_hosts, ["idle"]);
+}
+
+include!("native_writer_capacity_tests.rs");
+
+/// A replacement host without a check slot must fall back to the writer's host.
+#[test]
+fn alpha_regression_host_replacement_without_check_slot_uses_writer() {
+    let mut driver = fake(vec![
+        "host_busy: affected-tests exceeded its bound",
+        "fast_checks_busy: none is reserved for checks; nothing to wait for",
+    ]);
+    let result = run(&mut driver, json!({"host":"writer"}), "brief");
+    assert_eq!(result["exit_code"], 0, "{result}");
+    assert_eq!(driver.selected_hosts, ["idle", "alternate", "writer"]);
     assert!(driver.waits.is_empty());
 }

@@ -2,14 +2,15 @@
 use super::{Admitted, Args};
 use crate::{
     record_file::{open_record, MAX_RECORD_BYTES},
-    step_runner::{step_name, Inputs, Limits, Runner, StageSink},
+    step_runner::{step_name, Inputs, Limits, Runner, StageSink, StepActions},
     step_runner_log::StepLog,
 };
 use pg_worker_core::{
-    batch_steps::{BatchSteps, ResultOf, Step},
+    batch_steps::{BatchSteps, ResultOf, Step, StepAttempt},
     run::record_io::atomic_write_private,
 };
 use serde::{de::DeserializeOwned, Deserialize, Serialize};
+use serde_json::Value;
 use sha2::{Digest, Sha256};
 use std::{
     fs,
@@ -51,6 +52,8 @@ struct Checkpoint<I> {
     #[serde(flatten)]
     inputs: I,
     steps_sha256: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    previous_review_prefix_sha256: Option<String>,
 }
 
 fn canonical(path: &Path, kind: &str) -> Result<PathBuf, String> {
@@ -193,7 +196,9 @@ impl Files {
         args: &Args,
         admitted: &Admitted,
         limits: Limits,
-    ) -> Result<(Runner, BatchSink), String> {
+        actions: &mut dyn StepActions,
+        clock: &mut dyn FnMut() -> i64,
+    ) -> Result<(Runner, BatchSink, bool), String> {
         if admitted.base != args.base {
             return Err("requested base differs from the admitted base".into());
         }
@@ -244,7 +249,9 @@ impl Files {
             binding_path,
             intent_path,
             binding,
+            prefix: String::new(),
         };
+        let mut recovered = false;
         let runner = match (previous, saved) {
             (None, None) if intent.is_none() => {
                 executable(&sink.binding.files.ci_class_command)?;
@@ -261,17 +268,54 @@ impl Files {
                     ));
                 }
                 let path = &sink.log.path;
-                if previous.steps_sha256 != digest(&saved) {
+                let saved_digest = digest(&saved);
+                let interrupted_deferred_write = previous.previous_review_prefix_sha256.as_deref()
+                    == Some(saved_digest.as_str())
+                    && intent.as_ref().is_some_and(|intent| {
+                        intent.step == "review"
+                            && (intent.prior.is_empty() || intent.prior == saved_digest)
+                    });
+                let steps = if let Some(intent) =
+                    intent.as_ref().filter(|intent| intent.candidate.is_some())
+                {
+                    intent.recover_checkpoint(&previous.steps_sha256, &saved, path)?
+                } else if previous.steps_sha256 != saved_digest && !interrupted_deferred_write {
                     return Err(format!(
                         "steps file digest differs from the saved batch inputs: {}",
                         path.display()
                     ));
-                }
-                let runner = Runner::resume(inputs, limits, decode(&saved, path, "steps file")?)
+                } else {
+                    decode(&saved, path, "steps file")?
+                };
+                sink.prefix =
+                    digest(&serde_json::to_vec_pretty(&steps).map_err(|error| error.to_string())?);
+                let mut runner = Runner::resume(inputs, limits, steps)
                     .map_err(|error| format!("steps file {}: {error}", path.display()))?;
                 verify_worktree(runner.steps(), &sink.binding.worktree)?;
                 if let Some(intent) = intent {
-                    settle_intent(&sink.intent_path, &intent, runner.steps())?;
+                    let settled = intent_matches_last(&intent, runner.steps());
+                    if !settled
+                        && intent.step == "review"
+                        && (intent.prior.is_empty() || intent.prior == sink.prefix)
+                        && runner.recover_review(
+                            actions,
+                            intent.step_index,
+                            intent.attempt,
+                            clock(),
+                        )?
+                    {
+                        sink.record(runner.steps())?;
+                        recovered = true;
+                    } else if interrupted_deferred_write {
+                        return Err(
+                            "interrupted deferred review has no verified native result".into()
+                        );
+                    } else if intent.step != "push" || intent.prior != sink.prefix {
+                        recovered = settled
+                            && intent.step == "review"
+                            && runner.deferred_outcome().is_some();
+                        settle_intent(&sink.intent_path, &intent, runner.steps())?;
+                    }
                 }
                 runner
             }
@@ -288,7 +332,7 @@ impl Files {
                 ))
             }
         };
-        Ok((runner, sink))
+        Ok((runner, sink, recovered))
     }
 }
 
@@ -312,6 +356,66 @@ struct Intent {
     step: String,
     step_index: usize,
     attempt: u32,
+    #[serde(default)]
+    prior: String,
+    #[serde(default)]
+    publication: Option<Value>,
+    #[serde(default)]
+    candidate: Option<Candidate>,
+}
+
+#[derive(Serialize, Deserialize)]
+struct Candidate {
+    row: StepAttempt,
+    digest: String,
+}
+
+impl Intent {
+    /// Roll back only the in-memory view of a split push checkpoint before rechecking its effect.
+    fn recover_checkpoint(
+        &self,
+        bound: &str,
+        bytes: &[u8],
+        path: &Path,
+    ) -> Result<BatchSteps, String> {
+        let candidate = self.candidate.as_ref().expect("candidate checked");
+        if self.step != "push"
+            || self.publication.is_none()
+            || !self.matches(&candidate.row)
+            || !matches!(
+                candidate.row.step,
+                Step::Push {
+                    result: ResultOf::Completed { .. },
+                    ..
+                }
+            )
+            || (bound != self.prior && bound != candidate.digest)
+        {
+            return Err("split push checkpoint does not match the saved intent".into());
+        }
+        let sha = digest(bytes);
+        let mut steps: BatchSteps = decode(bytes, path, "steps file")?;
+        if sha == candidate.digest {
+            let last = steps.rows.pop().ok_or("missing push candidate row")?;
+            if serde_json::to_value(&last).ok() != serde_json::to_value(&candidate.row).ok() {
+                return Err("split push checkpoint contains another candidate".into());
+            }
+        } else if sha != self.prior {
+            return Err("split push checkpoint contains another prefix".into());
+        }
+        let prefix = serde_json::to_vec_pretty(&steps).map_err(|error| error.to_string())?;
+        if digest(&prefix) != self.prior {
+            return Err("split push checkpoint prefix differs from the intent".into());
+        }
+        Ok(steps)
+    }
+
+    /// Check that a published row belongs to this exact in-flight attempt.
+    fn matches(&self, row: &StepAttempt) -> bool {
+        step_name(&row.step) == self.step
+            && row.stage.step_index == self.step_index
+            && row.stage.attempt == self.attempt
+    }
 }
 
 fn needs_intent(step: &str) -> bool {
@@ -323,13 +427,7 @@ fn remove_intent(path: &Path) -> Result<(), String> {
 }
 
 fn settle_intent(path: &Path, intent: &Intent, steps: &BatchSteps) -> Result<(), String> {
-    // The intent is for the last published row, since a later attempt cannot begin before cleanup.
-    if steps.rows.last().is_some_and(|row| {
-        needs_intent(&intent.step)
-            && step_name(&row.step) == intent.step
-            && row.stage.step_index == intent.step_index
-            && row.stage.attempt == intent.attempt
-    }) {
+    if intent_matches_last(intent, steps) {
         return remove_intent(path);
     }
     Err(format!(
@@ -341,26 +439,79 @@ fn settle_intent(path: &Path, intent: &Intent, steps: &BatchSteps) -> Result<(),
     ))
 }
 
+/// An intent can refer only to the last published row.
+fn intent_matches_last(intent: &Intent, steps: &BatchSteps) -> bool {
+    steps.rows.last().is_some_and(|row| {
+        needs_intent(&intent.step)
+            && step_name(&row.step) == intent.step
+            && row.stage.step_index == intent.step_index
+            && row.stage.attempt == intent.attempt
+    })
+}
+
 pub(super) struct BatchSink {
     pub(super) log: StepLog,
     binding_path: PathBuf,
     intent_path: PathBuf,
     binding: Binding,
+    prefix: String,
 }
 
 impl BatchSink {
     fn record_checkpoint(&mut self, steps: &BatchSteps) -> Result<(), String> {
+        let mut next = String::new();
+        let previous_review_prefix_sha256 = if steps
+            .rows
+            .last()
+            .is_some_and(|row| row.step.review_deferral().is_some())
+        {
+            read_optional(&self.log.path, "steps file")?.map(|bytes| digest(&bytes))
+        } else {
+            None
+        };
         self.log.record_bound(steps, |bytes| {
             if bytes.len() as u64 > MAX_RECORD_BYTES {
                 return Err("steps file exceeds the record size limit".into());
             }
-            // Publish the digest first so a partially saved checkpoint cannot resume stale rows.
+            next = digest(bytes);
+            if let Some(row) = steps.rows.last().filter(|row| {
+                matches!(
+                    row.step,
+                    Step::Push {
+                        result: ResultOf::Completed { .. },
+                        ..
+                    }
+                )
+            }) {
+                if let Some(mut intent) = read_json::<Intent>(&self.intent_path, "step intent")? {
+                    if intent.matches(row)
+                        && intent.prior == self.prefix
+                        && intent.publication.is_some()
+                    {
+                        intent.candidate = Some(Candidate {
+                            row: serde_json::from_value(
+                                serde_json::to_value(row).map_err(|error| error.to_string())?,
+                            )
+                            .map_err(|error| error.to_string())?,
+                            digest: next.clone(),
+                        });
+                        save(
+                            &self.intent_path,
+                            &intent,
+                            "push checkpoint candidate not saved",
+                        )?;
+                    }
+                }
+            }
             let checkpoint = Checkpoint {
                 inputs: &self.binding,
-                steps_sha256: digest(bytes),
+                steps_sha256: next.clone(),
+                previous_review_prefix_sha256,
             };
             save(&self.binding_path, &checkpoint, "batch inputs not saved")
-        })
+        })?;
+        self.prefix = next;
+        Ok(())
     }
 }
 
@@ -372,17 +523,69 @@ impl StageSink for BatchSink {
         attempt: u32,
     ) -> Result<(), String> {
         if needs_intent(step) {
+            if let Some(intent) = read_json::<Intent>(&self.intent_path, "step intent")? {
+                return if step == "push"
+                    && intent.step == step
+                    && intent.prior == self.prefix
+                    && intent.step_index == step_index
+                    && intent.attempt == attempt
+                {
+                    Ok(())
+                } else {
+                    Err("unmatched saved step intent".into())
+                };
+            }
             save(
                 &self.intent_path,
                 &Intent {
                     step: step.into(),
                     step_index,
                     attempt,
+                    prior: self.prefix.clone(),
+                    publication: None,
+                    candidate: None,
                 },
                 "step intent not saved",
             )?;
         }
         Ok(())
+    }
+
+    fn publication(&mut self, updated: Option<&Value>) -> Result<Option<Value>, String> {
+        let mut intent: Intent =
+            read_json(&self.intent_path, "step intent")?.ok_or("missing batch push intent")?;
+        if intent.step != "push" || intent.prior != self.prefix {
+            return Err("batch push intent differs from the bound checkpoint".into());
+        }
+        if let Some(updated) = updated {
+            if intent.candidate.is_some() {
+                return Err("saved push candidate requires remote verification".into());
+            }
+            intent.publication = Some(updated.clone());
+            save(&self.intent_path, &intent, "push intent not saved")?;
+        }
+        Ok(intent.publication)
+    }
+
+    fn settle_row(&mut self, row: StepAttempt) -> Result<StepAttempt, String> {
+        if !matches!(row.step, Step::Push { .. }) {
+            return Ok(row);
+        }
+        let intent: Intent =
+            read_json(&self.intent_path, "step intent")?.ok_or("missing push intent")?;
+        let Some(candidate) = intent.candidate.as_ref() else {
+            return Ok(row);
+        };
+        if !intent.matches(&row)
+            || serde_json::to_value(&candidate.row.step).ok()
+                != serde_json::to_value(&row.step).ok()
+        {
+            return Err("verified publication disagrees with its saved candidate row".into());
+        }
+        serde_json::from_value(
+            serde_json::to_value(&candidate.row).map_err(|error| error.to_string())?,
+        )
+        .map_err(|error| error.to_string())
     }
 
     fn record(&mut self, steps: &BatchSteps) -> Result<(), String> {

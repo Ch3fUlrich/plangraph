@@ -13,16 +13,19 @@ fn write(state: &TempDir, id: &str, value: Value) {
 }
 fn start(state: &TempDir) -> (ChildGuard, McpClient) {
     let socket = state.path().join("socket");
-    let guard = ChildGuard::spawn(
-        binary::spawnd(),
-        &[
-            OsStr::new("serve"),
-            OsStr::new("--socket"),
-            socket.as_os_str(),
-            OsStr::new("--state"),
-            state.path().as_os_str(),
-        ],
-    );
+    let guard = ChildGuard {
+        child: std::process::Command::new(binary::spawnd())
+            .args([
+                OsStr::new("serve"),
+                OsStr::new("--socket"),
+                socket.as_os_str(),
+                OsStr::new("--state"),
+                state.path().as_os_str(),
+            ])
+            .env("XDG_CONFIG_HOME", state.path().join("config"))
+            .spawn()
+            .unwrap(),
+    };
     let mut client = McpClient::connect(&socket);
     client.initialize();
     (guard, client)

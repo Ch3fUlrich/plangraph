@@ -6,6 +6,16 @@ pub(super) fn quote(label: &str, text: &str) -> String {
     format!("<!-- BEGIN WRITER {label} -->\n{escaped}\n<!-- END WRITER {label} -->")
 }
 
+/// Include the file groups and keep the original verdict for the writer.
+pub(super) fn review_findings(text: &str) -> String {
+    let grouped = super::fix_findings::grouped(text);
+    if grouped.is_empty() {
+        text.into()
+    } else {
+        format!("{grouped}\n{text}")
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::quote;

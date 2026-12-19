@@ -1,3 +1,62 @@
+use crate::errors::{RefusalKind, ToolError};
+use crate::launch::LaunchSpec;
+use serde_json::Value;
+
+pub(crate) const KEEPER_CONTRACT: &str = "tests/contract";
+
+/// Tell review seats to report the Keeper contract suite independently of file inventory.
+pub(crate) fn keeper_instruction() -> String {
+    format!("Run the tests under `{KEEPER_CONTRACT}` and report their results in TESTS:. If the shell restricts pytest to files, list each test file explicitly in the `pytest -q` command.")
+}
+
+/// Keeper implementation changes need the same contract suite on every seat.
+pub(crate) fn keeper_change<'a>(paths: impl IntoIterator<Item = &'a str>) -> bool {
+    paths
+        .into_iter()
+        .any(|path| path.starts_with("src/plangraph/keeper/"))
+}
+
+/// Require the contract suite for Keeper and an ordinary test report for Sonnet.
+pub(crate) fn sufficient(text: &str, leg: &Value, paths: &[String]) -> bool {
+    let report = reported(text);
+    if keeper_change(paths.iter().map(String::as_str)) {
+        return report.is_some_and(|line| {
+            line.split_whitespace().any(|word| {
+                let path = word
+                    .trim_matches(['`', '\'', '"', ':', ','])
+                    .trim_end_matches('/');
+                path == KEEPER_CONTRACT
+                    || path
+                        .strip_prefix(KEEPER_CONTRACT)
+                        .is_some_and(|file| file.starts_with('/') && file.ends_with(".py"))
+            })
+        });
+    }
+    !required(leg) || report.is_some()
+}
+
+/// Refuse a review launch whose adapter explicitly reports sandbox initialization failure.
+pub(crate) fn require_sandbox(launch: &LaunchSpec) -> Result<(), ToolError> {
+    let Some(event) =
+        launch.events.iter().flatten().find(|event| {
+            event.get("event").and_then(Value::as_str) == Some("sandbox_unavailable")
+        })
+    else {
+        return Ok(());
+    };
+    let host = event
+        .get("host")
+        .and_then(Value::as_str)
+        .unwrap_or("unknown host");
+    Err(ToolError::Refused {
+        kind: RefusalKind::Spawn,
+        message: pg_worker_core::host_readiness::sandbox_unavailable(&format!(
+            "sandbox unavailable on {host}"
+        )),
+        legs: vec![],
+    })
+}
+
 /// Return the last standalone test report, ignoring Markdown examples.
 pub(crate) fn tests_line(text: &str) -> Option<&str> {
     test_report(text).map(|(_, body)| body)

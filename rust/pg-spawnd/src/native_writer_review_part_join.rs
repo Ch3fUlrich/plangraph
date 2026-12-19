@@ -48,7 +48,13 @@ pub(crate) fn verdict(
         seats.push(seat);
     }
     let review = match joined {
-        SeatVerdict::RequestChanges => "REQUEST_CHANGES",
+        SeatVerdict::RequestChanges
+            if seats
+                .iter()
+                .any(|seat| seat["verdict"] == "REQUEST_CHANGES") =>
+        {
+            "REQUEST_CHANGES"
+        }
         SeatVerdict::Pass if seats.iter().all(|seat| seat["verdict"] == "ACCEPT") => "ACCEPT",
         _ => "no_verdict",
     };

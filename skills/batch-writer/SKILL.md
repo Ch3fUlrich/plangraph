@@ -30,10 +30,9 @@ section's pre-work reading without fetching keeper data.
 2. Test first: write the test, see it fail for the right reason, then make the smallest
    change that passes. New code is Rust with Rust tests; no new Python, shell or Node
    source file and no new line in `tools/new_code_allowlist.txt` without an operator
-   D-id. Python is frozen (owner D-7207): when an item or a failing test needs a Python
-   change, port that capability and its tests to Rust in this batch (Rust code and Rust
-   tests, callers switched, the Python module and its tests deleted once nothing imports
-   them). Never write notes, logs or workarounds in place of the port.
+   D-id. Python is frozen (owner D-7207). For a Python fix, port the capability and its tests to Rust
+   in this batch. Switch callers and delete the Python implementation and tests once nothing
+   imports them. Never write notes, logs or workarounds in place of the port.
 3. Stay inside the item's files. Extend the existing implementation of each capability.
    Add no second copy.
    Apply [test coverage](../test-coverage/SKILL.md) in a fix round. When a check, CI job or

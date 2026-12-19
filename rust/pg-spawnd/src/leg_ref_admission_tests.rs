@@ -25,10 +25,15 @@ fn off_and_warn_preserve_existing_route_payload() {
 }
 #[test]
 fn model_ref_canonicalized_only_on() {
-    let mut a = args(json!({"model":"provider/model"}));
-    assert!(admit_ref(&mut a, &catalog(), LegRefMode::On).is_ok());
-    assert_eq!(a["leg"], "registered");
-    assert!(!a.contains_key("model"));
+    for value in [
+        json!({"model":"provider/model"}),
+        json!({"leg":null,"model":"provider/model"}),
+    ] {
+        let mut a = args(value);
+        assert!(admit_ref(&mut a, &catalog(), LegRefMode::On).is_ok());
+        assert_eq!(a["leg"], "registered");
+        assert!(!a.contains_key("model"));
+    }
 }
 #[test]
 fn conflicting_selectors_refused() {

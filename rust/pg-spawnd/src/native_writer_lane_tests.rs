@@ -208,7 +208,7 @@ fn a_launch_option_the_supervisor_would_refuse_is_refused_at_the_mcp_door_before
             json!({"review_leg":"bad leg!","review_override_reason":"a reason long enough"}),
             "review_leg_invalid",
         ),
-        (json!({"effort":"xhigh"}), "effort_needs_decision"),
+        (json!({"effort":"unknown"}), "effort_invalid"),
     ] {
         let error = refusal(crate::placement::native_spawn(
             state.path(),

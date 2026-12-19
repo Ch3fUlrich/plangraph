@@ -360,20 +360,18 @@ fn registered_mimo_diff(routed: u64, prepared: Option<u64>, fits: bool) {
     });
     std::fs::write(cfg_dir.join("hosts.json"), hosts.to_string()).unwrap();
 
-    if let Some(prepared) = prepared {
-        let spec = json!({
-            "argv": ["/bin/sh", "-c", review],
-            "cwd": f.state.path(),
-            "env": {},
-            "prompt": "review",
-            "stdin": "review",
-            "max_request_tokens": prepared
-        });
-        pg_worker_core::executable_test_support::write_executable(
-            f.state.path().join("launch"),
-            format!("#!/bin/sh\ncat >/dev/null\nprintf '%s' '{spec}'\n"),
-        );
-    }
+    let spec = json!({
+        "argv": ["/bin/sh", "-c", review],
+        "cwd": f.state.path(),
+        "env": common::opencode_review_env(f.state.path()),
+        "prompt": "review",
+        "stdin": "review",
+        "max_request_tokens": prepared
+    });
+    pg_worker_core::executable_test_support::write_executable(
+        f.state.path().join("launch"),
+        format!("#!/bin/sh\ncat >/dev/null\nprintf '%s' '{spec}'\n"),
+    );
     let socket2 = f.state.path().join("socket-xdg");
     let mut cmd = std::process::Command::new(binary::spawnd());
     cmd.args(["serve", "--no-scope", "--socket"])

@@ -37,6 +37,7 @@ fn fixround_python_artifact_uploads_can_be_retried() {
     }
 }
 
+/// Read the committed backend inputs and ignore dirty and untracked files in the checkout.
 #[test]
 fn fixround_postgres_entry_selection_excludes_sqlite_only_imports() {
     let temp = tempfile::tempdir().unwrap();
@@ -62,24 +63,36 @@ fn fixround_postgres_entry_selection_excludes_sqlite_only_imports() {
     git(&["init", "-q"]);
     git(&["add", "."]);
     git(&["commit", "-qm", "test inputs"]);
+    std::fs::write(root.join("tests/test_postgres.py"), "import sqlite3\n").unwrap();
+    std::fs::write(
+        root.join("tests/test_untracked.py"),
+        "import plangraph.keeper\n",
+    )
+    .unwrap();
     let script = super::root().join("tools/merge_batch_plan.py");
     let cli = super::test_python::cargo_binary("plangraph")
         .expect("the workspace fixture build must include plangraph");
-    let output = super::test_python::command()
-        .arg(&script)
-        .args(["postgres-tests", &git(&["rev-parse", "HEAD"])])
-        .current_dir(root)
+    let mut replay = super::test_python::command();
+    replay
+        .arg(script)
         .env_remove("PLANGRAPH_CI_BIN")
-        .env("PLANGRAPH_BIN", cli)
-        .output()
-        .unwrap();
-    assert!(
-        output.status.success(),
-        "{}",
-        String::from_utf8_lossy(&output.stderr)
-    );
-    let selected: Vec<String> = serde_json::from_slice(&output.stdout).unwrap();
-    assert_eq!(selected, ["tests/test_postgres.py"]);
+        .env("PLANGRAPH_BIN", cli);
+    let head = git(&["rev-parse", "HEAD"]);
+    let spawner = std::process::Command::new(env!("CARGO_BIN_EXE_pg-spawnd"));
+    for mut command in [replay, spawner] {
+        let output = command
+            .args(["postgres-tests", &head])
+            .current_dir(root)
+            .output()
+            .unwrap();
+        assert!(
+            output.status.success(),
+            "{command:?}: {}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        let selected: Vec<String> = serde_json::from_slice(&output.stdout).unwrap();
+        assert_eq!(selected, ["tests/test_postgres.py"], "{command:?}");
+    }
 }
 
 /// Both full Python jobs must expose the staged CLIs to the ready, train and policy fixtures.

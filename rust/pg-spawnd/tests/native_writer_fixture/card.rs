@@ -7,7 +7,7 @@ use std::{
 };
 
 /// Give sequential fixture launches one local writer place on any CI runner.
-pub(super) fn write_local_registry(home: &Path, repo: &Path) {
+pub(super) fn write_local_registry(home: &Path, repo: &Path, python: &Path, import_root: &str) {
     let config = home.join(".config/plangraph");
     fs::create_dir_all(&config).unwrap();
     fs::write(
@@ -18,11 +18,19 @@ pub(super) fn write_local_registry(home: &Path, repo: &Path) {
             "public_repos": [],
             "hosts": [{
                 "id": "fixture",
+                "aliases": [],
                 "transport": "local",
+                "os": "linux",
+                "state_dir": home.join("state"),
+                "roles": ["implement", "review"],
+                "session_mb": 1000,
                 "writer_places": 1,
-                "repos": {"plangraph": {"root": repo}},
-                "caps": {"mem_floor_mb": 3000},
-                "warmup": {"ramp_mb": {"implement": 2048}}
+                "repos": {"plangraph": {
+                    "root": repo, "python": python, "import_roots": [import_root],
+                    "remote": "origin", "worktrees_root": home.join("trees"), "cache_env": {}
+                }},
+                "caps": {"max_runs":10, "max_writers":1, "max_seats":2, "max_sessions":1, "mem_floor_mb":3000},
+                "warmup": {"warmup_s":1, "ramp_mb": {"implement":2048}}
             }]
         })
         .to_string(),

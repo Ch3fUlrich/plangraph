@@ -152,6 +152,52 @@ fn publish(state: &Path, record: &Value) {
     lifecycle::publish(state, &path, record).unwrap();
 }
 
+/// Project a mirrored native writer from the owner's lifecycle page exactly once.
+#[test]
+fn ps_lists_a_mirrored_native_writer_once() {
+    let fleet = Fleet::new();
+    publish(
+        &fleet.state,
+        &json!({"run_id":RUN,"host":"owner-fixture","role":"implement","run_kind":"native-codex",
+                "status":"queued","started":1,"origin_receipt":true,"item_keys":["demo:ITEM"],
+                "writer_place_released":true}),
+    );
+    publish(
+        &fleet.state,
+        &json!({"run_id":"run-other","host":"dispatcher","status":"completed","started":2,"ended":4}),
+    );
+    publish(
+        &fleet.owner,
+        &json!({"run_id":RUN,"host":"owner-fixture","role":"implement","run_kind":"native-codex",
+                "status":"running","started":3,"pid":123}),
+    );
+    let page = lifecycle::page(&fleet.owner, 0).unwrap();
+    fs::write(
+        &fleet.response,
+        json!({"hosts":{
+            "owner-fixture":page, "unknown-worker":{"error":"host query failed"}
+        }})
+        .to_string(),
+    )
+    .unwrap();
+    let output = fleet
+        .command(env!("CARGO_BIN_EXE_pg-spawnd"))
+        .arg("ps")
+        .output()
+        .unwrap();
+    assert!(output.status.success(), "{output:?}");
+    let result: Value = serde_json::from_slice(&output.stdout).unwrap();
+    let runs = result["runs"].as_array().unwrap();
+    assert_eq!(runs.len(), 3);
+    assert_eq!(runs[0]["run_id"], RUN);
+    assert_eq!(runs[0]["status"], "running");
+    assert_eq!(runs[0]["item_keys"], json!(["demo:ITEM"]));
+    assert_eq!(runs[0]["writer_place_released"], true);
+    assert_eq!(runs[1]["run_id"], "run-other");
+    assert_eq!(runs[2]["host"], "unknown-worker");
+    assert_eq!(runs[2]["status"], "unknown");
+}
+
 /// Keep the admitted owner while a synthetic gap or outage hides its newer snapshot.
 #[test]
 fn owner_gap_outage_and_reordered_native_round() {
@@ -305,4 +351,33 @@ fn owner_only_run_stays_visible_on_outage() {
     assert_eq!(status(fleet.query(&["ps", "--active"], 0)), "running");
     fleet.respond(json!({"error":"host lifecycle query failed"}));
     assert_eq!(status(fleet.query(&["ps", "--active"], 0)), "unknown");
+}
+
+/// A bad page from one owner cannot hide another owner's valid live run.
+#[test]
+fn rust_mcp_ps_keeps_healthy_remote_rows_with_transport_failures() {
+    let fleet = Fleet::new();
+    publish(
+        &fleet.owner,
+        &json!({"run_id":"run-healthy","status":"running","started":1}),
+    );
+    let page = lifecycle::page(&fleet.owner, 0).unwrap();
+    let response = json!({"hosts":{
+        "owner-fixture": page,
+        "missing": {"error":"host src missing"},
+        "slow": {"error":"host query failed"}
+    }});
+    fs::write(&fleet.response, response.to_string()).unwrap();
+
+    let (_daemon, mut shim) = fleet.mcp();
+    let listing = shim.run_tool("plangraph_agent_ps", json!({}));
+    let rows = listing["runs"].as_array().unwrap();
+    assert!(rows.iter().any(|row| row["host"] == "owner-fixture"
+        && row["run_id"] == "run-healthy"
+        && row["status"] == "running"));
+    for host in ["missing", "slow"] {
+        assert!(rows.iter().any(|row| row["host"] == host
+            && row["status"] == "unknown"
+            && row["reason"] == "host query failed"));
+    }
 }

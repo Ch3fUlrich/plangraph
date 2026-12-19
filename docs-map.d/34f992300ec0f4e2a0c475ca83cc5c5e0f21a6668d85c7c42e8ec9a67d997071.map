@@ -1,1 +1,1 @@
-rust/worker-core/src/batch_steps.rs -> docs/native-codex-writer.md
+rust/worker-core/src/batch_steps.rs -> docs/native-codex-writer.md, docs/native-writer-progress-admission.md

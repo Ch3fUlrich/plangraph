@@ -1,6 +1,12 @@
-//! Pins a native run's base: the pushed ref when `origin` has it, else the host repository's own.
+//! Compare the native writer's pinned base and exact head against upstream main.
 use super::{output, Host};
 use crate::native_writer::ReviewBase;
+#[path = "native_writer_git_paths.rs"]
+mod git_paths;
+pub(super) use git_paths::lossless_path;
+
+#[path = "native_writer_review_delta.rs"]
+mod review_delta;
 
 /// A merge or rebase either finished or stopped on these unmerged paths (at least one).
 #[cfg(test)]
@@ -10,51 +16,26 @@ pub(super) enum Integrated {
     Conflict(Vec<String>),
 }
 
-const ORIGIN_MAIN: &str = "refs/remotes/origin/main";
+pub(super) const ORIGIN_MAIN: &str = "refs/remotes/origin/main";
+pub(super) const DEFAULT_WRITER_BASE: &str = "refs/heads/alpha";
 
 /// The object name of exactly `name` among `listing` lines of `<sha>\t<ref>`; prefix and
 /// suffix matches of other refs are not the ref, and the ref bytes are compared as given.
-fn exact_ref(listing: &str, name: &str) -> Option<String> {
+pub(super) fn exact_ref(listing: &str, name: &str) -> Option<String> {
     listing.split('\n').find_map(|line| {
         let (sha, found) = line.split_once('\t')?;
         (found == name).then(|| sha.to_owned())
     })
 }
 
-/// A path as text without loss: a backslash is `\\`, and each byte that is not valid UTF-8 is
-/// `\xNN`, so two different paths never give the same text.
-pub(super) fn lossless_path(bytes: &[u8]) -> String {
-    let mut text = String::new();
-    let mut rest = bytes;
-    while !rest.is_empty() {
-        let (valid, bad) = match std::str::from_utf8(rest) {
-            Ok(valid) => (valid, 0),
-            Err(e) => (
-                std::str::from_utf8(&rest[..e.valid_up_to()]).unwrap_or_default(),
-                e.error_len().unwrap_or(rest.len() - e.valid_up_to()),
-            ),
-        };
-        text.push_str(&valid.replace('\\', "\\\\"));
-        let end = valid.len() + bad;
-        for byte in &rest[valid.len()..end] {
-            text.push_str(&format!("\\x{byte:02x}"));
-        }
-        rest = &rest[end..];
-    }
-    text
-}
-
 impl Host {
     pub(super) fn repo_git(&self, args: &[&str]) -> Result<String, String> {
         output(self.command("git").arg("-C").arg(&self.repo).args(args))
     }
-    /// Git's own output with no trimming: a ref name may end in whitespace.
-    fn repo_listing(&self, args: &[&str]) -> Result<String, String> {
-        Self::listing_in(self.command("git").arg("-C").arg(&self.repo).args(args))
-    }
     pub(super) fn listing_in(command: &mut std::process::Command) -> Result<String, String> {
         Self::bytes_in(command).map(|bytes| String::from_utf8_lossy(&bytes).into_owned())
     }
+
     /// Git's stdout as the raw bytes, for output that carries file names.
     fn bytes_in(command: &mut std::process::Command) -> Result<Vec<u8>, String> {
         let result = command.output().map_err(|e| e.to_string())?;
@@ -66,58 +47,8 @@ impl Host {
         }
         Ok(result.stdout)
     }
-    /// Pin `base_ref` at `pin`: the pushed ref when `origin` has exactly that ref, else the
-    /// host repository's own exact ref (a lane head never pushed). A ref found in neither
-    /// place is refused by name; an unreachable `origin` stays an error.
-    pub(super) fn pin_base(&self, pin: &str) -> Result<(), String> {
-        self.repo_git(&[
-            "fetch",
-            "--no-write-fetch-head",
-            "origin",
-            "+refs/heads/main:refs/remotes/origin/main",
-        ])?;
-        self.pin_ref(&self.base_ref, pin)
-    }
-
-    /// Pin an exact source branch or tag for this run.
-    pub(super) fn pin_ref(&self, source: &str, pin: &str) -> Result<(), String> {
-        self.repo_git(&["check-ref-format", source])?;
-        let remote = self.repo_listing(&["ls-remote", "origin", source])?;
-        if exact_ref(&remote, source).is_some() {
-            return self
-                .repo_git(&[
-                    "fetch",
-                    "--no-write-fetch-head",
-                    "origin",
-                    &format!("+{source}:{pin}"),
-                ])
-                .map(drop);
-        }
-        let local = self.repo_listing(&[
-            "for-each-ref",
-            "--format=%(objectname)%09%(refname)",
-            source,
-        ])?;
-        let sha = exact_ref(&local, source).ok_or_else(|| {
-            format!(
-                "base_ref {} exists neither on origin nor in the host repository",
-                source
-            )
-        })?;
-        let commit = self.repo_git(&["rev-parse", "--verify", &format!("{sha}^{{commit}}")])?;
-        self.repo_git(&["update-ref", pin, &commit]).map(drop)
-    }
-
     pub(super) fn review_main_pin(&self) -> String {
         format!("refs/plangraph/native/{}/review-main", self.run_id)
-    }
-
-    pub(super) fn admit_review_main(&self, base: &str) -> Result<(), String> {
-        let main = self.repo_git(&["rev-parse", "--verify", ORIGIN_MAIN])?;
-        self.repo_git(&["merge-base", "--is-ancestor", &main, base])
-            .map_err(|_| "stale base: pushed ref does not contain origin/main".to_owned())?;
-        self.repo_git(&["update-ref", &self.review_main_pin(), &main])
-            .map(drop)
     }
 
     /// Exclude upstream work only when the recorded main falls inside the initial writer range.
@@ -198,6 +129,7 @@ impl Host {
         let mut basis = ReviewBase {
             head: head.into(),
             diff_base: base.clone(),
+            rebase_review: None,
             upstream_floor: package_fork.clone(),
             base,
             mode: "current",
@@ -211,64 +143,13 @@ impl Host {
             self.probe_review_merge(&mut basis, &package_fork, &head_fork)?;
         }
         let history = crate::records::read_record_file(&self.record_path).unwrap_or_default();
-        basis.diff_base = self.bound_review_delta(&basis, &history).to_owned();
+        (basis.diff_base, basis.rebase_review) = self.bound_review_delta(&basis, &history);
         if basis.mode != "conflict" && pinned_main.as_deref() != Some(basis.main.as_str()) {
             self.git(&["update-ref", &pin, &basis.main])?;
         }
         Ok(basis)
     }
 
-    fn bound_review_delta<'a>(
-        &self,
-        basis: &'a ReviewBase,
-        history: &'a serde_json::Value,
-    ) -> &'a str {
-        let previous = &history["review"];
-        let Some(previous_head) = previous["head"].as_str().filter(|sha| {
-            (previous["verdict"] == "REQUEST_CHANGES"
-                || (previous["verdict"] == "ACCEPT" && history["check_fix_from"] == *sha))
-                && *sha != basis.head
-                && sha.len() == 40
-                && sha.bytes().all(|b| b.is_ascii_hexdigit())
-        }) else {
-            return &basis.base;
-        };
-        let ancestry = |ancestor: &str, descendant: &str| {
-            self.git_output(&[
-                "--no-replace-objects",
-                "merge-base",
-                "--is-ancestor",
-                ancestor,
-                descendant,
-            ])
-            .ok()
-            .and_then(|output| output.status.code())
-        };
-        if ancestry(&basis.base, previous_head) != Some(0)
-            || ancestry(previous_head, &basis.head) != Some(0)
-        {
-            return &basis.base;
-        }
-        for row in history["reviews"].as_array().into_iter().flatten() {
-            let receipt = &row["head_acceptance"];
-            if row["verdict"] != "ACCEPT" || receipt.is_null() {
-                continue;
-            }
-            let Some(cap) = receipt["head"].as_str().filter(|sha| {
-                row["head"] == *sha && sha.len() == 40 && sha.bytes().all(|b| b.is_ascii_hexdigit())
-            }) else {
-                return &basis.base;
-            };
-            // An accepted cap in the previous review lies outside its delta. Retain that work
-            // in the review unless the recorded destination already contains the cap.
-            if ancestry(cap, previous_head) != Some(1) && ancestry(cap, &basis.base) != Some(0) {
-                return &basis.base;
-            }
-        }
-        previous_head
-    }
-
-    /// Run Git while preserving its exit status for predicate commands.
     pub(super) fn git_output(&self, args: &[&str]) -> Result<std::process::Output, String> {
         self.command("git")
             .arg("-C")

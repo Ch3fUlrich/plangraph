@@ -1,0 +1,1 @@
+- Carry the native writer, review, placement and worker updates into the spawner. Native runs retain exact-head receipts across retries, use the owner lifecycle for bounded waits, and reconcile abandoned local processes before counting available writer places.

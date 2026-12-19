@@ -264,20 +264,18 @@ pub(super) fn launch(mut args: Vec<String>, paths: &Paths, out: &mut dyn Write) 
     } else {
         None
     };
+    if peer_resume {
+        if let Some(mcp) = request.spec["mcp"].as_str() {
+            request.args.set_option("mcp", mcp);
+        }
+    }
     let admission = Admission::check(
         &request,
         policy.as_ref(),
         placement.policy_host(&host),
         &paths.state,
     );
-    super::local(
-        &request,
-        paths,
-        &admission,
-        host.name(),
-        resume.as_ref(),
-        out,
-    )
+    super::local(&request, paths, &admission, &host, resume.as_ref(), out)
 }
 
 /// A session whose round the wait watchdog closed as BLOCKED is not restarted on its own.

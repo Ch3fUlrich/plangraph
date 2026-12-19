@@ -14,11 +14,17 @@ fn steps(plan: &str) -> (Option<i32>, String) {
     steps_using(cmd, plan)
 }
 
-fn steps_using(mut cmd: Command, plan: &str) -> (Option<i32>, String) {
+fn steps_using(cmd: Command, plan: &str) -> (Option<i32>, String) {
+    let out = command_output(cmd, plan);
+    (out.status.code(), String::from_utf8(out.stdout).unwrap())
+}
+
+/// Run the CLI with a step payload and collect both diagnostic streams.
+fn command_output(mut cmd: Command, plan: &str) -> std::process::Output {
     let mut child = cmd
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
-        .stderr(Stdio::null())
+        .stderr(Stdio::piped())
         .spawn()
         .unwrap();
     child
@@ -27,8 +33,7 @@ fn steps_using(mut cmd: Command, plan: &str) -> (Option<i32>, String) {
         .unwrap()
         .write_all(plan.as_bytes())
         .unwrap();
-    let out = child.wait_with_output().unwrap();
-    (out.status.code(), String::from_utf8(out.stdout).unwrap())
+    child.wait_with_output().unwrap()
 }
 
 #[test]
@@ -305,4 +310,61 @@ print(json.dumps({'completed': completed, 'refused': refused,
     assert_eq!(refused["check_preflight"], "failed:venv");
     assert!(refused["error"].as_str().unwrap().contains("venv"));
     assert!(!root.join("command-ran").exists());
+}
+
+/// An older runner names the unsupported field and identifies its build.
+#[test]
+fn unknown_plan_field_reports_the_field_and_runner_version() {
+    let mut cmd = Command::new(env!("CARGO_BIN_EXE_pg-spawnd"));
+    cmd.arg("steps");
+    let output = command_output(
+        cmd,
+        r#"{"future_guest_setting":true,"steps":[{"argv":["echo","must not run"]}]}"#,
+    );
+    assert_eq!(output.status.code(), Some(2));
+    assert!(output.stdout.is_empty());
+    let error = String::from_utf8(output.stderr).unwrap();
+    assert!(
+        error.starts_with(&format!(
+            "REFUSE steps pg-spawnd {}: ",
+            env!("CARGO_PKG_VERSION")
+        )),
+        "{error}"
+    );
+    assert!(
+        error.contains("unknown field `future_guest_setting`"),
+        "{error}"
+    );
+}
+
+/// Skip malformed guest settings, report their line numbers and keep their values private.
+#[test]
+fn malformed_guest_env_lines_do_not_discard_valid_defaults() {
+    let home = tempfile::tempdir().unwrap();
+    let env_file = home.path().join("plangraph.env");
+    std::fs::write(
+        &env_file,
+        b"PG_URL=https://guest.example.invalid\nmissing-separator-sensitive\nPG_TOKEN_FILE=relative-sensitive\nmalformed-utf8=\xFF\nPLANGRAPH_HOST_NAME=fixture-guest\n",
+    ).unwrap();
+    let mut cmd = Command::new(env!("CARGO_BIN_EXE_pg-spawnd"));
+    cmd.arg("steps")
+        .env_clear()
+        .env("PLANGRAPH_ENV_FILE", env_file);
+    let output = command_output(
+        cmd,
+        r#"{"host_env_defaults":true,"steps":[{"argv":["/bin/sh","-c","printf '%s\\n' \"$PG_URL\" \"$PLANGRAPH_HOST_NAME\" \"${PG_TOKEN_FILE-unset}\""]}]}"#,
+    );
+    assert_eq!(output.status.code(), Some(0));
+    assert_eq!(
+        output.stdout,
+        b"https://guest.example.invalid\nfixture-guest\nunset\n"
+    );
+    let error = String::from_utf8(output.stderr).unwrap();
+    assert!(error.contains("guest plangraph.env line 2:"), "{error}");
+    assert!(error.contains("guest plangraph.env line 3:"), "{error}");
+    assert!(
+        error.contains("guest plangraph.env line 4: line is not valid UTF-8"),
+        "{error}"
+    );
+    assert!(!error.contains("sensitive"));
 }

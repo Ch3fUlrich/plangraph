@@ -13,6 +13,7 @@ use std::path::Path;
 use std::time::Duration;
 
 const FIXTURE: &str = include_str!("../src/tools_list.json");
+const PACKAGE_FIXTURE: &str = include_str!("../src/package_probe_tools.json");
 
 #[test]
 fn state_is_required_and_never_created() {
@@ -186,6 +187,9 @@ fn tools_list_matches_embedded_fixture() {
     client.initialize();
     let response = client.request("tools/list", serde_json::json!({}));
     let mut fixture: serde_json::Value = serde_json::from_str(FIXTURE).expect("fixture");
+    fixture.as_array_mut().unwrap().extend(
+        serde_json::from_str::<Vec<serde_json::Value>>(PACKAGE_FIXTURE).expect("package tools"),
+    );
     let mut listed = response["result"]["tools"].clone();
     for (catalogue, native) in [(&mut listed, true), (&mut fixture, false)] {
         for tool in catalogue.as_array_mut().expect("tool array") {
@@ -193,10 +197,12 @@ fn tools_list_matches_embedded_fixture() {
                 tool["name"].as_str(),
                 Some("plangraph_agent_route" | "plangraph_agent_spawn")
             ) {
-                let selector = tool["inputSchema"]["properties"]
-                    .as_object_mut()
-                    .unwrap()
-                    .remove("leg");
+                let route = tool["name"] == "plangraph_agent_route";
+                let properties = tool["inputSchema"]["properties"].as_object_mut().unwrap();
+                let selector = properties.remove("leg");
+                if native && route {
+                    assert_eq!(properties.remove("verbose").unwrap()["type"], "boolean");
+                }
                 if native {
                     let selector = selector.expect("native selector advertised on the wire");
                     assert_eq!(selector["type"], "string");
@@ -215,7 +221,7 @@ fn tools_list_matches_embedded_fixture() {
     assert_eq!(listed, fixture);
     assert_eq!(
         response["result"]["tools"].as_array().expect("array").len(),
-        16
+        18
     );
 }
 

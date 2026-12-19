@@ -118,6 +118,63 @@ documentation = "CONTRIBUTING.md#changelog-and-documentation"
 ["plangraph merge-close --scheduled"]
 documentation = "docs/keeper-operations.md#scheduled-keeper-merge-close"
 
+["pg-spawnd batch-steps"]
+documentation = "docs/operations/spawner-disk-admission.md#native-writer-capacity-waits"
+
+["pg-spawnd lane-admit"]
+documentation = "docs/native-writer-progress-admission.md#native-batch-ownership"
+
+["pg-spawnd review seat admission"]
+documentation = "docs/routing.md#review-seat-concurrency"
+
+["pg-spawnd render-review-order"]
+documentation = "docs/spawner-leg-state.md"
+
+["pg-spawnd batch brief rendering"]
+documentation = "docs/writer-feeder.md#batch-brief-rendering"
+
+["pg-spawnd native writer effort"]
+documentation = "docs/native-codex-writer.md#native-writer-effort"
+
+["pg-spawnd writer start"]
+documentation = "docs/operations/spawner-remote-placement.md#start-a-writer-or-review-seats"
+
+["pg-spawnd seat start"]
+documentation = "docs/operations/spawner-remote-placement.md#start-a-writer-or-review-seats"
+
+["pg-spawnd resume"]
+documentation = "docs/native-codex-writer.md#resume-a-fix-round"
+
+["pg-spawnd place"]
+documentation = "docs/operations/spawner-placement-shadow.md"
+
+["pg-spawnd native-writer-policy capacity"]
+documentation = "docs/placement-rules.md#native-writer-places"
+
+["pg-spawnd review quota fallback"]
+documentation = "docs/routing.md#review-quota-fallback"
+
+["pg-spawnd OpenCode review MCP isolation"]
+documentation = "docs/lean-review-harness.md"
+
+["pg-spawnd ps"]
+documentation = "docs/spawner-ps.md#owner-projection"
+
+["pg-spawnd postgres-tests"]
+documentation = "docs/TESTING.md"
+
+["pg-spawnd record-recover"]
+documentation = "docs/spawner-ps.md#owner-projection"
+
+["pg-spawnd uv-guard"]
+documentation = "docs/spawner-sessions.md#uv-in-wsl-windows-checkouts"
+
+["pg-spawnd mcp-helper-sweep"]
+documentation = "deploy/systemd/README.md"
+
+["plangraph review --previous-head"]
+documentation = "docs/native-codex-writer.md"
+
 ["plangraph host-sync run --dry-run"]
 documentation = "docs/fleet-sync.md#scheduled-rust-rollout"
 

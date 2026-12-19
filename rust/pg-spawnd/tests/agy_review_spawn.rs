@@ -95,7 +95,7 @@ fn run_review(retry: bool, sonnet_harness: Option<&str>, mode: &str) {
         Some("agy") => agy_sonnet.clone(),
         Some("claude") => claude_sonnet.clone(),
         None if retry => {
-            json!({"id":"agy-gemini-4-argon-low", "model":"gemini-4-argon-low", "harness":"agy", "family":"gemini"})
+            json!({"id":"agy-gemini-4-neon-high", "model":"gemini-4-neon-high", "harness":"agy", "family":"gemini"})
         }
         None => hydrogen.clone(),
         Some(harness) => panic!("unexpected Sonnet harness {harness}"),
@@ -175,7 +175,7 @@ fn run_review(retry: bool, sonnet_harness: Option<&str>, mode: &str) {
     client.initialize();
     let mut request = json!({"name":"plangraph_agent_spawn", "arguments":{
         "role":"review", "writer_families":["openai"], "prompt":"review",
-        "card":{"item_key":"demo:AGY", "item_keys":["demo:AGY", "demo:SECOND"], "estimate_tokens":1000, "cwd":repo, "diff_ref":{"repo":repo, "base":"HEAD~1", "head":head}}, "wait_seconds":20, "verbose":true
+        "card":{"item_key":"demo:AGY", "item_keys":["demo:AGY", "demo:SECOND"], "estimate_tokens":1000, "cwd":repo, "diff_ref":{"repo":repo, "base":"HEAD~1", "head":head}, "effort_decision":"D-42"}, "wait_seconds":20, "verbose":true
     }});
     if subscription {
         request["arguments"]["card"]
@@ -246,6 +246,8 @@ fn run_review(retry: bool, sonnet_harness: Option<&str>, mode: &str) {
     assert_eq!(saved["head_sha"], head);
     assert_eq!(saved["item_key"], "demo:AGY");
     assert_eq!(saved["item_keys"], json!(["demo:AGY", "demo:SECOND"]));
+    assert_eq!(saved["given_writer_families"], json!(["openai"]));
+    assert_eq!(saved["effort_decision"], "D-42");
     let prompt = std::fs::read_to_string(run_dir.join("prompt.txt")).unwrap();
     assert!(prompt.contains(&format!("Read-only repository review of HEAD {head}")));
     let live_log = std::fs::read_to_string(run_dir.join("live.log")).unwrap();

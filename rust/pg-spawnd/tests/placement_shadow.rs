@@ -100,6 +100,24 @@ fn writer_prefers_a_ready_remote_host_and_keeps_the_controller_as_fallback() {
         .starts_with("mem 5000 MiB"));
 }
 
+/// A hook-trust failure closes a writer slot while preserving review readiness.
+#[test]
+fn review_remains_placeable_when_hook_trust_fails() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut worker = host("remote", false, 30_000, 0.5, 8, 200);
+    worker["capabilities"]["trust_ok"] = json!(false);
+    assert_eq!(
+        place(dir.path(), "reviewer", 2048, vec![worker.clone()])["host"],
+        "remote"
+    );
+    let refused = place(dir.path(), "writer", 2048, vec![worker]);
+    assert!(refused["host"].is_null());
+    assert!(refused["refusals"][0]["reason"]
+        .as_str()
+        .unwrap()
+        .contains("trust"));
+}
+
 #[test]
 fn unwritable_log_keeps_the_placement_decision() {
     let dir = tempfile::tempdir().unwrap();

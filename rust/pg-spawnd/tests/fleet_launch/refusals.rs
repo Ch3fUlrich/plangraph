@@ -51,7 +51,14 @@ pub fn check(launcher: &Launcher) {
                     "(`started-unknown <session_name>` when no id resolved) so the watchdog's recycle confirm never matches a later line.",
                 ))
                 .expect("pinned launcher documents its unresolved-session behavior");
-            format!("{before}{resolved}{after}\n")
+            format!("{before}{resolved}{after}\n").replacen(
+                "explicit flags override it. For coexisting same-role seats, select the saved counter",
+                concat!(
+                    "explicit flags override it. A writer can supply a Keeper lane exception with --lane-override REASON.\n",
+                    "For coexisting same-role seats, select the saved counter",
+                ),
+                1,
+            )
         } else {
             format!("{doc}\n")
         };

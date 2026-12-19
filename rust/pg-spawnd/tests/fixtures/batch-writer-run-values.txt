@@ -3,6 +3,7 @@ NAME: fixture-batch
 WORKTREE: fixture-checkout
 BASE: 1111111111111111111111111111111111111111
 WRITER_FAMILY: gpt
+TEST_AND_BUILD_HOST: $HOST
 STATUS_FILE: fixture-status
 FAST_CHECKS: plangraph fast-checks --owned-worktree
 PUSH: plangraph fast-checks --push-lane "$(git rev-parse HEAD)" 'refs/heads/lane/fixture-batch'

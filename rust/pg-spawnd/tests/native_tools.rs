@@ -6,6 +6,39 @@ mod test_python;
 
 use std::{fs, os::unix::fs::PermissionsExt, process::Command};
 
+/// The sandbox child refuses a Cargo path it cannot use and leaves no probe files.
+#[test]
+fn native_writer_path_probe_requires_a_writable_cargo_target() {
+    let dir = tempfile::tempdir().unwrap();
+    let git_common = dir.path().join("git-common");
+    let git_worktree = dir.path().join("git-worktree");
+    let cargo = dir.path().join("cargo");
+    fs::create_dir(&git_common).unwrap();
+    fs::create_dir(&git_worktree).unwrap();
+    fs::write(&cargo, "").unwrap();
+    let probe = || {
+        Command::new(env!("CARGO_BIN_EXE_pg-spawnd"))
+            .arg("--child-writer-paths")
+            .args([&git_common, &git_worktree, &cargo])
+            .env("TMPDIR", dir.path())
+            .output()
+            .unwrap()
+    };
+    let refused = probe();
+    assert!(!refused.status.success());
+    assert!(
+        String::from_utf8_lossy(&refused.stderr).contains("preflight_write: Cargo target"),
+        "{refused:?}"
+    );
+    fs::remove_file(&cargo).unwrap();
+    fs::create_dir(&cargo).unwrap();
+    let passed = probe();
+    assert!(passed.status.success(), "{passed:?}");
+    for root in [&git_common, &git_worktree, &cargo] {
+        assert!(fs::read_dir(root).unwrap().next().is_none());
+    }
+}
+
 #[test]
 fn native_spawn_refuses_each_missing_tool_before_record_creation() {
     let dir = std::env::temp_dir().join(format!("native-tools-{}", std::process::id()));
@@ -37,6 +70,9 @@ fn native_spawn_refuses_each_missing_tool_before_record_creation() {
             .env("HOME", &dir)
             .env_remove("NVM_DIR")
             .env("NATIVE_BINARY", env!("CARGO_BIN_EXE_pg-spawnd"))
+            .env("PLANGRAPH_SPAWN_ITEM", "demo:TOOLS")
+            .env_remove("PG_URL")
+            .env_remove("PG_TOKEN_FILE")
             .env("MISSING", missing)
             .args(["-c", r#"
 import asyncio, os
@@ -124,6 +160,9 @@ fn native_spawn_refuses_a_failed_sandbox_probe_before_worktree_creation() {
         .env("HOME", tmp.path())
         .env("PATH", &bin)
         .env("NATIVE_BINARY", env!("CARGO_BIN_EXE_pg-spawnd"))
+            .env("PLANGRAPH_SPAWN_ITEM", "demo:TOOLS")
+            .env_remove("PG_URL")
+            .env_remove("PG_TOKEN_FILE")
         .args(["-c", r#"
 import asyncio, os
 from pathlib import Path

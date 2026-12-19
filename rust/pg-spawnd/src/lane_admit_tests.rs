@@ -115,3 +115,92 @@ fn native_submit_requires_and_keeps_an_explicit_keeper_lane_override() {
     pg_spawnd::lane_guard::publish_marker(&json!(admitted), &mut record);
     assert_eq!(record["lane_override"], "approved parallel repair");
 }
+
+/// A native card cannot share a push ref or any item with an active writer on another host.
+#[test]
+fn duplicate_batch_refuses_live_queued_and_starting_native_runs() {
+    let state = tempfile::tempdir().unwrap();
+    let run = state.path().join("runs/run-existing");
+    fs::create_dir_all(&run).unwrap();
+    for status in ["running", "queued", "starting"] {
+        fs::write(
+            run.join("record.json"),
+            json!({
+                "run_id":"run-existing", "run_kind":"native-codex",
+                "role":"implement", "host":"fixture-worker", "overflow_remote":true,
+                "status":status, "push_ref":"refs/heads/lane/shared",
+                "item_keys":["demo:FIRST","demo:SHARED"]
+            })
+            .to_string(),
+        )
+        .unwrap();
+        for card in [
+            json!({"push_ref":"refs/heads/lane/shared","item_keys":["demo:OTHER"]}),
+            json!({"push_ref":"refs/heads/lane/other","item_keys":["demo:SHARED"]}),
+        ] {
+            let args = json!({"card":card,"prompt":"fixture"});
+            let error = admit_fixture(state.path(), args.as_object().unwrap())
+                .unwrap_err()
+                .into_error_data();
+            assert_eq!(error.message, "duplicate_batch: run-existing");
+            assert_eq!(error.data.unwrap()["reason"], "duplicate_batch");
+        }
+    }
+}
+
+/// Reject an unrecognized item statement before consulting live lanes or Keeper.
+#[test]
+fn native_launch_requires_admitted_items() {
+    let state = tempfile::tempdir().unwrap();
+    let args = json!({"prompt":"Item: demo:ONE", "card":{}});
+    let err = admit_fixture(state.path(), args.as_object().unwrap())
+        .unwrap_err()
+        .into_error_data();
+    assert_eq!(err.data.unwrap()["reason"], "no_admitted_item");
+    assert!(err
+        .message
+        .contains("no admitted item: use Plan item: <key> lines"));
+}
+
+/// Card membership supplies the full assignment without duplicating it in the brief.
+#[test]
+fn native_launch_admits_all_card_items() {
+    let state = tempfile::tempdir().unwrap();
+    let args = json!({"prompt":"Implement the assigned items.", "card":{
+        "item_keys":["demo:ONE","demo:TWO"]
+    }});
+    let admitted = admit_fixture(state.path(), args.as_object().unwrap())
+        .unwrap_or_else(|error| panic!("{}", error.into_error_data().message));
+    assert_eq!(
+        admitted["card"]["item_keys"],
+        json!(["demo:ONE", "demo:TWO"])
+    );
+}
+
+/// A live run reserves its explicit review directory independently of item ownership.
+#[test]
+fn native_launch_refuses_live_review_directory() {
+    let state = tempfile::tempdir().unwrap();
+    let reviews = state.path().join("reviews");
+    let run = state.path().join("runs/run-held");
+    fs::create_dir_all(&run).unwrap();
+    let saved = json!({"run_id":"run-held","status":"running","role":"implement",
+        "item_key":"demo:OTHER","review_dir":reviews});
+    fs::write(run.join("record.json"), saved.to_string()).unwrap();
+    let args = json!({"prompt":"Plan item: demo:ONE", "card":{
+        "review_dir":state.path().join("./reviews")
+    }});
+    let err = admit_fixture(state.path(), args.as_object().unwrap())
+        .unwrap_err()
+        .into_error_data();
+    assert_eq!(err.data.unwrap()["reason"], "review_dir_in_use");
+    assert!(err.message.contains("is used by live run run-held"));
+    fs::write(
+        run.join("record.json"),
+        json!({ "status":"completed","role":"implement",
+        "review_dir":reviews })
+        .to_string(),
+    )
+    .unwrap();
+    assert!(admit_fixture(state.path(), args.as_object().unwrap()).is_ok());
+}

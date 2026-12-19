@@ -134,6 +134,15 @@ async def exercise(mode):
     loop = asyncio.get_running_loop()
     original_cleanup = tempfile.TemporaryDirectory.cleanup
     original_cancel = service.runner.cancel
+    original_run = subprocess.run
+
+    def run(argv, **kwargs):
+        if argv[:2] != ['plangraph', 'review-cleanup-owner']:
+            return original_run(argv, **kwargs)
+        result = original_run([os.environ['FIXTURE_SPAWND'], *argv[1:]], **kwargs)
+        if result.returncode == 0:
+            result.returncode = int(result.stdout.strip() != b'true')
+        return result
 
     def cleanup(lease):
         if mode.endswith('cancel') and pathlib.Path(lease.name).is_relative_to(service.state):
@@ -166,6 +175,7 @@ async def exercise(mode):
              patch.object(host_ready, 'local_disk_admission', return_value=(None,None))), (
              patch('plangraph.spawner.service.admit_base', return_value=True)), (
              patch('plangraph.fleet_snapshot._projection_binary', return_value=os.environ['FIXTURE_SPAWND'])), (
+             patch.object(subprocess, 'run', run)), (
              patch.object(tempfile.TemporaryDirectory, 'cleanup', cleanup)), (
              patch.object(service.runner, 'cancel', side_effect=cancel_job)), (
              patch.object(resolver, 'host_skip_reason_async', side_effect=available)), (

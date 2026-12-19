@@ -57,6 +57,8 @@ advance this cursor only with a complete page. A failed or discontinuous page
 keeps its last bookmark, and a later read tries again. Remote origin receipts
 remain visible as `unknown` with `owner_freshness: quarantined` until the owner
 answers for the run. A verified terminal owner row removes the active entry.
+The installed `ps` command overlays the owner's live fields on the dispatcher's
+receipt and emits one row per run ID. The receipt keeps the assigned item keys.
 The same refresh supplies installed `wait`, `status` and metadata `result`, as
 well as MCP status and bounded spawn waits. Concurrent readers retry the short
 publication lock within the query budget. A live observation from the same
@@ -64,6 +66,14 @@ generation leaves a settled dispatcher receipt intact. For legacy receipts,
 an owner start after the recorded end can establish a resumed round. A
 dispatcher cancellation remains visible during an owner outage. Wait and
 active PS recognize ended runs with legacy terminal status names.
+
+On Linux, `plangraph_agent_ps` and `pg-spawnd record-recover` reconcile local
+running records when recorded process identities prove the child and supervisor
+have gone. They publish `stalled` with reason `dead_pid` through the lifecycle
+journal. Before reconciliation, MCP status reports `exited` with reason
+`pid_gone` for the same local record. Local admission uses this evidence to
+count available writer places. Remote owners, confinement scopes, and recorded
+survivors keep their own reconciliation authority.
 
 ### B16 bundle replay
 

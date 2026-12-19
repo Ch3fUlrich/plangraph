@@ -252,9 +252,36 @@ The timer reports a verified cycle as `at <main> installed <release>`. If main
 advances during activation, the cycle exits nonzero and reports the newer tip.
 The host keeps the healthy activation and its receipt for the revision it installed.
 
+On Linux, run `pg-spawnd mcp-helper-sweep` to publish
+`mcp-helper-health.json` in the spawner state directory. The sweep counts
+matching helpers and their RSS. It signals a helper when its inherited owner
+record proves the run ended and its original leader has exited. Native writer
+readiness reads the latest published observation.
+
+Fleet launches copy the selected MCP configuration into the private run
+directory when it contains a stdio server. Each stdio server runs in its own
+scope or process group. Closing the transport, exiting the server or ending
+the Fleet run stops the group. The wrapper records its PID and start time so
+the host sweep can verify ownership while the shared Fleet daemon is running.
+Untagged helpers count toward the alarm. Configure exact command tokens with
+`PG_MCP_HELPER_PATTERNS`, a comma-separated list. `PG_MCP_HELPER_LIMIT` and
+`PG_MCP_HELPER_RSS_LIMIT_MIB` default to 128 processes and 8192 MiB total RSS.
+
+Use `pg-spawnd mcp-helper-sweep --test-processes` to sweep test workers and
+test Keeper daemons separately.
+`PG_TEST_PROCESS_PATTERNS` overrides its comma-separated command tokens.
+`test-process-health.json` records the PID, age and working directory of each
+process it signals. The sweep reads standalone affected-test runner receipts
+and verifies the runner's PID and start time before signalling children when
+the runner died before recording its exit.
 
 After fast-forwarding the main checkout, run `host-sync --install-release REPO`
-with the host's shared `CARGO_TARGET_DIR` in the environment. On the first
+with the host's shared `CARGO_TARGET_DIR` in the environment. If activation
+fails while refreshing the registry projections, the release installer reports
+`host registry projection generation failed`. This path captures the Python
+generator's streams and prints stdout only after a successful invocation.
+[Release projection refresh](../../rust/plangraph-cli/src/host_sync_release/projections.rs#L19-L39).
+On the first
 rollout, build the entry point with
 `cargo build --manifest-path REPO/rust/Cargo.toml --release -p plangraph-cli --bin host-sync`.
 The manual installer publishes

@@ -126,6 +126,22 @@ unconditionally under rule D-158 (requiring a UUID or hex id for `--resume`/`-r`
 and no `-n`/`--name`, while keeping `claude -p`/`--print`, `claude --resume`,
 `claude agents` and `claude stop` allowed).
 
+## Fleet daemon ownership
+
+On Linux and WSL, `pg-spawnd session` starts the background launcher in a user
+scope under `app.slice` so a shared daemon started by that launcher survives
+the end of an individual writer or reviewer scope. Without a working user
+systemd manager, the launcher starts a separate POSIX session. Fleet session
+control addresses the session ID, and stdio MCP helpers have their own
+per-session process groups.
+
+Fleet SSH command capture uses file-backed output so a peer holding an
+output descriptor cannot extend the command's wait.
+
+The Rust cancellation bridge prints a boolean stating whether the review
+cleanup task owns completion. The overflow bridge takes a JSON string or
+`null` on stdin and prints the transferred ref or the pinned checkout head.
+
 ## Watchdog writer identity
 
 `pg-spawnd session watchdog-writer-spec WRITER_NAME SESSION_ID CWD` reads the
@@ -154,6 +170,34 @@ Each checked setting must appear once. Interactive roster entries require a live
 process identity before they can block a replacement session.
 If a background launch acknowledges a short job ID and session resolution fails,
 the launcher records that ID and asks Claude to stop the job.
+
+Worker session placement measures CPU load and pressure along with memory and
+available disk. It prefers a host under its `cpu_load_threshold` when there is
+one, with configured host order breaking CPU ties within a placement tier.
+The checkout disk floor is `disk_floor_gb`, in whole GiB, and defaults to 5 GiB.
+An explicit host below the floor returns a disk-specific refusal.
+
+Plain writer briefs include `TEST_AND_BUILD_HOST` when the fleet session
+command starts or resumes a writer. The label comes from the execution host.
+
+## uv in WSL Windows checkouts
+
+For working directories under `/mnt/<drive>/`, the Rust fleet launcher, local
+seats and native writers set `UV_PROJECT_ENVIRONMENT` to a directory under
+`$HOME/.cache/uv-envs/`. The launcher computes the SHA-256 key from the full
+resolved checkout path. Moving a checkout to another drive or directory gives
+it a different cache directory. The native supervisor prepares the cache path
+under the host home and refuses linked components before granting writes to it.
+
+Use `pg-spawnd uv-guard sync` or `pg-spawnd uv-guard run ...` to check the
+project environment before invoking uv. For a Windows checkout,
+`uv_windows_project_environment` means the environment is missing or could
+write into the Windows checkout. `uv_windows_venv_home` means the existing
+`.venv/pyvenv.cfg` could not establish a Windows interpreter home.
+The guard checks uv's working directory and project overrides, including
+`-C`, as well as explicit virtual environment and pip installation targets.
+Pip can still select an interpreter by name or version. The guard refuses
+targets whose parent-directory traversal it cannot resolve.
 
 ## Remote writer checkout identity
 

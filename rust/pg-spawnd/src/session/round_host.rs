@@ -314,9 +314,8 @@ impl LocalHost {
         });
         self.end_session_with(|args| {
             let mut command = Command::new(&bin);
-            command
+            pg_worker_core::host_command::child_stdin(&mut command, None)
                 .args(args)
-                .stdin(Stdio::null())
                 .stdout(Stdio::piped())
                 .stderr(Stdio::piped());
             pg_worker_core::stall::spawn_retrying_with(|| command.spawn(), &mut sleep)

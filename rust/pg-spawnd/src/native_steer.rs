@@ -151,6 +151,28 @@ pub(crate) fn pending(directory: &Path, record: &Value) -> Result<Vec<Message>, 
         .collect())
 }
 
+/// Carry the queue and delivery receipts together so sequence numbers remain stable.
+pub(crate) fn inherit(
+    source: &Path,
+    destination: &Path,
+    prior: &Value,
+    record: &mut Value,
+) -> Result<(), String> {
+    let _lock = lockfile::try_lock(&source.join("steer.lock"))
+        .map_err(|error| error.to_string())?
+        .ok_or("steer queue busy")?;
+    let messages = read_queue(source)?;
+    if !messages.is_empty() {
+        let bytes = serde_json::to_vec(&messages).map_err(|error| error.to_string())?;
+        atomic_write_private(&destination.join("steer.json"), &bytes)
+            .map_err(|error| error.to_string())?;
+        if let Some(delivered) = prior.get("steer_messages") {
+            record["steer_messages"] = delivered.clone();
+        }
+    }
+    Ok(())
+}
+
 pub(crate) fn delivered(record: &mut Value, messages: &[Message]) {
     if messages.is_empty() {
         return;

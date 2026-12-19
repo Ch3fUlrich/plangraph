@@ -308,6 +308,53 @@ fn writer_commits_refuse_staged_whitespace_and_unassigned_items() {
     assert!(accepted.status.success(), "{accepted:?}");
 }
 
+/// A freeze refusal is visible to the writer supervisor until a corrected commit passes.
+#[test]
+fn writer_language_freeze_writes_and_clears_the_resume_receipt() {
+    let dir = repo();
+    let root = dir.path();
+    writer_language::activate_policy(root);
+    assert!(git(root, &["commit", "-m", "base\n\nWriter: codex"])
+        .status
+        .success());
+    let base = String::from_utf8(git(root, &["rev-parse", "HEAD"]).stdout).unwrap();
+    let receipt = root.join("language-refusal.json");
+    let attempt = || {
+        pg_worker_core::git_test_support::command(root)
+            .args([
+                "commit",
+                "-m",
+                "fixture\n\nPlan-Item: plangraph:ASSIGNED\nWriter: codex",
+            ])
+            .env("PG_WRITER_PLAN_ITEMS", "[\"plangraph:ASSIGNED\"]")
+            .env("PG_WRITER_LANGUAGE_BASE", base.trim())
+            .env("PG_WRITER_LANGUAGE_REFUSAL", &receipt)
+            .env("CLASS_SEARCH_BASE", "fixture-ambient-base")
+            .env_remove("PLANGRAPH_SCRUB_WORDS")
+            .output()
+            .unwrap()
+    };
+    std::fs::write(root.join("frozen.py"), "# frozen source\n").unwrap();
+    assert!(git(root, &["add", "frozen.py"]).status.success());
+    let refused = attempt();
+    assert!(!refused.status.success(), "{refused:?}");
+    let saved: String = serde_json::from_slice(&std::fs::read(&receipt).unwrap()).unwrap();
+    assert!(saved.contains("FAIL frozen.py in "), "{saved}");
+    assert!(saved.contains(pg_policy::PYTHON_FREEZE), "{saved}");
+    assert!(
+        saved.contains("Port the capability and its tests to Rust"),
+        "{saved}"
+    );
+    assert!(String::from_utf8_lossy(&refused.stderr).contains(&saved));
+    assert_eq!(git(root, &["rev-parse", "HEAD"]).stdout, base.as_bytes());
+    assert!(git(root, &["rm", "-f", "frozen.py"]).status.success());
+    std::fs::write(root.join("allowed.txt"), "allowed\n").unwrap();
+    assert!(git(root, &["add", "allowed.txt"]).status.success());
+    let accepted = attempt();
+    assert!(accepted.status.success(), "{accepted:?}");
+    assert!(!receipt.exists());
+}
+
 /// The writer's commit goes through the same range validators and staged formatter.
 #[test]
 fn writer_gate_refuses_removed_tests_missing_docs_private_words_and_unformatted_rust() {

@@ -5,6 +5,60 @@ mod test_python;
 
 use serde_json::Value;
 
+#[path = "agy_quota/catalog.rs"]
+mod catalog;
+
+/// The Python planner's D-7192 review pair keeps Muse first through a Gemini quota hit.
+#[test]
+fn python_review_prefers_muse_and_subq_under_d7192() {
+    let output = test_python::command()
+        .env_remove("PLANGRAPH_ROUTE_POLICY")
+        .args([
+            "-c",
+            r#"
+import json
+from plangraph.planner.routing import plan_spawn
+
+def route(limited):
+    def status(key, **scope):
+        return {'state': 'limited' if any(name in key for name in limited) else 'available',
+                'evidence': None}
+    plan = plan_spawn({'estimate_tokens': 1000}, role='review',
+                      writer_families=('gpt',), leg_reader=status,
+                      catalog_rows=(), installed=lambda _: True)
+    return {'first': plan.first_leg.id, 'seats': [leg.id for leg in plan.review_seats],
+            'error': plan.error}
+
+print(json.dumps([route(()), route(('gemini-4-',)),
+                  route(('gemini-4-', 'muse-ember'))]))
+"#,
+        ])
+        .output()
+        .unwrap();
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let routes: Vec<Value> = serde_json::from_slice(&output.stdout).unwrap();
+    assert_eq!(routes.len(), 3);
+    for route in &routes[..2] {
+        assert_eq!(route["first"], "opencode-go-muse-ember");
+        assert_eq!(
+            route["seats"],
+            serde_json::json!(["opencode-go-muse-ember", "opencode-go-subq-savant"])
+        );
+        assert!(route["error"].is_null());
+    }
+    assert_eq!(routes[2]["first"], "opencode-go-subq-savant");
+    assert_eq!(
+        routes[2]["seats"],
+        serde_json::json!(["opencode-go-subq-savant", "opencode-go-deepseek-v4-flash"])
+    );
+    assert!(routes[2]["error"].is_null());
+}
+
+/// A quota refusal for either Antigravity model removes the entire shared pool.
 #[test]
 fn hydrogen_and_argon_share_one_exposed_limit() {
     let state = tempfile::tempdir().unwrap();
@@ -14,6 +68,7 @@ fn hydrogen_and_argon_share_one_exposed_limit() {
         .env("PYTHONPATH", root.join("src"))
         .env("XDG_STATE_HOME", state.path())
         .env("PLANGRAPH_OMNIROUTE_LEG_STATE", "0")
+        .env_remove("PLANGRAPH_ROUTE_POLICY")
         .args([
             "-c",
             r#"
@@ -66,7 +121,7 @@ print(json.dumps(dict(snapshot=snapshot, legacy=legacy_state, gemini_only=gemini
             .map(|leg| leg["model"].as_str().unwrap())
             .collect()
     };
-    // D-6652 / D-7190 / D-7192: the two required OpenCode seats (Muse, SubQ) lead, so a Hydrogen or Argon limit never changes the first leg.
+    // D-7192: a Gemini quota hit leaves the leading Muse seat in place.
     for stage in ["initial", "hydrogen", "argon"] {
         assert_eq!(
             result[stage]["first_leg"]["model"],

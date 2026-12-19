@@ -1,4 +1,13 @@
 use super::*;
+
+/// Both missing and explicitly null admission policy can receive usage evidence.
+#[test]
+fn alpha_regression_seat_usage_accepts_absent_policy() {
+    for mut plan in [json!({}), json!({"seat_admission": null})] {
+        report_usage(&mut plan, &[]);
+        assert_eq!(plan["seat_admission"]["in_use_by_provider"], json!({}));
+    }
+}
 use serde_json::json;
 use std::cell::RefCell;
 
@@ -157,7 +166,7 @@ fn past_the_wait_bound_the_seat_is_refused_not_moved_to_a_sibling_leg() {
     let _full = admit(state.path(), plan(&[HYDROGEN], 1, 600.0), &mut quiet())
         .okay()
         .1;
-    let two = plan(&[HYDROGEN, "agy-gemini-4-argon-low"], 1, 20.0);
+    let two = plan(&[HYDROGEN, "agy-gemini-4-neon-medium"], 1, 20.0);
     let mut waiting = Fake::new(vec![two.clone()], |_| {});
     match admit(state.path(), two, &mut waiting) {
         Err(ToolError::Refused { message, .. }) => {
@@ -174,7 +183,8 @@ fn a_limit_that_leaves_only_sibling_legs_of_the_harness_is_refused() {
         .okay()
         .1;
     // The reroute leads with a sibling agy leg, which is no fallback seat.
-    let sibling = json!({"first_leg": leg("agy-gemini-4-argon-low"), "legs": [leg("agy-gemini-4-argon-low")]});
+    let sibling = leg("agy-gemini-4-neon-medium");
+    let sibling = json!({"first_leg": sibling, "legs": [sibling]});
     let mut waiting = Fake::new(vec![sibling], |_| {});
     match admit(state.path(), plan(&[HYDROGEN], 1, 600.0), &mut waiting) {
         Err(ToolError::Refused { message, .. }) => {
@@ -193,12 +203,12 @@ fn the_agy_cli_selector_keeps_secondary_agy_legs_out_of_the_queue_fallback() {
     // `leg: agy-cli` filters the route to the eligible agy legs before admission.
     let args: crate::placement::Args = serde_json::from_value(json!({"leg": "agy-cli"})).unwrap();
     let routed = json!({"first_leg": leg(HYDROGEN), "legs": [
-        leg(HYDROGEN), leg("agy-gemini-4-argon-medium"), leg("agy-gemini-4-argon-low"),
+        leg(HYDROGEN), leg("agy-gemini-4-neon-medium"), leg("agy-gemini-4-neon-high"),
         leg("opencode-go-deepseek-v4-flash")],
         "seat_admission": {"legs": {HYDROGEN: 1}, "queue_wait_seconds": 0.0}});
     let selected = crate::cli_review::select(&args, routed.to_string()).okay();
     let selected: Value = serde_json::from_str(&selected).unwrap();
-    assert_eq!(selected["legs"].as_array().unwrap().len(), 3);
+    assert_eq!(selected["legs"].as_array().unwrap().len(), 2);
     match admit(state.path(), selected, &mut quiet()) {
         Err(ToolError::Refused { message, .. }) => {
             assert!(message.starts_with("seat_queue_timeout:"), "{message}")
@@ -720,7 +730,7 @@ fn a_route_error_after_the_budget_is_spent_is_a_timeout_not_an_error() {
 #[test]
 fn split_executor_admission_waits_for_a_contended_leg_lock() {
     let state = tempfile::tempdir().unwrap();
-    let dir = slot_dir(state.path(), HYDROGEN);
+    let dir = slots::slot_dir(state.path(), HYDROGEN);
     std::fs::create_dir_all(&dir).unwrap();
     let path = dir.join(LOCK_NAME);
     let mut held = pg_worker_core::lockfile::try_lock(&path).unwrap();
@@ -744,4 +754,26 @@ fn split_executor_admission_waits_for_a_contended_leg_lock() {
     let message = error.into_error_data().message;
     assert!(message.starts_with("seat_queue_timeout:"), "{message}");
     assert!((ports.now() - 1002.0).abs() < 0.000_001);
+}
+
+/// Releasing a contended lock at the deadline does not give the expired seat a slot.
+#[test]
+fn split_executor_admission_refuses_a_lock_released_at_the_deadline() {
+    let state = tempfile::tempdir().unwrap();
+    let dir = slots::slot_dir(state.path(), HYDROGEN);
+    std::fs::create_dir_all(&dir).unwrap();
+    let mut held = pg_worker_core::lockfile::try_lock(&dir.join(LOCK_NAME)).unwrap();
+    let waited = |now| Duration::from_secs_f64(now - 1000.0);
+    let mut ports = Fake::new(vec![], |now| {
+        if waited(now) >= Duration::from_secs(2) {
+            held.take();
+        }
+    });
+    let error = admit(state.path(), plan(&[HYDROGEN], 1, 2.0), &mut ports)
+        .err()
+        .expect("the admission deadline must take precedence");
+    assert!(is_queue_refusal(&error));
+    assert_eq!(waited(ports.now()), Duration::from_secs(2));
+    drop(ports);
+    assert!(held.is_none());
 }

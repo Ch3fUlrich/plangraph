@@ -545,7 +545,7 @@ fn review_route_mimo_not_served_on_host_advances_to_next_seat() {
         "card":{"estimate_tokens":1000,"diff_ref":{"repo":dir.0,"base":refs["base_sha"],"head":refs["head_sha"]}}});
     std::fs::write(dir.join("args"), args.to_string()).unwrap();
     let mimo = json!({"id":"mimo-v2.6-pro","model":"mimo/mimo-v2.6-pro","harness":"opencode","family":"mimo","tool_mode":"inline-only"});
-    let next = json!({"id":"next","model":"fixture/next","harness":"opencode","family":"deepseek","tool_mode":"tools"});
+    let next = json!({"id":"next","model":"fixture/next","harness":"claude","family":"deepseek","tool_mode":"tools"});
     let plan = json!({"first_leg":mimo,"legs":[mimo,next],"skipped":[],
         "seat_admission":{"legs":{"mimo-v2.6-pro":1,"next":1}}});
     std::fs::write(dir.join("plan"), plan.to_string()).unwrap();

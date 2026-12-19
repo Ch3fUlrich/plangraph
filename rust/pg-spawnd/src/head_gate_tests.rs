@@ -2,6 +2,79 @@ use super::*;
 use pg_worker_core::git_test_support;
 use serde_json::Value;
 
+#[test]
+fn resumed_push_checks_new_trailers_above_the_remote_destination() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path();
+    git(root, &["init", "-q", "--bare", "origin.git"]);
+    git(root, &["clone", "-q", "origin.git", "writer"]);
+    let cwd = root.join("writer");
+    git(&cwd, &["commit", "--allow-empty", "-qm", "base"]);
+    let base = git(&cwd, &["rev-parse", "HEAD"]);
+    let target = "refs/heads/lane/fixture";
+    let tracking = "refs/remotes/origin/lane/fixture";
+    let keys = ["demo:ASSIGNED".to_owned()];
+    let commit = |key: &str| {
+        git(
+            &cwd,
+            &[
+                "commit",
+                "--allow-empty",
+                "-qm",
+                &format!("fixture\n\nPlan-Item: {key}"),
+            ],
+        );
+        git(&cwd, &["rev-parse", "HEAD"])
+    };
+    let check = |head: &str| {
+        run_for_push_with(
+            &Gate {
+                cwd: &cwd,
+                base: &base,
+                head,
+                keys: &keys,
+                words: None,
+            },
+            Some(target),
+            |program| {
+                assert_eq!(program, "git");
+                git_test_support::command(&cwd)
+            },
+            |_| Ok(None),
+        )
+    };
+
+    // Git reports a ref that only shares the requested suffix, even before the lane exists.
+    git(
+        &cwd,
+        &[
+            "push",
+            "-q",
+            "origin",
+            &format!("{base}:refs/heads/other/{target}"),
+        ],
+    );
+    let published = commit("demo:OTHER");
+    assert!(check(&published)
+        .unwrap_err()
+        .contains("Plan-Item outside writer brief: demo:OTHER"));
+    git(
+        &cwd,
+        &["push", "-q", "origin", &format!("{published}:{target}")],
+    );
+    git(&cwd, &["update-ref", tracking, &base]);
+
+    let head = commit("demo:ASSIGNED");
+    check(&head).unwrap();
+    git(&cwd, &["push", "-q", "origin", &format!("{head}:{target}")]);
+    assert_eq!(git(&root.join("origin.git"), &["rev-parse", target]), head);
+
+    let wrong = commit("demo:NEW-OTHER");
+    assert!(check(&wrong)
+        .unwrap_err()
+        .contains("Plan-Item outside writer brief: demo:NEW-OTHER"));
+}
+
 /// The policy gate can run even when the Python wrapper cannot use the installed CI CLI.
 #[cfg(unix)]
 #[test]
@@ -106,12 +179,8 @@ fn head_gate_runs_checkout_policy_without_bootstrapping_the_ci_cli() {
     assert_eq!(leases.get(), 1);
     assert_eq!(checks[0].label, "check-changelog-docs");
     assert_eq!(checks[1].label, "check-new-code-lang");
-    assert!(
-        log.contains(&format!(
-            "--check-changelog-docs --base {base} --head {base}"
-        )),
-        "{log}"
-    );
+    let docs_command = format!("--check-changelog-docs --base {base} --head {base}");
+    assert!(log.lines().any(|line| line == docs_command), "{log}");
 }
 
 fn git(dir: &Path, args: &[&str]) -> String {
@@ -198,4 +267,77 @@ fn head_gate_cli_writes_record_and_returns_nonzero() {
     );
     assert_eq!(diagnostic["head"], head);
     assert_eq!(diagnostic["ok"], false);
+}
+
+/// The admitted base retains docs obligations even when the default ref has advanced.
+#[test]
+fn head_gate_checks_stale_docs_map_at_the_admitted_base() {
+    let sources = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+    let built;
+    let policy = crate::test_python::cargo_binary("pg-policy");
+    let policy = match policy.as_deref() {
+        Some(policy) => policy,
+        None => {
+            built = policy_binary::build(&mut Command::new(env!("CARGO")), &sources)
+                .expect("build pg-policy for the temporary repository");
+            built.as_ref()
+        }
+    };
+    let dir = tempfile::tempdir().unwrap();
+    let cwd = dir.path();
+    let write = |path, contents| std::fs::write(cwd.join(path), contents).unwrap();
+    git(cwd, &["init", "-q"]);
+    write(".docs-map", "source.txt -> docs/SPAWNER.md\n");
+    git(cwd, &["add", "."]);
+    git(cwd, &["commit", "-qm", "admitted base"]);
+    let base = git(cwd, &["rev-parse", "HEAD"]);
+    write(".docs-map", "# retired rule\n");
+    git(cwd, &["commit", "-qam", "retire rule"]);
+    git(cwd, &["update-ref", "refs/remotes/origin/main", "HEAD"]);
+    write("source.txt", "changed\n");
+    git(cwd, &["add", "source.txt"]);
+    git(
+        cwd,
+        &["commit", "-qm", "change\n\nChangelog: skip (fixture)"],
+    );
+
+    std::fs::create_dir(cwd.join("tools")).unwrap();
+    write(
+        "tools/check_changelog_docs.py",
+        include_str!("../../../tools/check_changelog_docs.py"),
+    );
+    let check = || {
+        run_with(
+            &Gate {
+                cwd,
+                base: &base,
+                head: &git(cwd, &["rev-parse", "HEAD"]),
+                keys: &[],
+                words: None,
+            },
+            |program| {
+                if matches!(program, "python3" | "python") {
+                    let mut command = crate::test_python::command();
+                    command
+                        .env_remove("CHANGELOG_BASE")
+                        .env("PG_POLICY_BIN", policy);
+                    command
+                } else {
+                    Command::new(program)
+                }
+            },
+            |_| Ok(None),
+        )
+    };
+    let error = check().unwrap_err();
+    assert!(
+        error.contains("source.txt") && error.contains("docs/SPAWNER.md"),
+        "{error}"
+    );
+
+    std::fs::create_dir_all(cwd.join("docs/spawner")).unwrap();
+    write("docs/spawner/FIXTURE.md", "document the change\n");
+    git(cwd, &["add", "docs"]);
+    git(cwd, &["commit", "-qm", "document"]);
+    assert!(check().is_ok());
 }

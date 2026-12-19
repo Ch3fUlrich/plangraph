@@ -1,15 +1,73 @@
 //! Review placement from the three-host registry and review bundles on the receiving host.
 
 use crate::test_python;
+use serde_json::json;
+use std::{env, fs, path::PathBuf};
+
+/// Write the validated host and readiness inputs for the Python placement boundary fixture.
+#[test]
+fn write_review_placement_inputs() {
+    let Some(root) = env::var_os("PG_FIXTURE_REVIEW_ROOT").map(PathBuf::from) else {
+        return;
+    };
+    let config = root.join("config/plangraph");
+    let ready = root.join(".local/state/plangraph/host-ready");
+    fs::create_dir_all(&config).unwrap();
+    fs::create_dir_all(&ready).unwrap();
+    let hosts: Vec<_> = [
+        ("local", 30000, 3000),
+        ("worker", 19000, 12000),
+        ("windows-hop", 15000, 4000),
+    ]
+    .into_iter()
+    .map(|(name, free, floor)| {
+        let local = name == "local";
+        let checkout = if local {
+            root.join("public")
+        } else {
+            PathBuf::from("/repo").join(name)
+        };
+        let mut entry = json!({"id":name, "transport":if local { "local" } else { "ssh" },
+            "os":"linux", "placement_fallback":local, "state_dir":"/state",
+            "roles":["implement","review"], "remote_placement":true,
+            "repos":{"plangraph":{"root":checkout}}, "caps":{"mem_floor_mb":floor},
+            "warmup":{"ramp_mb":{"implement":1024,"review":512}}});
+        if !local {
+            entry["ssh_target"] = json!(name);
+        }
+        if name == "windows-hop" {
+            entry["wsl_distro"] = json!("Ubuntu");
+        }
+        let row = json!({"host":name,"mem_available_mb":free,"live_runs":0,
+            "disk_free_gb":20,"ok":true,"checked_at":chrono::Utc::now().to_rfc3339()});
+        fs::write(ready.join(format!("{name}.json")), row.to_string()).unwrap();
+        entry
+    })
+    .collect();
+    fs::write(
+        config.join("hosts.json"),
+        json!({"version":1,"self":"local",
+        "hosts":hosts,"public_repos":["plangraph"]})
+        .to_string(),
+    )
+    .unwrap();
+    fs::write(
+        config.join("overflow-hosts.json"),
+        json!({"hosts":{"unregistered":{}}}).to_string(),
+    )
+    .unwrap();
+}
 
 #[test]
 fn registry_places_a_review_without_cwd_and_records_the_memory_reason() {
     let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
-    let output = test_python::command()
+    let mut python = test_python::command();
+    test_python::use_cargo_binary(&mut python, "pg-spawnd");
+    let output = python
         .current_dir(&root)
+        .env("PG_FIXTURE_RUST_HARNESS", env::current_exe().unwrap())
         .env("PYTHONPATH", root.join("src"))
         .args(["-c", r#"
-from datetime import datetime, timezone
 import json, os, pathlib, tempfile
 from unittest.mock import patch
 from plangraph.spawner import overflow, seat_spawn, host_ready
@@ -18,23 +76,8 @@ from plangraph.spawner.service import SpawnService
 with tempfile.TemporaryDirectory() as directory:
     root = pathlib.Path(directory)
     config = root / 'config' / 'plangraph'
-    config.mkdir(parents=True)
-    ready = root / '.local/state/plangraph/host-ready'
-    ready.mkdir(parents=True)
     checkout = str(root / 'public')
-    hosts = []
-    for name, free, floor in [('local', 30000, 3000), ('worker', 19000, 12000), ('windows-hop', 15000, 4000)]:
-        hosts.append(dict(id=name, transport='local' if name == 'local' else 'ssh', os='linux',
-            placement_fallback=name == 'local', state_dir='/state', roles=['implement', 'review'],
-            repos={'plangraph': {'root': checkout if name == 'local' else '/repo/' + name}},
-            remote_placement=True, caps={'mem_floor_mb': floor}, warmup={'ramp_mb': {'implement': 1024, 'review': 512}}))
-        row = dict(host=name, mem_available_mb=free, live_runs=0, disk_free_gb=20,
-                   ok=True, checked_at=datetime.now(timezone.utc).isoformat())
-        (ready / (name + '.json')).write_text(json.dumps(row))
-    hosts[2]['wsl_distro'] = 'Ubuntu'
-    (config / 'hosts.json').write_text(json.dumps(dict(version=1, self='local',
-        hosts=hosts, public_repos=['plangraph'])))
-    (config / 'overflow-hosts.json').write_text(json.dumps({'hosts': {'unregistered': {}}}))
+    __import__('subprocess').run([os.environ['PG_FIXTURE_RUST_HARNESS'], '--exact', 'native_writer::tests::placement::write_review_placement_inputs'], env=dict(os.environ, PG_FIXTURE_REVIEW_ROOT=directory), check=True)
     run = dict(run_id='run-review', role='review', status='running')
     with patch.dict(os.environ, HOME=directory, USERPROFILE=directory, XDG_CONFIG_HOME=str(config.parent),
                     PLANGRAPH_HOST_NAME='local'), patch.object(seat_spawn, 'resources', return_value=(0, 30000)), (
@@ -65,6 +108,7 @@ fn repository_review_overflow_launches_at_the_unpublished_head() {
     let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
     let folder = tempfile::tempdir().unwrap();
     let mut python = test_python::command();
+    assert!(test_python::use_cargo_binary(&mut python, "pg-spawnd"));
     let executable = python.get_program().to_string_lossy();
     let script = r#"from pathlib import Path
 import asyncio, json, os, subprocess, sys

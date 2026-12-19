@@ -41,8 +41,16 @@ impl Arguments {
                 _ => {
                     let key = arg.strip_prefix("--").filter(|key| {
                         METADATA.contains(key)
-                            || ["mcp", "parent", "ctx-guard", "session"].contains(key)
+                            || ["mcp", "parent", "ctx-guard", "session", "lane-override"]
+                                .contains(key)
                     });
+                    if key == Some("lane-override")
+                        && iter
+                            .peek()
+                            .is_none_or(|(_, reason)| reason.starts_with("--"))
+                    {
+                        return Err(ParseError::Usage);
+                    }
                     match (key, iter.peek()) {
                         (Some(key), Some(_)) => {
                             options.insert(key.to_owned(), iter.next().unwrap().1);
@@ -79,6 +87,11 @@ impl Arguments {
             guard,
             options,
         })
+    }
+
+    /// Use a destination-owned value for a transport-supplied option.
+    pub(super) fn set_option(&mut self, key: &str, value: &str) {
+        self.options.insert(key.into(), value.into());
     }
 
     pub fn option(&self, key: &str) -> Option<&str> {
@@ -128,7 +141,8 @@ State dir: $ROUTING_STATE_DIR, else ~/.local/state/routing.
 S3 optional metadata flags: --owner, --card (or --track), --host, --reason,
 --cap and --handoff. Role/effort use the existing positional arguments. Metadata
 is saved in private role and per-session launch specs and inherited on --respawn;
-explicit flags override it. For coexisting same-role seats, select the saved counter
+explicit flags override it. A writer can supply a Keeper lane exception with --lane-override REASON.
+For coexisting same-role seats, select the saved counter
 name with --session <name> (or the positional name) on --respawn. Legacy respawns
 with missing metadata warn rather than stopping the watchdog under enforcement.
 ops/fleet-launch-policy.json selects enforcement and the state-relative ledger.

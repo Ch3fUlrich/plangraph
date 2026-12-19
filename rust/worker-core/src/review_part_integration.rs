@@ -212,6 +212,21 @@ pub fn add_integration_parts(
             }
         }
     }
+    if edges.is_empty() {
+        edges.extend(
+            files
+                .iter()
+                .flat_map(|file| &file.paths)
+                .filter(|path| scope.is_none_or(|scope| scope.contains(path)))
+                .map(|path| {
+                    (
+                        path.clone(),
+                        path.clone(),
+                        format!("Check how {path} fits the other files in the comparison"),
+                    )
+                }),
+        );
+    }
     let edges: Vec<_> = edges.into_iter().collect();
     {
         let imports = |path: &str| {

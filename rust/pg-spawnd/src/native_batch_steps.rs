@@ -1,5 +1,7 @@
 //! Bind the binary's batch command to an admitted native run under its supervisor lock.
-use super::{batch_services::Services, batch_steps_actions::Actions, commands, output, Host};
+use super::{
+    batch_services::Services, batch_steps_actions::Actions, commands, output, Driver, Host,
+};
 use pg_spawnd::batch_steps_cli::{self, Admitted, Args};
 use pg_worker_core::run::record::{run_dir, valid_run_id};
 use serde_json::{json, Value};
@@ -113,9 +115,15 @@ fn admit(args: &Args) -> Result<(Admitted, Actions), String> {
         return Err(outside.into());
     }
     let path = directory.join("record.json");
-    let owner = crate::writer_control::supervisor_guard(&path)?;
+    let mut owner = crate::writer_control::supervisor_guard(&path)?;
     let request = commands::read_record(&args.request)?;
     let mut record = commands::read_record(&path)?;
+    if let Some(reason) = record["gitconfig_gate_failure"].as_str() {
+        return Err(reason.to_owned());
+    }
+    if record["batch_steps_file"].is_null() {
+        crate::writer_control::require_clear_recovery(&record)?;
+    }
     validate_identity(&request, &record, id, args, &path)?;
 
     let card = &request["card"];
@@ -181,9 +189,12 @@ fn admit(args: &Args) -> Result<(Admitted, Actions), String> {
     let worktree = if resume {
         Path::new(text(&record, "cwd")?).to_path_buf()
     } else {
-        pg_worker_core::work_disks::worktree_disk()
-            .map_err(|error| error.to_string())?
-            .map_or_else(|| directory.join("worktree"), |(root, _)| root.join(id))
+        pg_worker_core::work_disks::repository_directory(
+            &args.repo,
+            pg_worker_core::work_disks::CheckoutKind::Runs,
+        )
+        .map_err(|error| error.to_string())?
+        .map_or_else(|| directory.join("worktree"), |root| root.join(id))
     };
     let placement = commands::cargo_admission(
         if resume {
@@ -195,11 +206,23 @@ fn admit(args: &Args) -> Result<(Admitted, Actions), String> {
         &record,
     )?;
     record["cargo_build"] = json!(placement);
+    owner.bind_worktree(&worktree)?;
     record["cwd"] = json!(worktree);
     record["review_dir"] = json!(directory.join("reviews"));
     pg_spawnd::lane_guard::publish_marker(&request, &mut record);
     let mut host = Host::from_request(&request, &record, path)?;
-    host.configure(&request)?;
+    if !resume {
+        record
+            .as_object_mut()
+            .expect("native batch record")
+            .remove("review_python");
+    }
+    host.configure_for_run(&request, &mut record)?;
+    if !resume && record["round_cause"].is_null() {
+        let admission = crate::native_writer::rounds::admit(&state, &request, &mut record)?;
+        host.save(&record)?;
+        drop(admission);
+    }
     let adoption = request
         .get("batch_claims")
         .map(|value| serde_json::from_value(value.clone()))
@@ -217,7 +240,9 @@ fn admit(args: &Args) -> Result<(Admitted, Actions), String> {
         train: args.train_join_command.clone(),
         adoption,
     };
-    let actions = Actions::new(host, record, services, args, format!("lane/{branch}"));
+    let (owner, checkout) = owner.into_locks();
+    let mut actions = Actions::new(host, record, services, args, format!("lane/{branch}"));
+    actions._checkout_owner = checkout;
     Ok((
         Admitted {
             repo_slug: repo,

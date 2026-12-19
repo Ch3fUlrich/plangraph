@@ -55,6 +55,12 @@ pub(crate) fn snapshot(check_sandbox: bool) -> Result<Value, String> {
     let codex = crate::native_writer_tool::resolve(path.as_ref(), &cwd)?;
     tools["codex"] = json!(codex);
     let mut report = json!({"tool_path":path, "resolved_tools":tools});
+    #[cfg(target_os = "linux")]
+    if let Ok(state) = crate::state::resolve_state(None, |key| std::env::var_os(key)) {
+        if let Some(helpers) = crate::mcp_helpers::latest(&state) {
+            report["mcp_helpers"] = helpers;
+        }
+    }
     if check_sandbox {
         let result = (|| {
             let scratch = tempfile::tempdir()?;

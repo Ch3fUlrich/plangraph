@@ -3,6 +3,7 @@ use pg_spawnd::external_run::Registered;
 use pg_worker_core::{
     cargo_build_target::{self, Placement, PIN_ENV},
     cargo_cache,
+    host_command::child_stdin,
 };
 use serde_json::json;
 use std::{
@@ -137,7 +138,7 @@ fn start_unit(
             ))
             .arg(format!("--setenv={PIN_ENV}={encoded}"));
     }
-    let status = unit_command
+    let status = child_stdin(&mut unit_command, None)
         .arg("--")
         .arg(launcher)
         .args(["hand-run", "--unit-child"])
@@ -235,7 +236,7 @@ fn run_registered(command: &mut Command, role: &str) -> io::Result<ExitStatus> {
             "item_key":env::var("PLANGRAPH_SPAWN_ITEM").ok(),
         }),
     )?;
-    let mut child = match command.spawn() {
+    let mut child = match child_stdin(command, None).spawn() {
         Ok(child) => child,
         Err(error) => {
             let code = if error.kind() == io::ErrorKind::NotFound {
@@ -265,4 +266,46 @@ fn run_registered(command: &mut Command, role: &str) -> io::Result<ExitStatus> {
         eprintln!("hand-run: lifecycle publication failed for {run_id}: {error}");
     }
     Ok(exit)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::process::Stdio;
+
+    /// Neither hand-launched role can read the caller's input.
+    #[test]
+    fn hand_run_child_gets_eof_immediately() {
+        const CHILD: &str = "PG_HAND_STDIN_TEST_CHILD";
+        if env::var_os(CHILD).is_some() {
+            for role in ["implement", "review"] {
+                let mut command = Command::new("/bin/sh");
+                command.args(["-c", "! IFS= read -r line"]);
+                assert!(
+                    run_registered(&mut command, role).unwrap().success(),
+                    "{role}"
+                );
+            }
+            return;
+        }
+        let temp = tempfile::tempdir().unwrap();
+        let input = temp.path().join("input");
+        fs::write(&input, "input reserved for the caller\n").unwrap();
+        let output = Command::new(env::current_exe().unwrap())
+            .args([
+                "--exact",
+                "hand_run::tests::hand_run_child_gets_eof_immediately",
+            ])
+            .env(CHILD, "1")
+            .env("PLANGRAPH_SPAWN_STATE", temp.path().join("state"))
+            .stdin(Stdio::from(fs::File::open(input).unwrap()))
+            .output()
+            .unwrap();
+        assert!(
+            output.status.success(),
+            "{}",
+            String::from_utf8_lossy(&output.stdout)
+        );
+        assert!(String::from_utf8_lossy(&output.stdout).contains("running 1 test"));
+    }
 }

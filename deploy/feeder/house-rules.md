@@ -1,6 +1,7 @@
 Native writer rules: implement in Rust with Rust tests. No new Python, shell or
 Node source files or additions to tools/new_code_allowlist.txt without an operator
-D-id. Fixes inside existing Python files remain allowed until their port.
+D-id. For a Python fix, port the capability and its tests to Rust, switch callers
+and delete the old implementation and tests.
 Use repository hooks as installed; never bypass hooks or change git config (D-5969).
 Never push. Commit your work before the final review.
 Run the relevant Rust tests, clippy with -D warnings and fmt --check, then the

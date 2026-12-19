@@ -6,6 +6,63 @@ mod test_python;
 use serde_json::{json, Value};
 use std::{fs, path::Path, process::Command};
 
+/// Placement and target capacity both refuse a batch held by another live writer.
+#[test]
+fn native_batch_policy_refuses_an_occupied_card_before_capacity_counting() {
+    use std::{io::Write, process::Stdio};
+
+    let state = tempfile::tempdir().unwrap();
+    let dir = state.path().join("runs/run-live");
+    fs::create_dir_all(&dir).unwrap();
+    let held = json!({"run_id":"run-live","run_kind":"native-codex","role":"implement",
+        "status":"running","item_keys":["demo:HELD"],"push_ref":"refs/heads/lane/held"});
+    fs::write(dir.join("record.json"), held.to_string()).unwrap();
+    let policy = |action: &str, key: &str, reference: &str| {
+        let request = json!({"state":state.path(),"places":3,
+            "card":{"lane_admitted":true,"item_keys":[key],"push_ref":reference}});
+        let mut child = Command::new(env!("CARGO_BIN_EXE_pg-spawnd"))
+            .args(["native-writer-policy", action])
+            .env("PLANGRAPH_SPAWN_STATE", state.path())
+            .env_remove("PLANGRAPH_SPAWN_ITEM")
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .spawn()
+            .unwrap();
+        child
+            .stdin
+            .take()
+            .unwrap()
+            .write_all(request.to_string().as_bytes())
+            .unwrap();
+        child.wait_with_output().unwrap()
+    };
+    let reason = "duplicate_batch: run-live";
+    for (key, reference) in [
+        ("demo:HELD", "refs/heads/lane/free"),
+        ("demo:FREE", "refs/heads/lane/held"),
+    ] {
+        let duplicate = policy("duplicate-batch", key, reference);
+        assert!(duplicate.status.success(), "{duplicate:?}");
+        assert_eq!(
+            serde_json::from_slice::<Value>(&duplicate.stdout).unwrap(),
+            json!({"admitted":false,"error":reason})
+        );
+        let capacity = policy("capacity", key, reference);
+        assert!(!capacity.status.success(), "{capacity:?}");
+        assert!(
+            String::from_utf8_lossy(&capacity.stderr).contains(reason),
+            "{capacity:?}"
+        );
+    }
+    let free = policy("duplicate-batch", "demo:FREE", "refs/heads/lane/free");
+    assert!(free.status.success(), "{free:?}");
+    assert_eq!(
+        serde_json::from_slice::<Value>(&free.stdout).unwrap(),
+        json!({"admitted":true})
+    );
+}
+
 fn writer(state: &Path, id: &str, host: &str, started: i64, status: &str) {
     let path = state.join("runs").join(id);
     fs::create_dir_all(&path).unwrap();

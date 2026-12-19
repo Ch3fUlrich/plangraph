@@ -16,6 +16,16 @@ struct Snapshot {
     bytes: Option<Vec<u8>>,
 }
 
+#[path = "gitconfig_guard_turn.rs"]
+pub(crate) mod turn;
+
+impl Snapshot {
+    /// Detect an altered, missing or redirected config file.
+    fn changed(&self) -> bool {
+        safe(&self.path).is_err() || optional(&self.path).ok().as_ref() != Some(&self.bytes)
+    }
+}
+
 pub(crate) fn writer_role(role: &serde_json::Value) -> bool {
     use pg_worker_core::hosts::Role;
     // Only known read-only roles may opt out; new or malformed roles fail closed.
@@ -116,7 +126,20 @@ fn same_resolved_path(left: &Path, right: &Path) -> bool {
     }
 }
 
+/// Save a private snapshot for the routed writer's terminal guard.
 pub(crate) fn capture(cwd: &Path, run_dir: &Path) -> io::Result<bool> {
+    let snapshots = snapshots(cwd)?;
+    if snapshots.is_empty() {
+        return Ok(false);
+    }
+    let bytes = serde_json::to_vec(&snapshots)
+        .map_err(|_| io::Error::other("cannot encode gitconfig snapshot"))?;
+    durable(&sidecar(run_dir), &bytes)?;
+    Ok(true)
+}
+
+/// Read the config files of this checkout and verify its link to the shared repository.
+fn snapshots(cwd: &Path) -> io::Result<Vec<Snapshot>> {
     let cwd = fs::canonicalize(cwd)?;
     let dot = cwd.join(".git");
     safe(&dot)?;
@@ -173,14 +196,14 @@ pub(crate) fn capture(cwd: &Path, run_dir: &Path) -> io::Result<bool> {
         }
         paths.push(gitdir.join("config"));
     } else {
-        return Ok(false);
+        return Ok(Vec::new());
     }
     let worktree_paths: Vec<_> = paths
         .iter()
         .map(|p| p.with_file_name("config.worktree"))
         .collect();
     paths.extend(worktree_paths);
-    let snapshots = paths
+    paths
         .into_iter()
         .map(|path| {
             safe(&path)?;
@@ -189,11 +212,7 @@ pub(crate) fn capture(cwd: &Path, run_dir: &Path) -> io::Result<bool> {
                 path,
             })
         })
-        .collect::<io::Result<Vec<_>>>()?;
-    let bytes = serde_json::to_vec(&snapshots)
-        .map_err(|_| io::Error::other("cannot encode gitconfig snapshot"))?;
-    durable(&sidecar(run_dir), &bytes)?;
-    Ok(true)
+        .collect()
 }
 
 fn sidecar(run_dir: &Path) -> PathBuf {
@@ -258,9 +277,7 @@ pub(crate) fn enforce(
         .as_ref()
         .map(|s| {
             s.iter()
-                .filter(|s| {
-                    safe(&s.path).is_err() || optional(&s.path).ok().as_ref() != Some(&s.bytes)
-                })
+                .filter(|s| s.changed())
                 .map(|s| s.path.clone())
                 .collect()
         })

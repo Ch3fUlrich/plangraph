@@ -184,6 +184,13 @@ enum ReceiptOutcome {
         step_index: usize,
         reason: String,
     },
+    ReviewDeferred {
+        head: String,
+        stamp: String,
+        step_index: usize,
+        attempt: u32,
+        cause: pg_worker_core::batch_steps::ReviewRouteCause,
+    },
     FixRoundsExhausted {
         rounds: u32,
     },
@@ -203,6 +210,22 @@ impl ReceiptOutcome {
         match outcome {
             Outcome::Joined { train, manifest } => (0, Self::Joined { train, manifest }),
             Outcome::CiRed { head, pr } => (3, Self::CiRed { head, pr }),
+            Outcome::ReviewDeferred {
+                head,
+                stamp,
+                step_index,
+                attempt,
+                cause,
+            } => (
+                pg_worker_core::run::record::REVIEW_UNSEATED_EXIT,
+                Self::ReviewDeferred {
+                    head,
+                    stamp,
+                    step_index,
+                    attempt,
+                    cause,
+                },
+            ),
             Outcome::Failed {
                 step,
                 step_index,
@@ -291,12 +314,19 @@ fn run<A: StepActions>(
     };
     let files = state::Files::open(&args).map_err(Refusal::Binding)?;
     let (admitted, mut actions) = admit(&args).map_err(Refusal::Binding)?;
-    let (mut runner, mut sink) = files
-        .open_runner(&args, &admitted, limits)
+    let (mut runner, mut sink, recovered) = files
+        .open_runner(&args, &admitted, limits, &mut actions, clock)
         .map_err(Refusal::Binding)?;
     actions.restore(runner.steps()).map_err(Refusal::Binding)?;
-    let (code, outcome) = ReceiptOutcome::report(runner.run(&mut actions, &mut sink, clock));
-    actions.finish(code).map_err(Refusal::Output)?;
+    let outcome = if recovered {
+        runner
+            .deferred_outcome()
+            .expect("verified deferred checkpoint")
+    } else {
+        runner.run(&mut actions, &mut sink, clock)
+    };
+    let (code, outcome) = ReceiptOutcome::report(outcome);
+    let code = actions.finish(code).map_err(Refusal::Output)?;
     let receipt = Receipt {
         batch_key: &args.batch_key,
         steps: &sink.log.path,

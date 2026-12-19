@@ -41,11 +41,11 @@ pub(crate) fn start(
         return;
     }
     let leg = &route["first_leg"];
-    let leg_id = leg["id"].as_str().unwrap_or("");
-    if leg["tool_mode"] != "tools" || !route["seat_admission"]["legs"][leg_id].is_number() {
+    if leg["tool_mode"] != "tools" {
         return;
     }
-    let Ok(slot) = crate::seat_admission::reserve_now(state, leg, &route["seat_admission"]) else {
+    let Ok(Some(slot)) = crate::seat_admission::reserve_now(state, leg, &route["seat_admission"])
+    else {
         return;
     };
     if atomic_write_private(
@@ -71,12 +71,10 @@ pub(crate) fn start(
     );
     shadow.insert("no_fallthrough".into(), json!(true));
     shadow.insert("wait_seconds".into(), json!(3600));
-    if let Some(slot) = &slot {
-        shadow.insert(
-            crate::seat_admission::TOKEN_FIELD.into(),
-            json!(slot.token()),
-        );
-    }
+    shadow.insert(
+        crate::seat_admission::TOKEN_FIELD.into(),
+        json!(slot.token()),
+    );
     let runs = Runs {
         supervisor: runs.supervisor.clone(),
         jobs: runs.jobs.clone(),

@@ -156,7 +156,7 @@ fn review_resources_survive_until_group_exit(
             state.path(),
             &run_id,
             "fixture",
-            json!({"role":"review", "cwd":state.path(),
+            json!({"role":"review", "cwd":state.path(), "reviewer":"previous-gpt",
                   "attempts":[{"leg":previous,"status":"failed"}]}),
             Status::Running,
         )
@@ -189,6 +189,7 @@ fn review_resources_survive_until_group_exit(
                 Some(crate::cli_review::Dispatch {
                     head,
                     binding: None,
+                    base: None,
                 }),
                 None,
             ),
@@ -197,6 +198,7 @@ fn review_resources_survive_until_group_exit(
             &mut None,
         )
         .unwrap_or_else(|error| panic!("{}", error.into_error_data().message));
+        assert!(record.to_value()["reviewer"].is_null());
         // The public supervisor starter initializes a record. Carry forward the
         // attempt rows that advance normally hands to the running supervisor.
         spec.base.insert("role".into(), json!("review"));

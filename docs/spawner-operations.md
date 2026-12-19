@@ -89,6 +89,11 @@ the remaining review budget. Invalid, empty or oversized diffs still refuse.
 Gemini Flash models are retired by operator order (2026-11-14); requests fail
 with `gemini_flash_retired` and name `agy-gemini-4-hydrogen` as replacement.
 D-5903 enables Hydrogen high for implement and medium for read-only tools review (agy plan mode); both remain unwitnessed.
+
+For Gemini, the Rust `agy-cli` selector accepts `gemini-4-hydrogen-high`,
+and `gemini-4-neon-high` when the planner returns them. D-6957 holds Neon medium for cost.
+It filters Argon and Carbon from the candidates before seat admission.
+
 After changing server source or configured environment forwarding, reconnect the
 MCP client before treating a live review as validation of the update. A fresh
 stdio test server and a previously connected client can be running different
@@ -96,6 +101,14 @@ versions of the same source. A dry run is never a completed review; inspect the
 terminal result, exit code, verdict and served-model witness separately. Gateway
 review witnessing needs `PLANGRAPH_GATEWAY_LOG_TOKEN` in the MCP server environment;
 the management token must not be forwarded to the reviewer child.
+
+A pinned Claude seat must report the dispatched `HEAD:` and a recognized
+`VERDICT:` in its final answer. The dispatcher resolves the first valid
+commit ID from the saved binding and the card's diff reference. A clean process exit without that pair records
+`no_verdict` and retries the same leg once. The terminal status is `failed`
+with exit code 6 if the retry also returns without the pair.
+The status receipt shows `served_model_mismatch` when the reported Claude
+model differs from the requested model.
 
 #### Available MCP Tools
 

@@ -29,7 +29,8 @@ const TIMEOUT: Duration = Duration::from_secs(20);
 pub(crate) fn enabled(env: Option<&str>, config: &Value) -> bool {
     env.or_else(|| config["og_memory_legs"].as_str()) == Some("on")
 }
-fn configured() -> bool {
+/// Read the host setting before starting writer-graph operations.
+pub(crate) fn configured() -> bool {
     let config = std::fs::read(crate::prompt::config_root().join("reliability.json"))
         .ok()
         .and_then(|b| serde_json::from_slice(&b).ok())
@@ -52,7 +53,11 @@ fn slug(text: &str) -> String {
 /// Memory scope of a run: the project prefix of the card key, else the folder
 /// name of the card's repository, else global only.
 pub(crate) fn project(args: &Args) -> String {
-    let card = &args["card"];
+    card_project(&args["card"])
+}
+
+/// Derive a project slug from the same card data for every launch path.
+pub(crate) fn card_project(card: &Value) -> String {
     let from_key = card["key"]
         .as_str()
         .and_then(|k| k.split_once(':'))
@@ -85,10 +90,33 @@ pub(crate) fn applies(args: &Args, leg: &Value, on: bool) -> Option<String> {
         .get("role")
         .and_then(Value::as_str)
         .unwrap_or("implement");
-    (on && role != "review" && !is_claude(leg)).then(|| project(args))
+    if on && role != "review" && !is_claude(leg) {
+        return public_scope(&project(args));
+    }
+    None
 }
 pub(crate) fn applies_configured(args: &Args, leg: &Value) -> Option<String> {
     applies(args, leg, configured())
+}
+
+/// Use only a public project scope for a project-bound writer.
+pub(crate) fn public_scope(project: &str) -> Option<String> {
+    let registry = crate::worker_liveness::registry_path()
+        .ok()
+        .and_then(|path| std::fs::read_to_string(path).ok());
+    public_project(project, registry.as_deref()).then(|| project.to_owned())
+}
+
+fn public_project(project: &str, registry: Option<&str>) -> bool {
+    let registry = match registry {
+        Some(text) => match serde_json::from_str::<Value>(text) {
+            Ok(value) if value.is_object() => value,
+            _ => return false,
+        },
+        None => Value::Null,
+    };
+    pg_worker_core::host_projection::public_repo_ids(&registry)
+        .is_ok_and(|repos| repos.contains(project))
 }
 
 /// Runs the og-memory CLI. Tests substitute a fake.
@@ -142,17 +170,18 @@ fn reason(text: &str) -> String {
 
 /// The text prepended to a run's prompt. A failed recall says so; it never
 /// looks like an empty, successful one.
-pub(crate) fn block(project: &str, runner: &dyn Runner) -> String {
+pub(crate) fn block(project: &str, file: &Path, runner: &dyn Runner) -> String {
     let recall = match runner.run(&["brief", "--project", project, "--max-bytes", MAX_BYTES]) {
         Ok((0, out, _)) if out.starts_with("OG-MEMORY RECALL ") => out,
         Ok((_, _, err)) => banner(&reason(&err)),
         Err(cause) => banner(&cause),
     };
     format!(
-        "{recall}To remember a durable fact for later runs, append one JSON envelope per line to {SUBMIT_FILE} in the working directory: \
+        "{recall}To remember a durable fact for later runs, append one JSON envelope per line to `{}`: \
 {{\"version\":1,\"project\":\"{project}\",\"kind\":\"Decision|Rule|Convention|Preference\",\"slug\":\"lowercase-with-dashes\",\
 \"content\":\"the fact\",\"source\":{{\"type\":\"run\",\"path\":\"file or item\",\"hash\":\"any nonblank id\"}},\"actor\":\"your model\",\"relations\":[]}}. \
-A later envelope with the same slug supersedes the earlier one. Never put secrets in it; the launcher submits the file after the run.\n\n"
+A later envelope with the same slug supersedes the earlier one. Include public facts only. Keep private project names, paths, hostnames and secrets out of the file. The launcher submits it after the run.\n\n",
+        file.display()
     )
 }
 fn banner(cause: &str) -> String {
@@ -174,7 +203,7 @@ pub(crate) fn inject(
     if launch.prompt.is_none() {
         return;
     }
-    let text = block(&project, runner);
+    let text = block(&project, Path::new(SUBMIT_FILE), runner);
     if crate::prompt_prefix::prepend(launch, &text).is_err() {
         launch
             .warnings
@@ -197,18 +226,52 @@ pub(crate) fn after_run(record: &mut RunRecord, runner: &dyn Runner) {
     ) else {
         return;
     };
-    let file = Path::new(&cwd).join(SUBMIT_FILE);
-    if !file.is_file() {
-        return;
+    if let Some(result) = submission(&project, Path::new(&cwd), runner) {
+        record.set("og_memory_submit", result);
     }
-    let path = file.to_string_lossy().into_owned();
-    let result = match runner.run(&["submit", "--project", &project, "--file", &path]) {
-        Ok((code, out, err)) => json!({"code":code,
+}
+
+/// Submit the relative envelope file used by ordinary writer launches.
+fn submission(project: &str, cwd: &Path, runner: &dyn Runner) -> Option<Value> {
+    let file = cwd.join(SUBMIT_FILE);
+    file.is_file().then_some(())?;
+    submit_file(project, &file, runner)
+}
+
+/// Hand the CLI a bounded snapshot of the native run's retained envelope file.
+pub(crate) fn native_submission(project: &str, file: &Path, runner: &dyn Runner) -> Option<Value> {
+    const MAX_BYTES: u64 = 1024 * 1024;
+    let input = match pg_spawnd::record_file::open_record(file) {
+        Ok(input) => input,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return None,
+        Err(_) => return Some(json!({"code":null,"reason":"FileUnreadable"})),
+    };
+    let snapshot = || -> std::io::Result<_> {
+        let mut snapshot = tempfile::NamedTempFile::new()?;
+        let copied = std::io::copy(&mut input.take(MAX_BYTES + 1), snapshot.as_file_mut())?;
+        Ok((snapshot, copied))
+    };
+    match snapshot() {
+        Ok((snapshot, copied)) if copied <= MAX_BYTES => {
+            submit_file(project, snapshot.path(), runner)
+        }
+        Ok(_) => Some(json!({"code":null,"reason":"InputTooLarge"})),
+        Err(_) => Some(json!({"code":null,"reason":"FileUnreadable"})),
+    }
+}
+
+/// Submit public envelopes through the one verified memory writer.
+fn submit_file(project: &str, file: &Path, runner: &dyn Runner) -> Option<Value> {
+    let project = public_scope(project)?;
+    let path = file.to_str()?;
+    Some(
+        match runner.run(&["submit", "--project", &project, "--file", path]) {
+            Ok((code, out, err)) => json!({"code":code,
             "report":serde_json::from_str::<Value>(out.trim()).unwrap_or(Value::Null),
             "reason":if code == 0 { Value::Null } else { json!(reason(&err)) }}),
-        Err(cause) => json!({"code":null,"reason":cause}),
-    };
-    record.set("og_memory_submit", result);
+            Err(cause) => json!({"code":null,"reason":cause}),
+        },
+    )
 }
 
 #[cfg(test)]

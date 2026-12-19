@@ -3,7 +3,10 @@ use super::*;
 fn random_body() -> String {
     use std::io::Read;
     let mut bytes = [0u8; 16];
-    std::fs::File::open("/dev/urandom").unwrap().read_exact(&mut bytes).unwrap();
+    std::fs::File::open("/dev/urandom")
+        .unwrap()
+        .read_exact(&mut bytes)
+        .unwrap();
     bytes.iter().map(|b| format!("{b:02x}")).collect()
 }
 
@@ -37,10 +40,7 @@ fn pilot_complete_token_redacts_repeated_suffix_line() {
         let suffix = &secret[secret.len() - 16..];
         for newline in ["\n", "\r\n"] {
             let text = format!("{secret}{newline}{suffix}");
-            assert_eq!(
-                crate::output_redact::history_text(&text),
-                "[REDACTED]"
-            );
+            assert_eq!(crate::output_redact::history_text(&text), "[REDACTED]");
         }
     }
 }
@@ -70,7 +70,10 @@ fn pilot_activity_owner_and_empty_claim() {
             "held"
         }
         fn command(&self, run: &HarnessRun) -> Command {
-            self.0.entered.send(()).expect("test side hung up before the harness ran");
+            self.0
+                .entered
+                .send(())
+                .expect("test side hung up before the harness ran");
             self.0
                 .release
                 .lock()
@@ -174,7 +177,12 @@ fn pilot_history_and_keeper_payloads_exclude_secrets_and_preserve_below_floor_se
             let (r, base) = repo();
             let root = tempfile::tempdir().unwrap();
             let inp = input(
-                claim(&r.path().to_string_lossy(), &base, &["out.txt"], &format!("echo '{secret}'")),
+                claim(
+                    &r.path().to_string_lossy(),
+                    &base,
+                    &["out.txt"],
+                    &format!("echo '{secret}'"),
+                ),
                 1,
                 root.path(),
             );
@@ -205,8 +213,7 @@ fn pilot_history_and_keeper_payloads_exclude_secrets_and_preserve_below_floor_se
             if mode == "defect" {
                 // Exercise the result boundary with raw output too: the process
                 // collector may already have redacted the harness's stdout.
-                let raw = defect_result(r.path(), &base, "pilot", &base, secret.clone())
-                    .unwrap();
+                let raw = defect_result(r.path(), &base, "pilot", &base, secret.clone()).unwrap();
                 assert_eq!(raw.output_tail, "[REDACTED]");
                 assert_eq!(result.output_tail, "[REDACTED]");
             }
@@ -226,10 +233,50 @@ fn pilot_history_and_keeper_payloads_exclude_secrets_and_preserve_below_floor_se
             let (report, entry, tail) =
                 crate::workflow::attempt_outputs(&inp.claim.card, 1, &inp.leg, &result);
             let packet = crate::workflow::packet_from_last(&inp.claim.card, &[entry], &tail);
-            assert_eq!(report.check_tail, result.check_tail, "{mode}: report tail source");
-            assert_eq!(packet.check_tail, result.check_tail, "{mode}: park tail source");
+            assert_eq!(
+                report.check_tail, result.check_tail,
+                "{mode}: report tail source"
+            );
+            assert_eq!(
+                packet.check_tail, result.check_tail,
+                "{mode}: park tail source"
+            );
             safe(&serde_json::to_string(&report).unwrap());
             safe(&packet.to_json());
         }
+    }
+}
+
+/// Empty and whitespace-only claims stop before any harness or worktree side effect.
+#[test]
+fn pilot_empty_claim_is_refused_before_harness_or_worktree() {
+    let (r, base) = repo();
+    let root = tempfile::tempdir().unwrap();
+    let never = Fake::new("exit 99");
+    for card in ["", " \t\n"] {
+        let mut inp = input(
+            claim(&r.path().to_string_lossy(), &base, &["out.txt"], "true"),
+            1,
+            root.path(),
+        );
+        inp.claim.card = card.into();
+        let error = crate::card_admit::run_attempt(
+            Some(&never),
+            &tiny(),
+            &Patterns::default(),
+            &inp,
+            &|| false,
+        )
+        .unwrap_err();
+        assert!(matches!(&error,
+            crate::card_admit::EntryError::Attempt(AttemptError::Admission(
+                crate::AdmissionReason::NotClaimable(key))) if key == card));
+        crate::card_admit::tests::assert_failure(
+            crate::card_admit::attempt_error(error),
+            Some("card_not_claimable"),
+            true,
+        );
+        assert_eq!(never.runs(), 0);
+        assert_eq!(std::fs::read_dir(root.path()).unwrap().count(), 0);
     }
 }

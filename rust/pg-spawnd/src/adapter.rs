@@ -1,38 +1,17 @@
 use crate::errors::ToolError;
-use std::ffi::{OsStr, OsString};
+use std::ffi::OsStr;
 use std::io::{self, Read, Write};
 use std::path::Path;
 use std::process::{Command, Stdio};
 use std::time::{Duration, Instant};
 
+pub(crate) const COMMAND_TIMEOUT: &str = "route adapter timed out";
+
 pub(crate) struct Adapter<'a>(pub &'a Path);
 
 /// Build the configured route adapter, optionally scoping a detached spawn.
 pub(crate) fn command(scoped_spawn: bool) -> Result<Command, ToolError> {
-    let (program, python_adapter): (OsString, _) =
-        if let Some(program) = std::env::var_os("PG_SPAWND_ADAPTER") {
-            if !Path::new(&program).is_absolute() {
-                return Err(ToolError::Internal("route adapter could not start".into()));
-            }
-            (program, false)
-        } else {
-            (
-                std::env::var_os("PG_SPAWND_PYTHON")
-                    .unwrap_or_else(|| if cfg!(windows) { "python" } else { "python3" }.into()),
-                true,
-            )
-        };
-    let mut cmd = if scoped_spawn {
-        scoped_spawn_command(&program, |program| Command::new(program)).map_err(|error| {
-            ToolError::Internal(format!("cannot determine spawn adapter cgroup: {error}"))
-        })?
-    } else {
-        Command::new(program)
-    };
-    if python_adapter {
-        cmd.args(["-m", "plangraph.spawner.cli"]);
-    }
-    Ok(cmd)
+    command_with_python(scoped_spawn, None)
 }
 
 #[cfg(target_os = "linux")]
@@ -83,10 +62,62 @@ impl Adapter<'_> {
         timeout: Duration,
         input: Option<&str>,
     ) -> Result<(i32, Vec<u8>, String), ToolError> {
-        let mut cmd = command(args.first().is_some_and(|verb| verb == "spawn"))?;
+        let card = args
+            .windows(2)
+            .find(|pair| pair[0] == "--card")
+            .and_then(|pair| serde_json::from_str(&pair[1]).ok());
+        let python = card
+            .as_ref()
+            .map(|card| crate::placement::split_review_python(self.0, card))
+            .transpose()?
+            .flatten();
+        let mut cmd = command_with_python(
+            args.first().is_some_and(|verb| verb == "spawn"),
+            python.as_ref(),
+        )?;
         cmd.arg("--state").arg(self.0).args(args);
         run_command_input(cmd, timeout, input)
     }
+}
+
+/// Build the adapter with the interpreter selected for the owning review.
+fn command_with_python(
+    scoped_spawn: bool,
+    python: Option<&pg_worker_core::writer_families::ReviewPython>,
+) -> Result<Command, ToolError> {
+    let (program, python_adapter) = if let Some(program) = std::env::var_os("PG_SPAWND_ADAPTER") {
+        if !Path::new(&program).is_absolute() {
+            return Err(ToolError::Internal("route adapter could not start".into()));
+        }
+        (program, false)
+    } else if let Some(python) = python {
+        (python.program.clone().into_os_string(), true)
+    } else {
+        (
+            std::env::var_os("PG_SPAWND_PYTHON")
+                .unwrap_or_else(|| if cfg!(windows) { "python" } else { "python3" }.into()),
+            true,
+        )
+    };
+    let mut cmd = if scoped_spawn {
+        scoped_spawn_command(&program, |program| Command::new(program)).map_err(|error| {
+            ToolError::Internal(format!("cannot determine spawn adapter cgroup: {error}"))
+        })?
+    } else {
+        Command::new(&program)
+    };
+    if let Some(python) = python {
+        python.apply(&mut cmd);
+    }
+    if python_adapter {
+        if python.is_some()
+            || pg_worker_core::writer_families::inherited_python_env(&mut cmd, &program)
+        {
+            cmd.args(["-P", "-s"]);
+        }
+        cmd.args(["-m", "plangraph.spawner.cli"]);
+    }
+    Ok(cmd)
 }
 
 /// Run `cmd` in its own process group with piped, bounded output: `(exit code, stdout, last
@@ -104,13 +135,9 @@ pub(crate) fn run_command_input(
     input: Option<&str>,
 ) -> Result<(i32, Vec<u8>, String), ToolError> {
     {
-        cmd.stdin(if input.is_some() {
-            Stdio::piped()
-        } else {
-            Stdio::null()
-        })
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped());
+        pg_worker_core::host_command::child_stdin(&mut cmd, input.is_some().then(Stdio::piped))
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped());
         #[cfg(unix)]
         {
             use std::os::unix::process::CommandExt;
@@ -159,14 +186,14 @@ pub(crate) fn run_command_input(
             // Detach blocked readers: escaped descendants can keep their pipes open.
             let (is_stdout, bytes) = receive
                 .recv_timeout(deadline.saturating_duration_since(Instant::now()))
-                .map_err(|_| ToolError::Internal("route adapter timed out".into()))?;
+                .map_err(|_| ToolError::Internal(COMMAND_TIMEOUT.into()))?;
             if is_stdout {
                 stdout = bytes;
             } else {
                 stderr = bytes;
             }
         }
-        let status = status.ok_or_else(|| ToolError::Internal("route adapter timed out".into()))?;
+        let status = status.ok_or_else(|| ToolError::Internal(COMMAND_TIMEOUT.into()))?;
         let line = pg_worker_core::redact::redact(
             String::from_utf8_lossy(&stderr)
                 .lines()

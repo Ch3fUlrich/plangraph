@@ -93,9 +93,14 @@ impl StepActions for Script {
             head: char::from(b'1' + self.fixes).to_string().repeat(40),
         })
     }
-    fn push(&mut self, _: &str, _: &str, _: &str) -> Result<Push, String> {
-        self.enter("push")?;
-        Ok(Push { pr: 7 })
+    fn push_attempt(
+        &mut self,
+        _: &str,
+        _: &str,
+        _: &str,
+        _: &mut dyn StageSink,
+    ) -> Result<Result<Push, String>, String> {
+        Ok(self.enter("push").map(|()| Push { pr: 7 }))
     }
     fn ci_class(&mut self, _: &str, _: u64) -> Result<CiClass, String> {
         self.enter("ci_class")?;
@@ -285,8 +290,14 @@ fn output_the_contract_refuses_is_not_recorded() {
         fn fix(&mut self, h: &str, s: &str, r: &str) -> Result<Fix, String> {
             self.0.fix(h, s, r)
         }
-        fn push(&mut self, h: &str, s: &str, r: &str) -> Result<Push, String> {
-            self.0.push(h, s, r)
+        fn push_attempt(
+            &mut self,
+            h: &str,
+            s: &str,
+            r: &str,
+            sink: &mut dyn StageSink,
+        ) -> Result<Result<Push, String>, String> {
+            self.0.push_attempt(h, s, r, sink)
         }
         fn ci_class(&mut self, h: &str, p: u64) -> Result<CiClass, String> {
             self.0.ci_class(h, p)
@@ -429,6 +440,7 @@ struct Fake {
     head: String,
     fail_on: Option<&'static str>,
     pr_exists: bool,
+    published_refs: String,
     dirty: bool,
     branch_at: String,
 }
@@ -447,11 +459,26 @@ impl CommandRunner for Fake {
             "git rev-parse refs/heads/lane/x" => Ok(format!("{}\n", self.branch_at)),
             "git status --porcelain" if self.dirty => Ok(" M src/lib.rs\n".into()),
             "git remote get-url" => Ok("fixture-origin\n".into()),
-            "gh pr view" if !self.pr_exists => {
-                self.pr_exists = true;
-                Err("no pull request".into())
+            "git ls-remote --refs" => Ok(self.published_refs.clone()),
+            "git --no-replace-objects push" => {
+                self.published_refs = argv[argv.len() - 2..]
+                    .iter()
+                    .map(|update| {
+                        let (oid, reference) = update.split_once(':').unwrap();
+                        format!("{oid}\t{reference}\n")
+                    })
+                    .collect();
+                Ok(String::new())
             }
-            "gh pr view" => Ok("42\n".into()),
+            "gh pr list" if !self.pr_exists => {
+                self.pr_exists = true;
+                Ok("[]".into())
+            }
+            "gh pr list" => Ok(
+                serde_json::json!([{"number":42,"headRefName":"lane/x","headRefOid":self.head,
+                    "isCrossRepository":false,"isDraft":true,"state":"OPEN"}])
+                .to_string(),
+            ),
             _ => Ok(String::new()),
         }
     }
@@ -511,15 +538,39 @@ fn shell_steps_create_the_worktree_check_the_exact_head_and_push_a_draft_pr() {
         "the stamp is the review gate's receipt"
     );
     assert!(Path::new(&checked.stamp).is_file());
-    let pushed = steps.push(&head, &checked.stamp).unwrap();
-    assert_eq!(pushed.pr, 42);
+    let run_git = |runner: &mut Fake, args: &[&str]| {
+        let argv = std::iter::once("git")
+            .chain(args.iter().copied())
+            .map(str::to_owned)
+            .collect::<Vec<_>>();
+        runner.run(&steps.config.worktree_dir, &argv)
+    };
+    let target = "refs/heads/lane/x";
+    let mut pending = pg_worker_core::fast_check_stamp::push_with_receipt::Pending::bind(
+        &steps.config.worktree_dir,
+        &head,
+        target,
+        |args| run_git(&mut steps.runner, args),
+    )
+    .unwrap();
+    pending
+        .publish(
+            &steps.config.worktree_dir,
+            &head,
+            target,
+            |args| run_git(&mut steps.runner, args),
+            || Ok(()),
+            |_| Ok(()),
+        )
+        .unwrap();
+    assert_eq!(steps.publication_pr(&head, "demo/repo", None).unwrap(), 42);
     let log = steps.runner.log.join("\n");
     let designated = pg_worker_core::fast_check_stamp::receipt_ref_for("lane/x");
     let receipt_ref = pg_worker_core::fast_check_stamp::local_receipt_ref(&head);
     let oid =
         pg_worker_core::git::git(&steps.config.worktree_dir, &["rev-parse", &receipt_ref]).unwrap();
     assert!(log.contains(&format!(
-        "git --no-replace-objects push --atomic --no-follow-tags --force-with-lease={designated}: origin {head}:refs/heads/lane/x {oid}:{designated}"
+        "git --no-replace-objects push --atomic --no-follow-tags --force-with-lease={designated}: --force-with-lease={target}: origin {head}:{target} {oid}:{designated}"
     )));
     let receipt = std::fs::read_to_string(&checked.stamp).unwrap();
     assert!(
@@ -530,7 +581,12 @@ fn shell_steps_create_the_worktree_check_the_exact_head_and_push_a_draft_pr() {
     );
     assert!(
         log.contains("gh pr create --draft --head lane/x"),
-        "view failed first, so the PR is created"
+        "the PR is created only after the empty lookup"
+    );
+    assert!(
+        log.lines()
+            .any(|line| line.starts_with("gh pr create ") && line.contains("--label land-part")),
+        "the publisher must request the part label when opening the PR: {log}"
     );
 }
 
@@ -556,11 +612,25 @@ fn a_stale_head_a_dirty_tree_or_a_failing_check_leaves_no_stamp_and_blocks_the_p
         "no check runs on a dirty tree"
     );
     let mut red = shell(dir.path(), fake(HEAD, false, Some("check-b")));
-    assert!(red.fast_checks(HEAD).is_err());
-    let stamp = stamp_of(&red, HEAD);
+    let root = &red.config.worktree_dir;
+    assert!(pg_worker_core::git_test_support::command(root)
+        .args(["commit", "--allow-empty", "-qm", "fixture"])
+        .status()
+        .unwrap()
+        .success());
+    let head = pg_worker_core::git::git(root, &["rev-parse", "HEAD"]).unwrap();
+    red.runner.head.clone_from(&head);
+    assert_eq!(red.fast_checks(&head).unwrap_err(), "boom");
+    let stamp = stamp_of(&red, &head);
     assert!(!stamp.exists());
-    let err = red.push(HEAD, &stamp.to_string_lossy()).unwrap_err();
-    assert!(err.contains("no fast-checks stamp"));
+    let err = pg_worker_core::fast_check_stamp::push_with_receipt::Pending::bind(
+        &red.config.worktree_dir,
+        &head,
+        "refs/heads/lane/x",
+        |args| panic!("missing stamp should stop before Git transport: {args:?}"),
+    )
+    .unwrap_err();
+    assert!(err.contains("no green stamp"), "{err}");
     assert!(red.runner.log.iter().all(|line| !line.contains("push")));
 }
 

@@ -2,6 +2,47 @@ use crate::test_python;
 
 use super::*;
 use std::fs;
+
+/// The final review artifact cannot inherit the prior GPT attempt's display identity.
+#[test]
+fn alpha_regression_review_artifacts_clear_stale_reviewer_attribution() {
+    let state = tempfile::tempdir().unwrap();
+    let mut record = crate::runs::create(
+        state.path(),
+        "run-attribution",
+        "fixture",
+        json!({
+            "role":"review", "reviewer":"previous-gpt", "served_model":"fixture-claude",
+            "chosen_leg":{"id":"fixture-leg", "family":"anthropic", "harness":"claude"}
+        }),
+        Status::Running,
+    )
+    .ok()
+    .unwrap();
+    publish(state.path(), &mut record, Status::Failed, &BTreeSet::new());
+    assert!(record.to_value()["reviewer"].is_null());
+}
+
+/// The evidence keeps the display identity separate from the model witness used to count a seat.
+#[test]
+fn gpt_reviewer_attribution_keeps_the_model_witness() {
+    let state = tempfile::tempdir().unwrap();
+    for (model, reviewer) in [
+        ("gpt-6.1-sol-medium", "gpt-6.1-sol-medium"),
+        ("unwitnessed", "codex"),
+    ] {
+        let record = json!({"run_id":"run-test","served_model":model,
+            "chosen_leg":{"family":"gpt","harness":"codex"}});
+        write_review_artifacts(state.path(), &record, "VERDICT: HALT").unwrap();
+        let evidence: Value = serde_json::from_slice(
+            &fs::read(state.path().join("runs/run-test/seat/evidence.json")).unwrap(),
+        )
+        .unwrap();
+        assert_eq!(evidence["reviewer"], reviewer);
+        assert_eq!(evidence["served_model"], model);
+    }
+}
+
 #[test]
 fn actual_seat_verdict_dry_run_reads_pair() {
     let state = std::env::temp_dir().join(pg_worker_core::run::record::new_run_id());

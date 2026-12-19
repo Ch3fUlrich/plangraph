@@ -14,6 +14,7 @@ const RUST_INPUTS: &[&str] = &[
     "src/plangraph/catalog_data.py",
     "src/plangraph/review/prompt.py", // Rust checks the review output contract against Python.
     "src/plangraph/review/review_brief.md", // Rust review tests read the brief text.
+    "src/plangraph/review/writer_brief.md", // Native writer tests render the writer brief.
     "tools/hooks/bash_guard.py",      // pg-hook shadow tests replay the Python guard.
     "tools/hooks/context_guard.py",
     "src/plangraph/routing_errors.py",
@@ -71,6 +72,8 @@ const RUST_INPUTS: &[&str] = &[
     "src/plangraph/routing_support/resolver.py",
     "configuration/opencode/providers.json",
     "configuration/rust_build.toml",
+    "configuration/native_writer_efforts.json",
+    "src/plangraph/config/spawner-review-order.json",
     "src/plangraph/settings.py",
     ".github/workflows/**",
     ".github/actions/bounded-step/action.yml",
@@ -105,14 +108,15 @@ const RUST_INPUTS: &[&str] = &[
     "docs/workspace-resolver.md",
     "skills/batch-writer/SKILL.md", // The Claude writer launcher embeds the skill.
     "skills/batch-writer/references/procedures.md", // pg-policy verifies the trailer procedure.
-    "skills/review/SKILL.md",       // Native writer review composition fixture.
+    "skills/plangraph-planning/references/task-contract.md",
+    "skills/review/SKILL.md", // Native writer review composition fixture.
     "skills/structured-memory/SKILL.md", // og-memory pins the skill text (tests/skill.rs).
     "tools/hooks/install_hooks.sh", // The lesson Stop hook tests its installer.
-    "tools/seat_record.py",         // Native review seat binding fixture.
+    "tools/seat_record.py",   // Native review seat binding fixture.
     "tools/sync-openhands-profiles.py", // The OpenHands profile tests invoke the sync entry point.
-    "tools/merge_batch_build.py",   // Landing journal and merge-policy fixtures.
-    "tools/merge_batch_plan.py",    // Rust part-entry replay invokes the planner.
-    "tools/pgtest.py", // Process and database helpers loaded by the preflight fixtures.
+    "tools/merge_batch_build.py", // Landing journal and merge-policy fixtures.
+    "tools/merge_batch_plan.py", // Rust part-entry replay invokes the planner.
+    "tools/pgtest.py",        // Process and database helpers loaded by the preflight fixtures.
     "tools/affected_tests.py", // Part-entry planning and execution use the affected test tool.
     "skills/router-core/SKILL.md",
     "changelog.d/FLEET-WINDOW-CATALOG.md",

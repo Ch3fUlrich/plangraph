@@ -11,34 +11,27 @@ use std::{path::Path, time::Duration};
 #[path = "cli_review_binding.rs"]
 mod binding;
 pub(crate) use binding::{completed as binding_completed, Dispatch};
-const NEON_MEDIUM: &str = "gemini-4-neon-medium";
 pub(crate) const SONNET_HIGH_MODEL: &str = "claude-sonnet-5-5-high";
-
-/// Join the review owner after its monitor stops. When cancellation races
-/// with exit or timeout, the dispatch marker must fence another leg.
-pub(crate) use pg_worker_core::review_completion::cleanup_owner_can_finish;
 
 pub(crate) fn kind(args: &Args) -> Option<&str> {
     args.get("leg")
         .and_then(Value::as_str)
         .filter(|s| ["agy-cli", "claude-cli"].contains(s))
 }
+/// Check whether the leg supports native CLI review and provenance.
 pub(crate) fn eligible(leg: &Value) -> bool {
-    matches!(
-        (leg["harness"].as_str(), leg["model"].as_str()),
-        (
-            Some("agy"),
-            Some(
-                "gemini-4-hydrogen-high"
-                    | "gemini-4-argon-low"
-                    | "gemini-4-argon-medium"
-                    | NEON_MEDIUM
-            )
-        ) | (Some("agy" | "claude"), Some(SONNET_HIGH_MODEL))
-    )
+    crate::muse::is_muse(leg)
+        || matches!(
+            (leg["harness"].as_str(), leg["model"].as_str()),
+            (
+                Some("agy"),
+                Some("gemini-4-hydrogen-high" | "gemini-4-neon-high")
+            ) | (Some("agy" | "claude"), Some(SONNET_HIGH_MODEL))
+        )
 }
 /// The refusal of `select` when the route has no leg of the selector's harness.
 pub(crate) const NO_LEG: &str = "no admitted CLI review leg";
+/// Keep the planner's admitted legs for the requested native review harness.
 pub(crate) fn select(args: &Args, text: String) -> Result<String, ToolError> {
     let Some(kind) = kind(args) else {
         return Ok(text);
@@ -50,8 +43,7 @@ pub(crate) fn select(args: &Args, text: String) -> Result<String, ToolError> {
         .as_array()
         .ok_or_else(|| parameter("invalid review route"))?
         .iter()
-        // D-6957 blocks selection even if a route still carries the held leg.
-        .filter(|l| eligible(l) && l["harness"] == harness && l["model"] != NEON_MEDIUM)
+        .filter(|l| eligible(l) && l["harness"] == harness)
         .cloned()
         .collect();
     plan["first_leg"] = legs.first().cloned().ok_or_else(|| parameter(NO_LEG))?;
@@ -65,6 +57,11 @@ pub(crate) fn cwd(
     let requested = args["card"]
         .get("cwd")
         .or_else(|| args["card"]["diff_ref"].get("repo"));
+    let registered = args["card"]["diff_ref"]["repo_id"]
+        .as_str()
+        .and_then(|id| crate::prompt::repos().remove(id));
+    let registered_root = registered.map(|repo| json!(repo.root));
+    let requested = requested.or(registered_root.as_ref());
     let Some(requested) = requested else {
         return Ok(fallback);
     };
@@ -99,9 +96,17 @@ pub(crate) fn prepare(
     launch: &mut LaunchSpec,
     leg: &Value,
 ) -> Result<Option<Dispatch>, ToolError> {
-    let head = clean_head(&launch.cwd)?;
+    crate::review_test_evidence::require_sandbox(launch)?;
     let card = &args["card"];
     let reference = &card["diff_ref"];
+    let pinned = reference["head_sha"]
+        .as_str()
+        .or_else(|| reference["head"].as_str())
+        .filter(|head| pg_worker_core::lane_delete::valid_sha(head));
+    let head = match pinned {
+        Some(head) if crate::muse::is_muse(leg) => head.to_owned(),
+        _ => clean_head(&launch.cwd)?,
+    };
     let expected = [card.get("head_sha"), reference.get("head_sha")];
     if expected
         .into_iter()
@@ -140,12 +145,7 @@ pub(crate) fn prepare(
                 return Err(parameter("CLI review diff head does not match worktree"));
             }
         }
-        let gitdir = git(&launch.cwd, &["rev-parse", "--absolute-git-dir"])?;
-        let own = std::fs::read_to_string(Path::new(&gitdir).join("fast-checks").join(&head))
-            .is_ok_and(|text| stamp::text_is_green(&text, &head));
-        if !own && !stamp::green(&launch.cwd, &head) {
-            return Err(parameter("CLI review requires fast-checks stamp for HEAD"));
-        }
+        crate::pre_review::require_local_fast_checks(&launch.cwd, &head)?;
     }
     let old = launch
         .prompt
@@ -163,6 +163,8 @@ pub(crate) fn prepare(
             .to_string(),
         ]);
         "Inspect this disposable checkout using file tools and read-only commands; run only bounded tests. "
+    } else if crate::muse::is_muse(leg) {
+        "Inspect this disposable checkout using repository tools. "
     } else {
         ""
     };
@@ -184,14 +186,37 @@ pub(crate) fn prepare(
 
 #[path = "cli_review_checkout.rs"]
 mod checkout;
-pub(crate) use checkout::{finish_checkout, isolate};
+pub(crate) use checkout::{finish_checkout, isolate, pinned_clone, verify_completion};
 
-fn read_log(record: &RunRecord) -> std::io::Result<String> {
+pub(crate) fn read_log(record: &RunRecord) -> std::io::Result<String> {
     let path = record.path().with_file_name("live.log");
     if std::fs::metadata(&path)?.len() > 8 * 1024 * 1024 {
         return Err(std::io::Error::other("review log too large"));
     }
     std::fs::read_to_string(path)
+}
+
+/// Read a single consistent response-side model from the Claude event stream.
+pub(crate) fn reported_claude_model(record: &RunRecord) -> Option<String> {
+    let log = read_log(record).ok()?;
+    let mut models = std::collections::BTreeSet::new();
+    for frame in log
+        .lines()
+        .filter_map(|line| serde_json::from_str::<Value>(line).ok())
+    {
+        let reported = match (frame["type"].as_str(), frame["subtype"].as_str()) {
+            (Some("assistant"), _) => frame["message"]["model"].as_str(),
+            (Some("system"), Some("init")) => frame["model"].as_str(),
+            _ => None,
+        };
+        if let Some(model) = reported.filter(|model| !model.trim().is_empty()) {
+            models.insert(model.to_owned());
+        }
+    }
+    if models.len() != 1 {
+        return None;
+    }
+    models.pop_first()
 }
 
 fn quota_args(record: &RunRecord, leg: &Value, card: &Value) -> Option<Vec<String>> {
@@ -262,6 +287,7 @@ fn quota_args(record: &RunRecord, leg: &Value, card: &Value) -> Option<Vec<Strin
     Some(argv)
 }
 
+/// Bind a completed CLI review to its checked repository and reported result.
 pub(crate) fn finish(record: &mut RunRecord, status: Status, leg: &Value, card: &Value) {
     if record.get("role").and_then(Value::as_str) != Some("review")
         || !eligible(leg)
@@ -312,7 +338,12 @@ pub(crate) fn finish(record: &mut RunRecord, status: Status, leg: &Value, card: 
         return;
     };
     let checkout = value["review_checkout"].as_str().map(Path::new);
-    if let Err(error) = checkout::verify_completion(Path::new(cwd), checkout, head, binding) {
+    let cwd = if crate::muse::is_muse(leg) {
+        checkout.unwrap_or(Path::new(cwd))
+    } else {
+        Path::new(cwd)
+    };
+    if let Err(error) = checkout::verify_completion(cwd, checkout, head, binding) {
         record.set("review_binding_error", json!(error));
         record.set("reason", json!("review_checkout_verification_failed"));
         record.set("exit_code", json!(1));
@@ -320,32 +351,11 @@ pub(crate) fn finish(record: &mut RunRecord, status: Status, leg: &Value, card: 
         return;
     }
     let reported_model = if leg["harness"] == "claude" {
-        let Ok(log) = read_log(record) else {
+        let Some(model) =
+            reported_claude_model(record).filter(|model| model.starts_with("claude-sonnet-5-5"))
+        else {
             return;
         };
-        let mut models = std::collections::BTreeSet::new();
-        for frame in log
-            .lines()
-            .filter_map(|l| serde_json::from_str::<Value>(l).ok())
-        {
-            let reported = if frame["type"] == "assistant" {
-                frame["message"]["model"].as_str()
-            } else if frame["type"] == "system" && frame["subtype"] == "init" {
-                frame["model"].as_str()
-            } else {
-                None
-            };
-            if let Some(m) = reported {
-                models.insert(m.to_owned());
-            }
-        }
-        if models.len() != 1 {
-            return;
-        }
-        let model = models.into_iter().next().unwrap();
-        if !model.starts_with("claude-sonnet-5-5") {
-            return;
-        }
         Some(model)
     } else {
         None
@@ -357,20 +367,18 @@ pub(crate) fn finish(record: &mut RunRecord, status: Status, leg: &Value, card: 
     let verdict = match verdicts.as_slice() {
         ["PASS"] => "pass",
         ["FAIL"] => "fail",
+        ["ACCEPT"] if crate::muse::is_muse(leg) => "pass",
+        ["REQUEST_CHANGES"] if crate::muse::is_muse(leg) => "fail",
         _ => return,
     };
-    if verdict == "pass"
-        && crate::review_test_evidence::required(leg)
-        && crate::review_test_evidence::reported(&text).is_none()
-    {
+    let paths = crate::review_citation::diff_paths(cwd, value["review_base"].as_str(), head);
+    if verdict == "pass" && !crate::review_test_evidence::sufficient(&text, leg, &paths) {
         record.set("stdout_tail", json!(text));
         record.set("verdict", json!("no_verdict"));
         record.set("review_status", json!("no_verdict"));
         record.set("reason", json!("review_tests_unavailable"));
         return;
     }
-    let paths =
-        crate::review_citation::diff_paths(Path::new(cwd), value["review_base"].as_str(), head);
     if verdict == "pass" && !crate::review_citation::names_file(&text, &paths) {
         record.set("stdout_tail", json!(text));
         record.set("verdict", json!("no_verdict"));
@@ -391,7 +399,7 @@ pub(crate) fn finish(record: &mut RunRecord, status: Status, leg: &Value, card: 
             "served_witness_reason",
             json!("CLI model report; no authenticated provider witness (rule 3.26)"),
         );
-    } else {
+    } else if !crate::muse::is_muse(leg) {
         // The Agy result is review text, not an authenticated report of the model that served it.
         record.set("served_model", json!("unwitnessed"));
         record.set("served_family", json!("unwitnessed"));

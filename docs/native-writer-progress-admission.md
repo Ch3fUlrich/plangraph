@@ -46,6 +46,13 @@ well. Each finding needs nonempty text and a boolean `confirmed`. Use
 `clear_fix: true` to mark a clear fix. An `ACCEPT` verdict requires zero
 confirmed blockers and stops further review-driven fixes.
 
+Native batch fixes require one class-search row in the writer status file for
+each HIGH or MED finding. The prompt groups the findings by file and keeps
+their original review numbers, starting at one. Use
+`CLASS HEAD/N | class | searched: files and symbols | none` or replace
+`none` with the number of sibling fixes followed by `more fixed`. The fix
+receipt stays incomplete if any row is missing, duplicate, or malformed.
+
 Before the next writer starts, admission reads prior verdict files and saves
 immutable `runs/<writer-run-id>/round-verdict.json` snapshots. Missing required
 verdicts and invalid, oversized, or mismatched verdicts refuse admission.
@@ -53,6 +60,31 @@ Check-driven fixes may omit the verdict path and contribute zero review
 blockers in that case.
 
 ## Admission and replanning
+
+### Native batch ownership
+
+Rust submissions check the originating state's run records before placement,
+including its forwarded receipts. The explicit CLI batch preflight checks the
+configured spawn state. Target admission checks the owning host's records
+before launch. Its local lane guard reports `lane_collision` with the held item
+key and owning lane, including for queued writers. The batch scope check
+also covers stored push refs and item keys on live, queued and starting
+native records and reports `duplicate_batch: RUN_ID`. Rust
+submissions from the same state serialize overlapping scopes through the
+launch acknowledgement. An orchestration-only host defaults to zero writer
+places. It needs a positive host-wide limit to serve as a fallback after workers.
+
+The native supervisor holds a lock for the canonical checkout through the
+pipeline. A second run on the same checkout receives `writer_clone_busy`
+even when its run record has a different ID. A cooperative stop reports
+`stopping` while the supervisor or a recorded survivor is still live.
+
+On Linux, the native supervisor publishes its PID and start token before
+checking the workspace. A launch already marked cancelled stays cancelled.
+The CLI's dedicated bootstrap supplies its identity until the native supervisor
+starts. Cancellation uses the owning host's record and process-tree verification.
+Use `plangraph_agent_cancel` with the exact `run_id` to stop an individual writer.
+The returned run record distinguishes `stopping` from `stopped` or `cancelled`.
 
 A lock per ledger covers admission through run-record creation. Overlapping
 admission refuses with `round_admission_busy`, and an unfinished writer on the
@@ -70,21 +102,35 @@ permits a single final fix within the cap when the latest verdict has 1–2
 confirmed MED findings, all marked `clear_fix: true`, and zero confirmed HIGH
 findings.
 
+Reviews use the primary `file:line` citation of each HIGH finding to detect
+churn. A pair of adjacent reviews churns when they cite a shared file. Two
+consecutive churn pairs stop the lane with `high_file_churn`. For a published
+lane the terminal replan receives the three review rounds and defines the
+slices before closing the original PR. An unpublished lane uses the existing
+claim return and reports its findings to routing.
+
 For a batch with a PR, a stall queues a replan under `replans/` by batch, PR,
 and next level. The job uses the Keeper item for item details and the batch
 ledger for review findings. It plans slices and reports them while keeping the
 PR open. Admission refuses with `round_replan_pending` until the saved job has
 a plan and an acknowledged report, even if a retry reports fewer failing
-checks. The next admitted fix records the new level and starts its miss streak
-there. Refusals leave a run record. Dry runs skip enqueueing.
+checks. The next admitted fix records the new level and starts both its miss
+streak and HIGH file comparison there. Refusals leave a run record. Dry runs skip enqueueing.
 
 Terminal PR replans are queued by the same batch ledger and PR, so one batch
 has one terminal job per PR; the job keeps the triggering member as the Keeper
 item for item text. They define slices under that parent item and close the PR
-unmerged. The strongest available planning leg groups counted files into
-slices targeting about 1,500 changed lines each. The plan excludes lockfiles and
-generated files and covers every counted file once. Saved steps let retries
-skip completed work.
+unmerged. Each slice records explicit files in Keeper. The feeder reads the
+launch write set from the slice's spec card and skips slices without one.
+The replan job runs
+the strongest available planning leg in a disposable worktree and supplies
+the item text, counted files, confirmed findings and recorded failing-check
+counts. The planner groups files by failing area and puts shared test selection,
+execution or setup changes in their own slices. The job rejects a plan with
+missing or duplicated files or a shared test path mixed into another
+slice. Lockfiles and generated files are excluded. An invalid response leaves
+the job pending. A planner still running or queued at the wait limit is
+cancelled before the next attempt. Saved steps let retries skip completed work.
 The report uses one delivery ID per job and reaches `sent` only after a
 receiver receipt of the form `sent <id> seq=<n>`.
 
@@ -118,20 +164,26 @@ the fingerprint.
 Progress tests use isolated Rust Git fixtures so inherited hook repository
 variables cannot redirect fixture commits into the pushing checkout.
 
-The native-codex worker's in-session review loop also uses
-`round_progress::stop_reason`, with confirmed HIGH and MED counts from
-`REQUEST_CHANGES` rounds and the same maximum of eight review rounds. See
-[native-codex writer](native-codex-writer.md).
+A native Codex writer with an item identity takes the host admission lock
+before its first turn. Its run record stores numbered `native_fix_rounds`
+with the head, failure cause, blocker count and redacted failure output.
+Admission reads them alongside standalone rounds. Failed checks and review
+findings share the eight-round ceiling across sessions. A stall queues the
+existing PR replan or PR-less return job.
 
-Native submit and typed fleet writer briefs use the same host run and Keeper lane
-checks. The fleet launch checks again before registering a new run.
+Native submit and fleet writers use the same host run and Keeper lane checks.
+The Claude launcher holds the spawner state lock through run-record publication
+on the execution host. `--dry-run` checks ownership without taking a reservation.
+On WSL, the local launcher resolves the isolated uv environment before reserving
+the run. An invalid environment aborts before a starting record is written.
+The watchdog recovers the saved ownership when respawning a session.
 Keeper-backed lane admission reads `show.work_exists.lanes` for each admitted key. A
 Keeper lane held outside this checkout is a collision. The launch repository's
 checked-out branch is ignored in that read. When `PG_URL` is set, an unavailable
 or malformed answer refuses with `keeper_lanes_unknown`. An explicit
-`lane_override_reason` on a native card or `lane_override` on typed fleet input
-can override a reported collision after Keeper has answered for every key. Both
-require a nonblank single-line reason. Native
+`lane_override_reason` on a native card, `lane_override` on typed fleet input,
+or fleet `--lane-override REASON` can override a Keeper refusal. Each requires
+a nonblank single-line reason. Native
 admission writes an applied reason to the run record as `lane_override`. Fleet
 admission keeps the supplied reason with the admitted launch metadata.
 With `PG_URL` unset, admission reports local-only mode and checks local run records.

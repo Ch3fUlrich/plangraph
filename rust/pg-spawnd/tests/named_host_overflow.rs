@@ -165,13 +165,24 @@ with tempfile.TemporaryDirectory() as directory:
 }
 
 fn run_entry_fixture(case: &str) {
+    let native = binary::spawnd();
+    let path = std::env::join_paths(
+        std::iter::once(
+            std::path::PathBuf::from(native)
+                .parent()
+                .unwrap()
+                .to_owned(),
+        )
+        .chain(std::env::split_paths("/usr/bin:/bin")),
+    )
+    .unwrap();
     let source = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../src");
     let work = tempfile::tempdir().unwrap();
     let output = test_python::command()
         .env_clear()
         .current_dir(work.path())
         .env("HOME", work.path())
-        .env("PATH", "/usr/bin:/bin")
+        .env("PATH", path)
         .env("PYTHONPATH", source)
         .env("PYTHONDONTWRITEBYTECODE", "1")
         .args(["-c", ENTRY_FIXTURE, binary::spawnd(), case])
@@ -231,7 +242,7 @@ def transport(argv, **kwargs):
         return subprocess.CompletedProcess(argv, 0, '')
     if argv[0] != 'ssh':
         if Path(argv[0]).name == 'pg-spawnd':
-            assert case != 'automatic', argv
+            assert case != 'automatic' or argv[1:3] != ['host', 'check-spawn-host'], argv
         return real_run(argv, **kwargs)
     name, command = argv[-2:]
     if command == 'mktemp -d':

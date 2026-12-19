@@ -123,6 +123,40 @@ pub(super) fn assert_item_trailers_bound_to_brief(
         .to_string();
     assert!(refused.contains("native-request.json changed") && refused.contains("typed steer"));
     assert!(!host.stamped(&wrong));
+
+    fs::write(&request, "{}").unwrap();
+    writer["lane_admitted"] = json!(true);
+    writer["item_keys"] = json!([
+        "plangraph:ASSIGNED",
+        "plangraph:HOST-TEST-ITEM",
+        "plangraph:CARD",
+        "plangraph:UNASSIGNED"
+    ]);
+    fs::write(&host.record_path, writer.to_string()).unwrap();
+    host.brief
+        .push_str("\n### plangraph:BODY | Item body heading\n");
+    git(&[
+        "commit",
+        "--allow-empty",
+        "-m",
+        "card-only item\n\nPlan-Item: plangraph:CARD",
+    ]);
+    let card = git(&["rev-parse", "HEAD"]);
+    host.fast_checks_with_scrub(&card, None).unwrap();
+    assert!(host.stamped(&card));
+
+    git(&[
+        "commit",
+        "--allow-empty",
+        "-m",
+        "body heading\n\nPlan-Item: plangraph:BODY",
+    ]);
+    let body = git(&["rev-parse", "HEAD"]);
+    let refused = host.fast_checks_with_scrub(&body, None).unwrap_err();
+    assert!(refused
+        .to_string()
+        .contains("Plan-Item outside writer brief: plangraph:BODY"));
+    assert!(!host.stamped(&body));
 }
 
 #[test]
@@ -187,7 +221,11 @@ fn tool_dependent_review_instructions_sit_inside_the_tools_only_block() {
     ] {
         let prompt = host
             .review_prompt(
-                (&base, host.review_delta_base(&base, &head, previous)),
+                (
+                    &base,
+                    host.review_delta_base(&base, &head, previous),
+                    &Value::Null,
+                ),
                 &head,
                 previous,
                 &["openai".to_owned()],
@@ -254,6 +292,34 @@ fn native_sonnet_pass_requires_reported_tests() {
     }
 }
 
+/// A counted review of a keeper path must report running the contract suite.
+#[test]
+fn keeper_accept_requires_contract_tests_from_any_seat() {
+    let state = tempfile::tempdir().unwrap();
+    let head = "b".repeat(40);
+    let paths = ["src/plangraph/keeper/fixture_api.py".to_owned()];
+    for (tests, expected) in [
+        ("none: sandbox unavailable", "no_verdict"),
+        (
+            "pytest -q tests/test_keeper_pg_unit.py — 1 passed",
+            "no_verdict",
+        ),
+        ("pytest -q tests/contract — 1 passed", "ACCEPT"),
+        (
+            "pytest -q tests/contract/test_batch.py tests/contract/test_reads.py — 2 passed",
+            "ACCEPT",
+        ),
+    ] {
+        let record = json!({
+            "head_sha": head, "host": "fixture", "overflow_remote": true,
+            "chosen_leg": {"harness": "agy", "model": "gemini-4-hydrogen-high"},
+            "stdout_tail": format!("FILES READ: {}\nTESTS: {tests}\nVERDICT: ACCEPT", paths[0]),
+        });
+        let verdict = review_record_verdict(state.path(), &record, &head, &paths, None).unwrap();
+        assert_eq!(verdict["verdict"], expected, "{verdict}");
+    }
+}
+
 /// Set on the stand-in's child process only (by `Host::fast_checks_command`): the test harness's
 /// own process never has it, so the stand-in test below is a no-op there.
 pub(super) const STAND_IN_MARKER: &str = "PG_FAKE_FAST_CHECKS";
@@ -293,6 +359,16 @@ fn fast_checks_stand_in() {
         return;
     }
     let cwd = std::env::current_dir().unwrap();
+    let _check_slot = cwd.join("fixture-check-slot").exists().then(|| {
+        let pin: Placement = serde_json::from_str(&std::env::var(PIN_ENV).unwrap()).unwrap();
+        let lease =
+            pg_worker_core::cargo_pool::acquire_check_slot(&pin.primary, 2, "fixture-check", None)
+                .expect(
+                    "the owned check must be able to lease slot 1 while the writer holds slot 0",
+                );
+        assert_eq!(lease.slot_index, 1);
+        lease
+    });
     if cwd.join("fixture-red").exists() {
         let [node, panic, stderr] = RED_LINES;
         println!("test {node} ... FAILED\n{panic}");
@@ -320,6 +396,28 @@ fn fast_checks_stand_in() {
         .exists()
         .then(|| BudgetOverrun::new(690_000_000_000, 300).unwrap());
     publish_with_budget(&cwd, &head, &[check], budget).unwrap();
+}
+
+#[test]
+fn local_fast_checks_can_lease_the_check_slot_during_a_writer_turn() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut host = Host::prepared_fixture(dir.path());
+    let pin = host.cargo_build().unwrap();
+    let writer =
+        pg_worker_core::cargo_pool::acquire_slot(&pin.primary, 2, "writer-turn", None).unwrap();
+    assert_eq!(writer.slot_index, 0);
+    fs::write(host.cwd.join("fixture-check-slot"), "").unwrap();
+    let head = host.head().unwrap();
+
+    host.fast_checks_with_scrub(&head, None).unwrap();
+
+    assert!(host.stamped(&head));
+    assert!(pg_worker_core::cargo_cache::try_shared_lease(&writer.path)
+        .unwrap()
+        .is_none());
+    assert!(
+        pg_worker_core::cargo_pool::acquire_check_slot(&pin.primary, 2, "next-check", None).is_ok()
+    );
 }
 
 #[test]
@@ -498,8 +596,14 @@ fn a_fresh_feeder_launch_renders_the_gate_paths_before_its_worktree_exists() {
     let record_path = dir.path().join("state/runs/run-fresh/record.json");
     let record = json!({"run_id":"run-fresh", "repo":repo, "base_ref":"refs/heads/main",
         "tool_path":"/nonexistent", "cwd":dir.path().join("worktree-not-yet-created")});
-    let request = json!({"record":record, "record_path":record_path, "card":{},
-        "prompt": include_str!("../tests/fixtures/feeder-batch-input.txt")});
+    let review_dir = dir.path().join("reviews");
+    let escaped = serde_json::to_string(&review_dir).unwrap();
+    let prompt = include_str!("../tests/fixtures/feeder-batch-input.txt")
+        .replace("/reviews", escaped.trim_matches('"'));
+    let request = json!({"record":record, "record_path":record_path,
+        "card":{"review_dir":review_dir,
+            "writer_status_path":review_dir.join("status-alpha-1-c71d5edc-e0.txt")},
+        "prompt":prompt});
     let mut host = Host::from_request(&request, &record, record_path).unwrap();
     host.configure(&request).unwrap();
     let line = host
@@ -533,7 +637,7 @@ fn a_failing_command_carries_its_stdout_and_stderr() {
 }
 #[cfg(unix)]
 #[test]
-fn busy_exit_maps_to_fast_checks_busy_and_other_exits_to_failed() {
+fn busy_exits_keep_their_retry_reasons() {
     use std::{os::unix::process::ExitStatusExt, process::ExitStatus};
 
     let error = |code| shared_check_error(&ExitStatus::from_raw(code << 8), "fixture stderr");
@@ -541,7 +645,10 @@ fn busy_exit_maps_to_fast_checks_busy_and_other_exits_to_failed() {
         error(75).as_deref(),
         Some("fast_checks_busy: fixture stderr")
     );
-    assert_eq!(error(76), error(75));
+    assert_eq!(
+        error(pg_worker_core::fast_check_stamp::HOST_BUSY_EXIT).as_deref(),
+        Some("host_busy: fixture stderr")
+    );
     let failed = error(1).unwrap();
     assert!(
         failed.starts_with("plangraph fast-checks failed ("),
@@ -549,4 +656,36 @@ fn busy_exit_maps_to_fast_checks_busy_and_other_exits_to_failed() {
     );
     assert!(failed.ends_with("fixture stderr"), "{failed}");
     assert_eq!(error(0), None);
+}
+/// A Keeper review still requires its contract suite with a file-only writer inventory.
+#[test]
+fn keeper_contract_suite_is_separate_from_the_writer_file_inventory() {
+    let dir = tempfile::tempdir().unwrap();
+    let (mut host, _, _) = super::sandbox_tests::fixture_host(&dir);
+    let base = host.git(&["rev-parse", "HEAD"]).unwrap();
+    host.git(&["update-ref", &host.base_pin(), &base]).unwrap();
+    let file = "src/plangraph/keeper/changed.rs";
+    fs::create_dir_all(host.cwd.join(file).parent().unwrap()).unwrap();
+    fs::write(host.cwd.join(file), "fixture\n").unwrap();
+    host.git(&["add", file]).unwrap();
+    host.git(&[
+        "-c",
+        "user.name=Fixture",
+        "-c",
+        "user.email=fixture@example.invalid",
+        "commit",
+        "-qm",
+        "keeper change",
+    ])
+    .unwrap();
+    let head = host.head().unwrap();
+    host.brief = "Fixture\n\nRequired test files:\n- tests/contract/test_fixture.py\n".into();
+    host.check_writer_test_inventory(&head).unwrap();
+    let prompt = host
+        .review_prompt((&base, &base, &Value::Null), &head, None, &[], "", "")
+        .unwrap();
+    assert!(
+        prompt.contains("Run the tests under `tests/contract`"),
+        "{prompt}"
+    );
 }

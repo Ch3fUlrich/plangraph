@@ -3,6 +3,7 @@ use super::{
     process::capture,
     Request,
 };
+use pg_worker_core::host_profile::HostProfile;
 use serde_json::{json, Value};
 use std::{
     path::Path,
@@ -10,7 +11,8 @@ use std::{
     time::Duration,
 };
 
-const WINDOWS_FREE: &str = "(Get-CimInstance Win32_OperatingSystem).FreePhysicalMemory";
+#[path = "placement_capacity.rs"]
+mod capacity;
 
 pub(super) struct Placement {
     local: String,
@@ -25,6 +27,10 @@ pub(super) struct Host(Value);
 impl Host {
     pub fn name(&self) -> &str {
         self.0["name"].as_str().unwrap_or_default()
+    }
+    /// The reason for the origin's placement, when the probe returned CPU readings.
+    pub(super) fn reason(&self) -> Option<&str> {
+        self.0["placement_reason"].as_str()
     }
     fn ssh(&self) -> Option<&str> {
         self.0["ssh"].as_str()
@@ -191,14 +197,14 @@ impl Placement {
                 "respawn refused: this host is not in the placement policy and the saved spec names no host (set FLEET_LOCAL_HOST to its policy name)"
             )?.name());
         }
-        let host = self.select(explicit)?;
+        let host = self.select(explicit, Path::new(&request.args.cwd))?;
         if self.worker
             && explicit.is_some()
             && host.last_resort()
             && !forwarded
             && var("FLEET_LAST_RESORT_REASON").is_none()
         {
-            if let Ok(other) = self.select(None) {
+            if let Ok(other) = self.select(None, Path::new(&request.args.cwd)) {
                 if !other.last_resort() {
                     let role = &request.args.role;
                     let other = other.name();
@@ -210,7 +216,8 @@ impl Placement {
         Ok(host)
     }
 
-    fn select(&self, explicit: Option<&str>) -> Result<Host, String> {
+    /// Check liveness, memory, and disk before comparing worker CPU headroom.
+    fn select(&self, explicit: Option<&str>, cwd: &Path) -> Result<Host, String> {
         let mut pool = if explicit.is_some() || self.hosts.is_empty() {
             let (host, _) = self.fallback(explicit, |_| {
                 unreachable!("no memory read for a named or empty policy")
@@ -219,21 +226,28 @@ impl Placement {
         } else {
             self.hosts.clone()
         };
-        let compare = self.worker && explicit.is_none() && pool.iter().any(Host::last_resort);
-        if compare {
-            pool.sort_by_key(Host::last_resort);
-        } else if let Some(index) = pool.iter().position(|h| self.local(h)) {
+        let compare = self.worker && explicit.is_none();
+        if let Some(index) = pool.iter().position(|h| !compare && self.local(h)) {
             pool.drain(..index);
         }
-        let mut best = None;
-        for host in pool {
+        let state = super::round_state::spawn_state_dir();
+        let mut fits = Vec::new();
+        let mut disk_refusal = None;
+        for mut host in pool {
             if explicit.is_none() && !host.enabled() {
                 continue;
             }
-            if compare && host.last_resort() && best.is_some() {
-                break;
-            }
             let name = host.name();
+            if let Some(reason) = self
+                .policy_host(&host)
+                .and_then(|name| pg_worker_core::worker_host::placement_refusal(&state, name))
+            {
+                eprintln!("skip {name}: {reason}");
+                if explicit.is_some() {
+                    return Err(format!("refused host {name}: {reason}"));
+                }
+                continue;
+            }
             let floor = match host.floor() {
                 Ok(value) => value,
                 Err(error) => {
@@ -241,7 +255,7 @@ impl Placement {
                     continue;
                 }
             };
-            let Some(memory) = self.memory(&host, compare) else {
+            let Some((memory, cpu, disk_mb)) = self.capacity(&host, cwd, compare) else {
                 eprintln!("skip {name}: memory unknown");
                 continue;
             };
@@ -252,18 +266,58 @@ impl Placement {
                 }
                 continue;
             }
-            if !compare || host.last_resort() {
+            let disk_floor = host.0["disk_floor_gb"]
+                .as_u64()
+                .map(|gib| gib.saturating_mul(1024))
+                .or_else(|| host.0["disk_floor_mb"].as_u64())
+                .unwrap_or(5 * 1024);
+            if let Some(free) = disk_mb.filter(|&free| free < disk_floor) {
+                let refusal = format!(
+                    "{name} below disk floor: {free} MB available, floor {disk_floor} MB (no queue)"
+                );
+                eprintln!("skip {refusal}");
+                if explicit.is_some() {
+                    return Err(refusal);
+                }
+                disk_refusal = Some(refusal);
+                continue;
+            }
+            let threshold = HostProfile::placement_cpu_threshold(
+                cwd,
+                name,
+                host.0["cpu_load_threshold"].as_f64(),
+            );
+            let busy = cpu.is_some_and(|cpu| cpu.load_per_core >= threshold);
+            if let Some(cpu) = cpu {
+                let mode = if explicit.is_some() {
+                    "explicit host; "
+                } else if busy {
+                    "cpu_busy fallback; "
+                } else {
+                    ""
+                };
+                host.0["placement_reason"] = json!(format!("{mode}{}", cpu.reason(memory)));
+            }
+            if !compare {
                 return Ok(host);
             }
-            if best
-                .as_ref()
-                .is_none_or(|(headroom, _)| memory - floor > *headroom)
-            {
-                best = Some((memory - floor, host));
-            }
+            fits.push((host, busy, cpu));
         }
-        best.map(|(_, host)| host)
-            .ok_or_else(|| "no host above memory floor (no queue)".to_owned())
+        fits.into_iter()
+            .min_by(
+                |(left, left_busy, left_cpu), (right, right_busy, right_cpu)| {
+                    (left_busy, left.last_resort(), left_cpu.is_none())
+                        .cmp(&(right_busy, right.last_resort(), right_cpu.is_none()))
+                        .then_with(|| match (left_cpu, right_cpu) {
+                            (Some(left), Some(right)) => left.compare(*right),
+                            _ => std::cmp::Ordering::Equal,
+                        })
+                },
+            )
+            .map(|(host, _, _)| host)
+            .ok_or_else(|| {
+                disk_refusal.unwrap_or_else(|| "no host above memory floor (no queue)".into())
+            })
     }
 
     fn named(&self, name: &str) -> Result<Host, String> {
@@ -277,40 +331,6 @@ impl Placement {
             return Ok(Host(json!({"name": name, "ssh": name})));
         }
         Err(format!("refused host {name}: unknown host"))
-    }
-
-    fn memory(&self, host: &Host, compare: bool) -> Option<u64> {
-        let local = self.local(host);
-        let windows = if host.0["memory_source"] == "windows" && (!local || compare) {
-            let mut command = if local {
-                let mut command = Command::new("powershell.exe");
-                command.env_remove("FLEET_FORWARDED");
-                command.args(["-NoProfile", "-Command", WINDOWS_FREE]);
-                command
-            } else {
-                let mut command = host.ssh_command(5).ok()?;
-                command.arg(format!("powershell -NoProfile -Command \"{WINDOWS_FREE}\""));
-                command
-            };
-            let output = run_probe(&mut command, 10)?.replace('\0', "");
-            Some(output.trim().parse::<u64>().ok()? / 1024)
-        } else {
-            None
-        };
-        let info = if local {
-            read_text(Path::new("/proc/meminfo")).ok()?
-        } else {
-            let mut command = if host.0["shell"] == "bash" {
-                host.bash("cat /proc/meminfo").ok()?
-            } else {
-                let mut command = host.ssh_command(3).ok()?;
-                command.arg("cat /proc/meminfo");
-                command
-            };
-            run_probe(&mut command, 5)?
-        };
-        let memory = meminfo(&info)?;
-        Some(windows.map_or(memory, |windows| memory.min(windows)))
     }
 }
 

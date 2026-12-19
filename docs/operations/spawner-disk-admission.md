@@ -144,6 +144,15 @@ two hours without writes, including on disks above the cleanup threshold.
 It checks process references again before removing a tree and requires its
 commit to remain reachable from a Git ref.
 
+### Native writer disk-floor watchdog
+
+The supervisor rechecks a low reading on the named path before stopping the writer.
+After a recovered reading it samples the writer's filesystems again and confirms
+any new low reading on its named path. A confirmation above 20 GB counts toward
+the host's one-hour watchdog window, at most once per floor check. On the third
+such observation, the supervisor emits `DISK-LOW-CONTRADICTION` with the run ID,
+limiting path and both byte counts.
+
 ### Fast-checks Cargo pool admission
 
 `plangraph fast-checks` leases an idle secondary slot and uses its persistent
@@ -289,6 +298,25 @@ Seeding a run uses a shared lease on the primary target while Cargo's own
 locks protect active build output. The copy is capped at 4 GiB and admission
 also checks the space above the writer's start floor.
 
-Checks that do not invoke Cargo can record a legacy placement without
-allocating a target directory. Relocated pool directories still require
-ownership, mount, and write-access checks.
+Fast-check dispatch uses the sampled one-minute load and rejects hosts with
+more than 0.7 load per available processor. The dispatch log records each
+attempt's host, attempt number and verdict.
+
+## Native writer capacity waits
+
+Native writer turns and local Cargo checks share the existing host build slots.
+Slot count follows the configured CPU, RAM and measured work-drive capacity.
+The run keeps its private Cargo target between turns and releases its build
+slot when the active command finishes. The batch runner saves the terminal
+record before reclaiming the target. A failed final worktree check is saved
+with the diagnostic and the run still releases its target.
+
+When a slot, target lease, review seat or exact-head CI result is pending, the
+supervisor keeps the current head and waits. The run record's `capacity_wait`
+contains the phase, reason, start time and retry number. The owner remains
+running and cancellable during the wait, retaining its item claims. Parking
+sets `writer_place_released`, so the feeder excludes the run from writer-place
+occupancy until the wait clears. A successful admission records the finished
+wait. A cooperative writer stop interrupts the next retry boundary.
+[Writer-place record](../../rust/pg-spawnd/src/native_writer_stage.rs#L51-L55)
+and [feeder occupancy](../../rust/plangraph-cli/src/feeder/sources.rs#L256-L262).

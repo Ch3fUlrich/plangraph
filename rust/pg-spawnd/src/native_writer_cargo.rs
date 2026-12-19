@@ -1,7 +1,86 @@
 //! The native writer's exclusive target and build-mount handoff for checks and push.
 use super::{Host, Placement, PIN_ENV};
-use pg_worker_core::{cargo_cache, cargo_pool, cargo_run_target};
-use std::{path::Path, process::Command, time::Duration};
+use pg_worker_core::{
+    cargo_build_target::native_directory, cargo_cache, cargo_pool, cargo_run_target,
+    redact::redacted_tail,
+};
+use std::{
+    io,
+    path::Path,
+    process::{Command, Output},
+    time::Duration,
+};
+
+/// Hold a private reusable target independently of the host-wide build slot.
+pub(super) struct WriterTarget {
+    pub(super) target: cargo_pool::SlotLease,
+    pub(super) place: std::cell::RefCell<Option<cargo_pool::SlotLease>>,
+}
+
+/// Give each planned Clippy package its own command without changing its flags.
+fn pre_review_lint_commands(command: &str) -> Vec<Vec<&str>> {
+    let args: Vec<_> = command.split_ascii_whitespace().collect();
+    if args.first() != Some(&"clippy") {
+        return vec![args];
+    }
+    let separator = args.iter().position(|arg| *arg == "--");
+    let (cargo_args, tool_args) = args.split_at(separator.unwrap_or(args.len()));
+    let mut options = Vec::new();
+    let mut packages = Vec::new();
+    let mut cargo_args = cargo_args.iter().copied();
+    while let Some(arg) = cargo_args.next() {
+        if arg == "-p" {
+            let Some(package) = cargo_args.next() else {
+                return vec![args];
+            };
+            packages.push(package);
+        } else {
+            options.push(arg);
+        }
+    }
+    if packages.len() < 2 {
+        return vec![args];
+    }
+    packages
+        .into_iter()
+        .map(|package| {
+            options
+                .iter()
+                .copied()
+                .chain(["-p", package])
+                .chain(tool_args.iter().copied())
+                .collect()
+        })
+        .collect()
+}
+
+/// Run an admitted pre-review Cargo command and report its result.
+fn run_pre_review_lint(
+    cargo: &mut Command,
+    command: &str,
+    capture: impl FnOnce(&mut Command, Duration) -> io::Result<Output>,
+) -> Result<(), String> {
+    let budget = Duration::from_secs(900);
+    let output = capture(cargo, budget).map_err(|error| {
+        if error.kind() == io::ErrorKind::TimedOut {
+            format!(
+                "cargo {command} timed out after {} seconds",
+                budget.as_secs()
+            )
+        } else {
+            format!("cargo {command}: {error}")
+        }
+    })?;
+    if output.status.success() {
+        return Ok(());
+    }
+    Err(format!(
+        "cargo {command} exited {}: {}\n{}",
+        output.status,
+        redacted_tail(&String::from_utf8_lossy(&output.stdout), 40, 16 * 1024),
+        redacted_tail(&String::from_utf8_lossy(&output.stderr), 40, 16 * 1024)
+    ))
+}
 
 /// Preserve the pool admission and set both Cargo directories to the selected target.
 pub(super) fn configure_build(
@@ -24,7 +103,7 @@ impl Host {
     /// round and for a resume. It never waits: no idle pool slot to seed from means a cold start.
     pub(super) fn cargo_slot(&self, pin: &Placement) -> Result<&cargo_pool::SlotLease, String> {
         if let Some(slot) = self.cargo_slot.get() {
-            return Ok(slot);
+            return Ok(&slot.target);
         }
         self.lease_cargo_slot(pin)
     }
@@ -34,17 +113,27 @@ impl Host {
         pin: &Placement,
     ) -> Result<&cargo_pool::SlotLease, String> {
         let checkout = self.cwd.canonicalize().map_err(|error| error.to_string())?;
-        let pool = cargo_pool::pool_root(&pin.primary).map_err(|error| error.to_string())?;
-        let target = cargo_run_target::run_target_path(&pin.primary, &self.run_id)
+        pin.revalidate().map_err(|error| error.to_string())?;
+        let original_pool =
+            cargo_pool::pool_root(&pin.primary).map_err(|error| error.to_string())?;
+        let pool = native_directory(&original_pool).map_err(|error| error.to_string())?;
+        let candidate = cargo_run_target::run_target_path(&pin.primary, &self.run_id)
+            .map_err(|error| error.to_string())?;
+        let target = native_directory(&pool.join(candidate.file_name().expect("run target name")))
             .map_err(|error| error.to_string())?;
         for path in [&target, &pool] {
-            cargo_cache::require_writer_target(&checkout, Some(path.as_os_str()), path)
-                .map_err(|error| error.to_string())?;
-            if path.is_symlink() {
-                return Err("native writer cargo target is a symlink".into());
+            let canonical =
+                cargo_cache::require_writer_target(&checkout, Some(path.as_os_str()), path)
+                    .map_err(|error| error.to_string())?;
+            if canonical != *path {
+                return Err("native writer Cargo directory has a symlink ancestor".into());
             }
         }
-        prepare_directory(&checkout, pin, &pin.primary).map_err(|error| {
+        let prepare_primary = || {
+            let primary = native_directory(&pin.primary)?;
+            prepare_directory(&checkout, pin, &primary)
+        };
+        prepare_primary().map_err(|error| {
             format!(
                 "cannot prepare primary Cargo target {}: {error}",
                 pin.primary.display()
@@ -75,14 +164,21 @@ impl Host {
                     .saturating_sub(super::native_writer::DISK_FLOOR_GB << 30)
             })
             .unwrap_or(0);
-        let lease = cargo_run_target::acquire_run_target(&pin.primary, &self.run_id, budget)
-            .map_err(|error| error.to_string())?;
+        let lease =
+            cargo_run_target::acquire_at(&pin.primary, &pool, &target, &self.run_id, budget)
+                .map_err(|error| error.to_string())?;
         eprintln!(
             "native writer {} took its Cargo target {}",
             self.run_id,
             lease.path.display()
         );
-        Ok(self.cargo_slot.get_or_init(|| lease))
+        Ok(&self
+            .cargo_slot
+            .get_or_init(|| WriterTarget {
+                target: lease,
+                place: Default::default(),
+            })
+            .target)
     }
 
     /// Ensure the leased directory exists on the host before passing it to a writer sandbox.
@@ -105,9 +201,10 @@ impl Host {
 
     /// Release the lease after writer work and reclaim its target at terminal exit.
     pub(super) fn end_cargo_target(&mut self, terminal: bool) {
-        let Some(lease) = self.cargo_slot.take() else {
+        let Some(slot) = self.cargo_slot.take() else {
             return;
         };
+        let lease = slot.target;
         if !terminal {
             cargo_run_target::touch_run_target(&lease.path);
             return;
@@ -121,6 +218,52 @@ impl Host {
             ),
         }
     }
+    /// Hold one of the existing pool slots for active builds on the admitted work disk.
+    pub(super) fn claim_build_place(
+        &self,
+        pin: &Placement,
+    ) -> Result<cargo_pool::SlotLease, String> {
+        self.claim_build_slot(pin, cargo_pool::configured_slot_count(&pin.primary))
+    }
+
+    /// Acquire one slot using a measured pool size and validate every candidate path.
+    fn claim_build_slot(
+        &self,
+        pin: &Placement,
+        count: usize,
+    ) -> Result<cargo_pool::SlotLease, String> {
+        let checkout = self.cwd.canonicalize().map_err(|error| error.to_string())?;
+        let directory = |path: &Path| {
+            pin.revalidate()?;
+            let path = native_directory(path)?;
+            let checked =
+                cargo_cache::require_writer_target(&checkout, Some(path.as_os_str()), &path)?;
+            if checked != path {
+                return Err(io::Error::other("Cargo build slot is a symlink"));
+            }
+            #[cfg(target_os = "linux")]
+            if let Some(mount) = cargo_cache::BuildMount::open(pin)? {
+                return mount.directory(&path).map(Some);
+            }
+            std::fs::create_dir_all(path)?;
+            Ok(None)
+        };
+        cargo_pool::acquire_slot_with(
+            &pin.primary,
+            count,
+            &self.run_id,
+            Some(&self.state),
+            directory,
+        )
+        .map_err(|error| {
+            if error.kind() == io::ErrorKind::WouldBlock {
+                format!("{}: {error}", super::native_writer::FAST_CHECKS_BUSY)
+            } else {
+                format!("Cargo build admission: {error}")
+            }
+        })
+    }
+
     /// Apply the writer's target and shared build settings to a direct Cargo command.
     pub(super) fn apply_cargo_build(&self, command: &mut Command) -> Result<(), String> {
         let pin = self.apply_cargo_target(command)?;
@@ -142,8 +285,32 @@ impl Host {
         Ok(pin)
     }
 
-    /// Run the format and lint steps from the shared affected plan in the writer's reserved slot.
+    /// List the paths in the committed head delta, including both sides of renames.
+    pub(super) fn committed_paths(&self, base: &str, head: &str) -> Result<Vec<String>, String> {
+        let diff = Self::listing_in(self.command("git").current_dir(&self.cwd).args([
+            "diff",
+            "--name-only",
+            "--no-renames",
+            "-z",
+            &format!("{base}...{head}"),
+            "--",
+        ]))?;
+        Ok(diff.split_terminator('\0').map(str::to_owned).collect())
+    }
+
+    /// Run the committed head's format and lint steps in the writer's reserved slot.
     pub(super) fn pre_review_lints(&self) -> Result<(), String> {
+        self.pre_review_lints_with(|command, budget| {
+            pg_worker_core::host_command::isolate_git(command);
+            pg_worker_core::host_command::capture_task(command, budget)
+        })
+    }
+
+    /// Run each planned Cargo step with the admitted target and a bounded subprocess.
+    fn pre_review_lints_with(
+        &self,
+        mut run_lint: impl FnMut(&mut Command, Duration) -> io::Result<Output>,
+    ) -> Result<(), String> {
         if !self.cwd.join("rust/Cargo.toml").is_file()
             || ![
                 "tools/ci_select.py",
@@ -162,21 +329,27 @@ impl Host {
                 .args(paths)
                 .current_dir(&self.cwd),
         )?;
-        run_pre_review_lints(&plan, |command, timeout| {
+        let mut place = None;
+        for args in plan
+            .lines()
+            .filter_map(|line| {
+                let (label, args) = line.split_once(": cargo ")?;
+                let verb = label.rsplit_once('/')?.1;
+                (matches!(verb, "fmt" | "clippy")
+                    && args.split_ascii_whitespace().next() == Some(verb))
+                .then_some(args)
+            })
+            .flat_map(pre_review_lint_commands)
+        {
             let mut lint = self.command("cargo");
-            lint.args(command.split_ascii_whitespace())
-                .current_dir(&self.cwd);
+            lint.args(&args).current_dir(&self.cwd);
             self.apply_cargo_build(&mut lint)?;
-            let (code, stdout, stderr) = crate::adapter::run_command(lint, timeout)
-                .map_err(|error| error.into_error_data().message.into_owned())?;
-            if code != 0 {
-                return Err(format!(
-                    "{command} exited {code}: {}\n{stderr}",
-                    String::from_utf8_lossy(&stdout)
-                ));
+            if place.is_none() {
+                place = Some(self.claim_build_place(&self.cargo_build()?)?);
             }
-            Ok(())
-        })
+            run_pre_review_lint(&mut lint, &args.join(" "), &mut run_lint)?;
+        }
+        Ok(())
     }
 
     /// Construct the owned fast-check command with the writer's admitted build mount.
@@ -202,43 +375,39 @@ impl Host {
             .arg(self.base_pin())
             .env("PLANGRAPH_STATE_DIR", &self.state)
             .env("PG_FAST_CHECK_RUN_ID", &self.run_id)
+            .env(
+                pg_worker_core::run::record::HELPER_OWNER_ENV,
+                &self.record_path,
+            )
             .env_remove("PG_FAST_CHECK_SLOT_WAIT_S");
         self.apply_cargo_target(&mut command)?;
         Ok(command)
     }
 }
 
-/// Run lint steps from the affected plan, leaving the test steps to the check runner.
-fn run_pre_review_lints(
-    plan: &str,
-    mut run: impl FnMut(&str, Duration) -> Result<(), String>,
-) -> Result<(), String> {
-    for (label, args, budget) in plan.lines().filter_map(|line| {
-        let (label, args) = line.split_once(": cargo ")?;
-        let verb = label.rsplit_once('/')?.1;
-        let seconds = match verb {
-            "fmt" => 120,
-            // Clippy compiles the selected crates and their dependencies on a cold target.
-            "clippy" => 540,
-            _ => return None,
-        };
-        (args.split_ascii_whitespace().next() == Some(verb)).then_some((
-            label,
-            args,
-            Duration::from_secs(seconds),
-        ))
-    }) {
-        run(args, budget).map_err(|error| format!("{label}: {error}"))?;
-    }
-    Ok(())
-}
-
 /// Prepare a Cargo directory without following a replacement mount or overlapping the checkout.
 fn prepare_directory(checkout: &Path, pin: &Placement, path: &Path) -> std::io::Result<()> {
     let directory = cargo_cache::require_writer_target(checkout, Some(path.as_os_str()), path)?;
+    if directory != path {
+        return Err(std::io::Error::other(
+            "selected Cargo directory changed after admission",
+        ));
+    }
     #[cfg(target_os = "linux")]
     if let Some(mount) = cargo_cache::BuildMount::open(pin)? {
-        return mount.directory(path).map(drop);
+        if pin
+            .mount
+            .as_ref()
+            .is_some_and(|root| path.starts_with(root))
+        {
+            return mount.directory(path).map(drop);
+        }
+        if path.symlink_metadata().is_ok_and(|meta| meta.is_dir()) {
+            return Ok(());
+        }
+        return Err(std::io::Error::other(
+            "relocated Cargo directory disappeared",
+        ));
     }
     #[cfg(not(target_os = "linux"))]
     pin.revalidate()?;
@@ -246,204 +415,17 @@ fn prepare_directory(checkout: &Path, pin: &Placement, path: &Path) -> std::io::
 }
 
 #[cfg(all(test, unix))]
-mod tests {
-    use super::super::sandbox_tests::fixture_host;
-    use super::*;
-    use serde_json::json;
-    use std::{fs, path::PathBuf};
+#[path = "native_writer_cargo_tests.rs"]
+mod tests;
 
-    fn target_of(host: &Host, session: Option<&str>) -> PathBuf {
-        let turn = host
-            .writer_command("codex", session, host.record_path.parent().unwrap())
-            .unwrap();
-        let (_, target) = turn
-            .get_envs()
-            .find(|(key, _)| *key == "CARGO_TARGET_DIR")
-            .unwrap();
-        PathBuf::from(target.unwrap())
-    }
-
-    fn pinned(host: &Host, pin: &Placement) {
-        fs::create_dir_all(host.record_path.parent().unwrap()).unwrap();
-        fs::write(&host.record_path, json!({"cargo_build":pin}).to_string()).unwrap();
-    }
-
-    /// The writer's report must stay in place without widening the committed lint plan.
-    #[test]
-    fn pre_review_lint_plan_uses_committed_paths_with_status_present() {
-        let dir = tempfile::tempdir().unwrap();
-        let (mut host, _, cwd) = fixture_host(&dir);
-        let git = |args: &[&str]| {
-            super::super::output(pg_worker_core::git_test_support::command(&cwd).args(args))
-                .unwrap()
-        };
-        git(&["update-ref", &host.base_pin(), "HEAD"]);
-        fs::create_dir_all(cwd.join("rust/pg-spawnd/src")).unwrap();
-        fs::write(cwd.join("rust/pg-spawnd/src/committed change.rs"), "").unwrap();
-        git(&["add", "."]);
-        git(&["commit", "-qm", "change"]);
-        for path in [
-            "rust/Cargo.toml",
-            "tools/ci_select.py",
-            "reviews/status.txt",
-        ] {
-            fs::create_dir_all(cwd.join(path).parent().unwrap()).unwrap();
-            fs::write(cwd.join(path), "").unwrap();
-        }
-        pg_worker_core::executable_test_support::write_private_executable(
-            dir.path().join("plangraph"),
-            "#!/bin/sh\nprintf '%s\\n' \"$@\" > plan-args\n",
-        );
-        host.tool_path = format!("{}:{}", dir.path().display(), host.tool_path);
-        host.pre_review_lints().unwrap();
-        let args = fs::read_to_string(cwd.join("plan-args")).unwrap();
-        assert!(
-            args.ends_with("--files\nrust/pg-spawnd/src/committed change.rs\n"),
-            "{args}"
-        );
-        assert!(cwd.join("reviews/status.txt").is_file());
-    }
-
-    #[test]
-    fn writer_creates_missing_primary_before_configuring_the_sandbox() {
-        let pool = tempfile::tempdir().unwrap();
-        let run = tempfile::tempdir().unwrap();
-        let (host, _, _) = fixture_host(&run);
-        let pin = Placement::legacy(pool.path().join("cache/cargo-target"));
-        pinned(&host, &pin);
-
-        assert!(!pin.primary.exists());
-        assert!(target_of(&host, None).is_dir());
-        assert!(pin.primary.is_dir());
-    }
-
-    /// A retained lease must still produce a writable root for the next Codex sandbox.
-    #[test]
-    fn writer_recreates_its_missing_target_before_the_second_turn() {
-        let run = tempfile::tempdir().unwrap();
-        let (host, _, _) = fixture_host(&run);
-        let target = target_of(&host, None);
-        fs::remove_dir_all(&target).unwrap();
-
-        assert_eq!(target_of(&host, Some("session")), target);
-        assert!(target.is_dir());
-        assert!(cargo_cache::try_exclusive_lease(&target).unwrap().is_none());
-    }
-
-    #[test]
-    fn writer_refuses_before_taking_a_slot_when_the_primary_cannot_be_created() {
-        let pool = tempfile::tempdir().unwrap();
-        let run = tempfile::tempdir().unwrap();
-        let (host, _, _) = fixture_host(&run);
-        let pin = Placement::legacy(pool.path().join("cargo-target"));
-        pinned(&host, &pin);
-        fs::write(&pin.primary, "occupied").unwrap();
-
-        let Err(error) = host.writer_command("codex", None, host.record_path.parent().unwrap())
-        else {
-            panic!("an occupied primary must refuse the launch");
-        };
-        assert!(error.contains("prepare primary Cargo target"), "{error}");
-        assert!(error.contains("cargo-target"), "{error}");
-        assert!(!cargo_pool::pool_root(&pin.primary).unwrap().exists());
-    }
-
-    #[test]
-    fn pre_review_cargo_uses_the_shared_build_settings() {
-        let run = tempfile::tempdir().unwrap();
-        let (host, _, _) = fixture_host(&run);
-        let settings = pg_worker_core::rust_build::RustBuild::current();
-        let expected = settings.incremental_flag();
-        let stale = if expected == "1" { "0" } else { "1" };
-        let mut lint = Command::new("cargo");
-        lint.env("CARGO_INCREMENTAL", stale)
-            .env_remove("CARGO_BUILD_JOBS")
-            .env_remove("RUST_TEST_THREADS");
-
-        host.apply_cargo_build(&mut lint).unwrap();
-
-        let setting = |name| {
-            lint.get_envs()
-                .find(|(key, _)| *key == name)
-                .and_then(|(_, value)| value)
-                .and_then(|value| value.to_str())
-        };
-        assert_eq!(setting("CARGO_INCREMENTAL"), Some(expected));
-        let jobs = settings.jobs(cargo_pool::host_cores(), 1).to_string();
-        assert_eq!(setting("CARGO_BUILD_JOBS"), Some(jobs.as_str()));
-        assert_eq!(setting("RUST_TEST_THREADS"), Some(jobs.as_str()));
-    }
-
-    /// A cold Clippy build gets the build limit and identifies its step if it expires.
-    #[test]
-    fn pre_review_clippy_uses_the_build_limit_and_labels_a_timeout() {
-        let plan = "rust/fmt: cargo fmt -- --check\nrust/clippy: cargo clippy -p fixture\n";
-        let err = run_pre_review_lints(plan, |args, timeout| match args {
-            "fmt -- --check" => {
-                assert_eq!(timeout, Duration::from_secs(120));
-                Ok(())
-            }
-            "clippy -p fixture" => {
-                assert_eq!(timeout, Duration::from_secs(540));
-                Err("command timed out".into())
-            }
-            _ => panic!("unexpected lint {args}"),
-        })
-        .unwrap_err();
-        assert_eq!(err, "rust/clippy: command timed out");
-    }
-
-    #[test]
-    fn two_runs_get_two_targets_for_turns_and_checks_without_waiting() {
-        let pool = tempfile::tempdir().unwrap();
-        let first_run = tempfile::tempdir().unwrap();
-        let second_run = tempfile::tempdir().unwrap();
-        let (first, _, _) = fixture_host(&first_run);
-        let (mut second, _, _) = fixture_host(&second_run);
-        second.run_id = "run-second".into();
-        let pin = Placement::legacy(pool.path().join("target"));
-        for host in [&first, &second] {
-            pinned(host, &pin);
-        }
-        let a = target_of(&first, None);
-        let b = target_of(&second, None);
-        assert_ne!(a, b);
-        assert!(a.ends_with("run-sandbox") && b.ends_with("run-second"));
-        assert_eq!(target_of(&first, Some("session")), a);
-        let checks = first.fast_checks_command().unwrap();
-        for name in ["CARGO_TARGET_DIR", "CARGO_BUILD_BUILD_DIR"] {
-            assert!(checks
-                .get_envs()
-                .any(|(key, value)| key == name && value == Some(a.as_os_str())));
-        }
-        assert!(cargo_cache::try_exclusive_lease(&a).unwrap().is_none());
-        drop(first);
-        assert!(cargo_cache::try_exclusive_lease(&a).unwrap().is_some());
-        assert!(cargo_cache::try_exclusive_lease(&b).unwrap().is_none());
-    }
-
-    #[test]
-    fn a_resumed_run_gets_its_old_target_back_and_a_completed_run_removes_it() {
-        let pool = tempfile::tempdir().unwrap();
-        let dir = tempfile::tempdir().unwrap();
-        let pin = Placement::legacy(pool.path().join("target"));
-        let (first, _, _) = fixture_host(&dir);
-        pinned(&first, &pin);
-        let target = target_of(&first, None);
-        fs::write(target.join("compiled"), "warm").unwrap();
-        drop(first);
-        let again = tempfile::tempdir().unwrap();
-        let (mut resumed, _, _) = fixture_host(&again);
-        pinned(&resumed, &pin);
-        assert_eq!(target_of(&resumed, Some("session")), target);
-        assert_eq!(fs::read_to_string(target.join("compiled")).unwrap(), "warm");
-        resumed.end_cargo_target(false);
-        assert!(
-            target.join("compiled").exists(),
-            "an unfinished run keeps it"
-        );
-        assert_eq!(target_of(&resumed, None), target);
-        resumed.end_cargo_target(true);
-        assert!(!target.exists(), "a completed run removes it");
-    }
+/// Keep the pre-review lint deadline and writer effort instructions in sync.
+#[test]
+fn alpha_regression_writer_docs_match_native_admission() {
+    let docs = include_str!("../../../docs/native-codex-writer.md");
+    assert!(docs.contains("has fifteen minutes to lint"));
+    assert!(docs.contains(&format!("Omit the field to use `{}`", super::WRITER_EFFORT)));
+    assert!(docs.contains(&format!(
+        "omit `effort`, include `{}`",
+        super::WRITER_EFFORT
+    )));
 }

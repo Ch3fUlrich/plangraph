@@ -2,13 +2,17 @@
 //! Python spawner reads too (src/plangraph/config/role_headers.json).
 use pg_worker_core::writer_prompt::{leading_skill, ROLE_HEADERS};
 use serde_json::Value;
+
+const MERGE_MODE: &str = "MERGE WRITER";
 /// Instructions for writer turns managed by the native driver.
 pub const NATIVE_RULES: &str = concat!(
     "Native writer rules: new code is Rust with Rust tests. ",
-    "No new Python, shell or Node source files or additions to tools/new_code_allowlist.txt without an operator D-id; fixes inside existing Python files remain allowed until their port. ",
+    "For a Python fix, port the capability and its tests to Rust, switch callers and delete the old implementation and tests. ",
+    "New shell or Node source files and additions to tools/new_code_allowlist.txt require an operator D-id.\n",
     "Do not push. Commit your work and end your turn: the driver reviews the finished batch with other-family reviewers, resumes this session for findings, and runs the affected checks after acceptance.\n",
     "Use the inherited shared CARGO_TARGET_DIR for every Cargo command, including reviews and preflight. Never override it with a private /tmp or worktree target, --target-dir, or Cargo configuration.",
 );
+const PORT_RULE: &str = "port the capability and its tests to Rust";
 
 /// Render the configured header for an agent and role.
 pub fn header(agent: &str, role: &str) -> String {
@@ -21,9 +25,16 @@ pub fn header(agent: &str, role: &str) -> String {
         .expect("role header exists")
         .replace("{agent}", &name)
 }
-/// Recognize a leading batch skill or the sections of a generated batch brief.
+/// Recognize merge authority only on the opening line of the brief.
+pub(crate) fn merge_writer_body(brief: &str) -> Option<&str> {
+    let (mode, body) = brief.split_once('\n')?;
+    (mode.trim_end_matches('\r') == MERGE_MODE).then(|| body.trim_start_matches(['\r', '\n']))
+}
+
+/// Recognize a leading batch skill, merge mode or the sections of a generated batch brief.
 pub(crate) fn is_batch(brief: &str) -> bool {
-    leading_skill(brief) == Some("batch-writer")
+    merge_writer_body(brief).is_some()
+        || leading_skill(brief) == Some("batch-writer")
         || (brief.lines().any(|line| line == "# Items") && brief.contains("\n# Run values"))
 }
 
@@ -35,12 +46,45 @@ pub fn skill_name(brief: &str) -> &'static str {
         "implement"
     }
 }
-/// Render the header and byte-identical skill, with driver rules for native Codex.
+/// Render the role header and place the typed batch items before the writer workflow.
 pub fn compose(agent: &str, brief: &str, skill: Option<&str>) -> String {
-    let head = header(agent, "implement");
+    let (mode, role, brief) = match merge_writer_body(brief) {
+        Some(body) => (format!("{MERGE_MODE}\n\n"), "merge_writer", body),
+        None => (String::new(), "implement", brief),
+    };
+    let head = header(agent, role);
     let body = brief
         .strip_prefix(head.as_str())
         .map_or(brief, |rest| rest.trim_start_matches('\n'));
+    let skill_text = skill.unwrap_or_default();
+    let rules_block = |body: &str| {
+        if agent != "codex" {
+            return String::new();
+        }
+        let rules = if skill_text.contains(PORT_RULE) || body.contains(PORT_RULE) {
+            NATIVE_RULES.split_once('\n').unwrap().1
+        } else {
+            NATIVE_RULES
+        };
+        format!("{rules}\n\n")
+    };
+    if body.starts_with(crate::batch_writer_brief::RENDERED_HEADER) {
+        if let Some((items, run)) = body.rsplit_once("\n# Run values\n") {
+            let workflow = format!("{skill_text}\n{}", rules_block(items));
+            let workflow = workflow.trim();
+            let full_workflow = format!("{skill_text}\n{NATIVE_RULES}");
+            if workflow.is_empty()
+                || items.trim_end().ends_with(workflow)
+                || (agent == "codex" && items.trim_end().ends_with(full_workflow.trim()))
+            {
+                return format!("{mode}{head}\n\n{body}");
+            }
+            return format!(
+                "{mode}{head}\n\n{}\n\n{workflow}\n\n# Run values\n{run}",
+                items.trim_end()
+            );
+        }
+    }
     let (skill_block, body) = match skill {
         Some(text) => (
             format!("{text}\n"),
@@ -49,17 +93,69 @@ pub fn compose(agent: &str, brief: &str, skill: Option<&str>) -> String {
         ),
         None => (String::new(), body),
     };
-    let rules_block = if agent == "codex" {
-        format!("{NATIVE_RULES}\n\n")
+    let body = if agent == "codex" {
+        body.strip_prefix(NATIVE_RULES)
+            .map_or(body, |rest| rest.trim_start_matches('\n'))
     } else {
-        String::new()
+        body
     };
+    let rules_block = rules_block(body);
     let body = body.strip_prefix(&rules_block).unwrap_or(body);
-    format!("{head}\n\n{skill_block}{rules_block}{body}")
+    format!("{mode}{head}\n\n{skill_block}{rules_block}{body}")
 }
+
+/// Keep the explicit mode first when a native launch adds its memory preface.
+pub fn with_memory(prompt: &str, memory: &str) -> String {
+    match merge_writer_body(prompt) {
+        Some(body) => format!("{MERGE_MODE}\n\n{memory}{body}"),
+        None => format!("{memory}{prompt}"),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// An explicit opening mode scopes merge authority to the assigned heads.
+    #[test]
+    fn merge_writer_mode_precedes_the_header_and_retains_all_three_heads() {
+        let heads = ["1".repeat(40), "2".repeat(40), "3".repeat(40)];
+        let brief = format!("MERGE WRITER\n\nAssigned heads:\n{}\n", heads.join("\n"));
+        let skill = include_str!("../../../skills/batch-writer/SKILL.md");
+        assert_eq!(skill_name(&brief), "batch-writer");
+        let rendered = compose("codex", &brief, Some(skill));
+        assert!(rendered.starts_with("MERGE WRITER\n\nYou run as the Codex agent."));
+        assert!(rendered.contains("Merge only the heads listed in the brief"));
+        assert!(!rendered.contains(&header("codex", "implement")));
+        assert_eq!(rendered.matches("MERGE WRITER\n\n").count(), 1);
+        assert!(rendered.ends_with(&format!("Assigned heads:\n{}\n", heads.join("\n"))));
+        assert_eq!(compose("codex", &rendered, Some(skill)), rendered);
+        let with_memory = with_memory(&rendered, "Memory preface\n\n");
+        assert!(with_memory.starts_with("MERGE WRITER\n\nMemory preface\n\nYou run as"));
+
+        let quoted = format!("# Items\n\n{brief}");
+        assert!(compose("codex", &quoted, Some(skill)).starts_with(&header("codex", "implement")));
+    }
+
+    #[test]
+    fn writer_briefs_carry_the_port_rule_and_respect_commit_authority() {
+        let batch = include_str!("../../../skills/batch-writer/SKILL.md");
+        let piecewise = include_str!("../../../src/plangraph/review/writer_brief.md");
+        let feeder = include_str!("../../../deploy/feeder/house-rules.md");
+        let planner =
+            include_str!("../../../skills/plangraph-planning/references/task-contract.md");
+        for brief in [batch, piecewise, feeder, planner] {
+            assert_eq!(brief.matches(PORT_RULE).count(), 1);
+            assert_eq!(compose("codex", brief, None).matches(PORT_RULE).count(), 1);
+        }
+        assert!(batch.contains("`git reset` a commit away"));
+        assert_eq!(
+            compose("codex", batch, Some(batch))
+                .matches(PORT_RULE)
+                .count(),
+            1
+        );
+    }
 
     #[test]
     fn header_names_codex_without_autoos() {

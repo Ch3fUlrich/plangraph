@@ -78,7 +78,9 @@ pub(crate) fn validate(args: &Args) -> Result<(), ToolError> {
         "card.findings",
     ] {
         let unsupported = match option {
-            "seats" => args.get(option) == Some(&json!(true)),
+            "seats" => {
+                args.get(option) == Some(&json!(true)) && args.get("role") != Some(&json!("review"))
+            }
             "card.findings" => {
                 args.get("role").is_none_or(|role| role == "implement")
                     && args["card"].get("findings").is_some_and(truthy)
@@ -235,7 +237,10 @@ fn review_host_refusal(error: &ToolError) -> Option<&str> {
         .strip_prefix("unavailable: ")
         .or_else(|| message.strip_prefix("render_refused: "))
         .unwrap_or(message);
-    (reason == "not_served_on_host" || reason.starts_with("not_served_on_host:")).then_some(reason)
+    (reason == "not_served_on_host"
+        || reason.starts_with("not_served_on_host:")
+        || reason.starts_with(pg_worker_core::host_readiness::SANDBOX_UNAVAILABLE))
+    .then_some(reason)
 }
 
 /// The fallback pair over `paths` next to the runs already `started` (see `seat_fallback::cover`).
@@ -288,6 +293,7 @@ pub(crate) fn spawn(
         return placement::native_spawn(state, args);
     }
     if args.get("role").is_none_or(|role| role == "implement")
+        && !crate::muse::pinned(args)
         && (args
             .get("card")
             .and_then(|card| card.get("cwd"))
@@ -326,6 +332,9 @@ pub(crate) fn spawn(
     }
     if role == "review" && args["card"]["review_parts"] == true {
         return crate::review_part_families::dispatch(state, args, host, runs, &plan);
+    }
+    if role == "review" && args.get("seats") == Some(&json!(true)) {
+        return crate::muse::dispatch_seats(state, args, host, runs, &plan);
     }
     use crate::seat_admission::ReviewRoute;
     let (plan, slot) = if role == "review" && args.get("dry_run") != Some(&json!(true)) {

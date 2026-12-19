@@ -57,8 +57,9 @@ then the role skill (`batch-writer` for a batch brief, `implement`, or `review`)
 byte-identical from the run checkout's `origin/main` (the working-tree copy of the same file when no
 `origin/main` exists; if neither is readable the prompt carries the header only), then the caller's brief. A brief
 that already starts with the skill text gets it once.
-The native writer places its fixed gate and Cargo rules between the skill and
-the caller's brief.
+The native writer puts its fixed gate and Cargo rules next to the skill.
+In a versioned batch launch prompt, the role header is followed by the item
+specs, the skill and any native rules, and finally the Run values block.
 
 A review leg whose catalog `tool_mode` is `inline-only` gets the `review_inline` header and
 no skill text: the header holds the inline rules (no tools, the change is quoted in the
@@ -83,11 +84,25 @@ writer, start the prompt file or prompt text with the line
 lists the fields, including the fast-check commands, review command and wait in
 seconds, round cap and commit trailers.
 
+Items that depend on material outside the checkout declare `required_inputs`
+as an array of objects with a logical `name` and an optional
+`operator_owned` boolean. The top-level `required_input_manifest` maps each
+declared name to a `payload` object with `text` and the lowercase SHA-256
+digest of its UTF-8 bytes in `sha256`. An operator-owned procedure requires
+a public contract as its payload and a separate sanitized `fixture` object
+of the same shape. Admission refuses missing, altered or unsanitized data
+before a writer starts. The brief includes the verified text for each item.
+
 Both launchers render Items and Run values with the same Rust renderer. The
 fleet launcher adds the Claude role header and the batch-writer skill bundled
 with the binary. Native Codex adds its own role header, skill and worker
 instructions. The commands in Run values are brief text. The native worker
 enforces its own fast-check and review policy.
+
+The renderer refuses conflicting review ownership, destructive reset commands
+in the review slot, and full-suite commands in the legacy fast-check field.
+Follow an explicit operator authorization in the item spec or fix-round brief
+for the operation and revision it names.
 
 When an admitted Claude batch exits, fleet recovery checks its head in the
 recorded checkout. The run record and the outcome witness carry the same gate
@@ -97,3 +112,10 @@ Claude renders forwarded batch input on the launch host. It resolves the typed
 `run.base` in the launch checkout and saves the resulting commit with the typed
 keys and optional top-level `lane_override`. Respawn restores these fields from
 the original spawner record.
+
+## Native fix-round findings
+
+Native fix prompts group confirmed HIGH and MED findings by their file citation.
+Findings without a usable citation have their own group. The writer reports one
+`CLASS` line per finding using its number in the original review. The original
+verdict remains attached for context.

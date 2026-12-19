@@ -12,6 +12,30 @@ pub(crate) fn enqueue_return(
     reason: &str,
     findings: &[String],
 ) -> Result<bool, ToolError> {
+    enqueue_return_job(state, batch, item, reason, findings, None)
+}
+
+/// Bind a native return to its known writer, which can still be saving its terminal record.
+pub(crate) fn enqueue_native_return(
+    state: &Path,
+    batch: &str,
+    item: &str,
+    reason: &str,
+    findings: &[String],
+    run: &str,
+) -> Result<bool, ToolError> {
+    enqueue_return_job(state, batch, item, reason, findings, Some(run))
+}
+
+/// Save one return job, optionally pinning the original writer as part of the job.
+fn enqueue_return_job(
+    state: &Path,
+    batch: &str,
+    item: &str,
+    reason: &str,
+    findings: &[String],
+    origin: Option<&str>,
+) -> Result<bool, ToolError> {
     if !super::TRIGGERS.contains(&reason) {
         return Ok(false);
     }
@@ -29,7 +53,7 @@ pub(crate) fn enqueue_return(
     save(
         &path,
         &json!({"item":item,"batch_key":batch,"pr":"","kind":"return","reason":reason,
-        "queued_at":pg_worker_core::run::finalize::now(),
+        "queued_at":pg_worker_core::run::finalize::now(), "origin_run_id":origin,
         "plan":{"findings":findings},"report":"pending","error":null}),
     )?;
     Ok(true)

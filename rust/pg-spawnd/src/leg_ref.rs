@@ -171,7 +171,7 @@ pub(crate) fn admit_ref(
     let resolve = || {
         let mut selected = None;
         for key in ["leg", "model"] {
-            if let Some(value) = args.get(key) {
+            if let Some(value) = args.get(key).filter(|value| !value.is_null()) {
                 let reference = value
                     .as_str()
                     .ok_or_else(|| crate::placement::parameter("invalid leg/reference"))?;
@@ -259,10 +259,13 @@ impl LegCatalog for AdapterCatalog<'_> {
         }
         let (code, bytes, _) = crate::adapter::Adapter(self.state)
             .run(&["catalog".into()], Duration::from_secs(30))?;
-        let rows: Vec<LegRef> = serde_json::from_slice(&bytes)
+        let mut rows: Vec<LegRef> = serde_json::from_slice(&bytes)
             .ok()
             .filter(|_| code == 0)
             .ok_or_else(|| crate::placement::parameter("catalog unavailable"))?;
+        rows.push(
+            serde_json::from_value(crate::muse::leg().clone()).expect("valid Muse leg reference"),
+        );
         *cached = Some((self.state.into(), Instant::now(), rows.clone()));
         Ok(rows)
     }
@@ -272,25 +275,29 @@ pub(crate) fn admit(
     args: &crate::placement::Args,
 ) -> Result<crate::placement::Args, crate::errors::ToolError> {
     check_review_role(args)?;
-    if crate::cli_review::kind(args).is_some() {
-        if args.get("role").and_then(|v| v.as_str()) != Some("review") || args.contains_key("model")
-        {
+    let mut admitted = args.clone();
+    for key in ["leg", "model"] {
+        if admitted.get(key).is_some_and(serde_json::Value::is_null) {
+            admitted.remove(key);
+        }
+    }
+    let role = admitted
+        .get("role")
+        .and_then(|v| v.as_str())
+        .unwrap_or("implement");
+    if crate::cli_review::kind(&admitted).is_some() {
+        if role != "review" || admitted.contains_key("model") {
             return Err(crate::placement::parameter(
                 "CLI review kinds require role review and no model selector",
             ));
         }
-        return Ok(args.clone());
+        return Ok(admitted);
     }
-    let role = args
-        .get("role")
-        .and_then(|v| v.as_str())
-        .unwrap_or("implement");
     let mode = configured_mode(role);
-    let mut admitted = args.clone();
-    if mode != LegRefMode::Off && ["leg", "model"].iter().any(|k| args.contains_key(*k)) {
+    if mode != LegRefMode::Off && ["leg", "model"].iter().any(|k| admitted.contains_key(*k)) {
         // Reject malformed refs before even invoking the catalog adapter.
         let invalid = ["leg", "model"].iter().any(|k| {
-            args.get(*k).is_some_and(|v| {
+            admitted.get(*k).is_some_and(|v| {
                 v.as_str()
                     .is_none_or(|r| resolve_leg(r, role, &[]) == Err(RefError::Invalid))
             })

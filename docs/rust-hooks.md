@@ -240,7 +240,8 @@ language policy and the worker's pinned base. A Python freeze refusal names
 the affected file, gives the Rust port instructions, and records the diagnostic
 for the worker. Both regular and lab writer launches supply the base and a
 writable refusal path. The worker records unresolved refusals and can resume
-the same writer session up to twice with the Rust port brief.
+the same writer session up to twice with the Rust port brief. A candidate that
+passes the commit-message checks clears the refusal record.
 
 ## Pre-push tree isolation
 

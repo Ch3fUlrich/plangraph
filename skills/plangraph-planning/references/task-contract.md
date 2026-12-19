@@ -22,7 +22,7 @@ Forbidden:     <API changes, new dependencies, unrelated refactors, repo-wide gi
 Interfaces:    <signatures/contracts the task must honour; copied, not discovered>
 Acceptance:    <one command; pass = exit 0 and "N passed">
 Toolchain:     <lint, format, type-check, test commands, provided by the spawner>
-Language:      all code is Rust with Rust tests; Python is frozen (D-7207); no new shell file; an allowlist line needs an operator D-id
+Language:      all code is Rust with Rust tests. For a Python fix, port the capability and its tests to Rust, switch callers and delete the old implementation and tests (D-7207). No new shell file. An allowlist line needs an operator D-id.
 Rules:         load `coding-principles`; failing test first; document the why
 Worktree:      <branch/worktree name>; commit early; no repo-wide git operations
 Return:        done report (schema), or error record on tool failure

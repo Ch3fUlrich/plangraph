@@ -27,6 +27,18 @@ const CLASSES: [(&str, &[&str]); 4] = [
     ("Verify other recent HIGH/MED findings do not recur", &[]),
 ];
 
+/// Require a green receipt for the requested head from the checkout or its common state.
+pub(crate) fn require_local_fast_checks(cwd: &Path, head: &str) -> Result<(), ToolError> {
+    use pg_worker_core::fast_check_stamp as stamp;
+    let gitdir = crate::cli_review::git(cwd, &["rev-parse", "--absolute-git-dir"])?;
+    let own = fs::read_to_string(Path::new(&gitdir).join("fast-checks").join(head))
+        .is_ok_and(|text| stamp::text_is_green(&text, head));
+    if !own && !stamp::green(cwd, head) {
+        return Err(parameter("CLI review requires fast-checks stamp for HEAD"));
+    }
+    Ok(())
+}
+
 /// Description of a HIGH/MED/P1/P2 finding line, or None. Accepts `HIGH: x`,
 /// `FINDING: HIGH path - x`, `1. **MED** x`; path prefixes are not classified.
 pub(crate) fn finding_description(line: &str) -> Option<&str> {
@@ -38,7 +50,7 @@ pub(crate) fn finding_description(line: &str) -> Option<&str> {
 }
 
 /// Return the leading finding token and its payload for plaintext or Markdown lists.
-fn finding_head(line: &str) -> Option<(&str, &str)> {
+pub(crate) fn finding_head(line: &str) -> Option<(&str, &str)> {
     fn lead(s: &str) -> &str {
         s.trim_start_matches(|c: char| c.is_whitespace() || "#-*[(".contains(c))
     }
@@ -64,10 +76,7 @@ pub(crate) fn finding_lacks_entry_point(line: &str) -> bool {
     let Some((severity, tail)) = finding_head(line) else {
         return false;
     };
-    if !matches!(
-        severity,
-        "HIGH" | "MED" | "LOW" | "P1" | "P2" | "NEW-REQ" | "PROCESS"
-    ) {
+    if !finding_severity(severity) {
         return false;
     }
     let citation = tail
@@ -78,6 +87,18 @@ pub(crate) fn finding_lacks_entry_point(line: &str) -> bool {
             && !path.chars().any(char::is_whitespace)
             && line.parse::<usize>().is_ok_and(|line| line > 0)
     })
+}
+
+fn finding_severity(severity: &str) -> bool {
+    matches!(
+        severity,
+        "HIGH" | "MED" | "LOW" | "P1" | "P2" | "NEW-REQ" | "PROCESS"
+    )
+}
+
+/// Identify a finding line using the same severity syntax as entry-point validation.
+pub(crate) fn is_finding(line: &str) -> bool {
+    finding_head(line).is_some_and(|(severity, _)| finding_severity(severity))
 }
 
 fn finding_counts(directory: &Path) -> Result<[usize; 4], ToolError> {

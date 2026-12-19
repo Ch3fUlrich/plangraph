@@ -240,3 +240,87 @@ fn large_tool_review_attaches_only_the_assigned_scope() {
     assert!(!prompt.contains("b/y"));
     assert_eq!(launch.stdin.as_deref(), Some(prompt.as_str()));
 }
+
+/// A chatty seat still hits its wall clock, and a partial verdict cannot count.
+#[cfg(unix)]
+#[test]
+fn wall_clock_timeout_records_the_attempt_and_tries_the_next_leg() {
+    let work = tempfile::tempdir().unwrap();
+    let state = work.path().join("state");
+    let runs = super::executor_tests::fixture_runs(&state);
+    let scopes = fixture_scopes();
+    let first = json!({"id":"first","harness":"opencode","model":"first","family":"f",
+        "first_output_seconds":5,"review_limits":{"wall_clock_seconds":1}});
+    let next = json!({"id":"next","harness":"opencode","model":"next","family":"f"});
+    let route = json!({"first_leg":first,"legs":[first,next]});
+    let mut args = json!({"role":"review","prompt":"review","wait_seconds":8,"card":{}})
+        .as_object()
+        .unwrap()
+        .clone();
+    args.insert(crate::seat_fallback::FLAG.into(), json!(true));
+    let mut requests = Vec::new();
+    let result = crate::review_part_executor::run(
+        &runs,
+        &state,
+        &args,
+        "local",
+        &json!("review"),
+        &route,
+        &first,
+        work.path(),
+        false,
+        &scopes,
+        &mut |_, request| {
+            requests.push(request.clone());
+            let script = if request["leg"] == first {
+                "printf 'still exploring\\nVERDICT: REQUEST_CHANGES\\n'; exec sleep 120"
+            } else {
+                "exit 1"
+            };
+            Ok(LaunchSpec {
+                max_request_tokens: None,
+                split_inline_diff: false,
+                argv: vec!["/bin/sh".into(), "-c".into(), script.into()],
+                cwd: work.path().into(),
+                env: Default::default(),
+                stdin: Some("review".into()),
+                prompt: Some("review".into()),
+                warnings: None,
+                events: None,
+            })
+        },
+    )
+    .unwrap_or_else(|error| panic!("{}", error.into_error_data().message));
+    for request in &requests {
+        let id = request["run_id"].as_str().unwrap();
+        if !runs
+            .supervisor
+            .wait_finished(id, std::time::Duration::from_secs(1))
+        {
+            runs.supervisor.cancel(id);
+            let _ = runs
+                .supervisor
+                .wait_finished(id, std::time::Duration::from_secs(5));
+        }
+    }
+    assert_eq!(requests.len(), 4, "{result}");
+    assert_eq!(result["passed"], false);
+    for (index, part) in scopes.plan.manifest.parts.iter().enumerate() {
+        let attempts: Vec<_> = requests
+            .iter()
+            .filter(|r| r["card"]["diff_ref"]["paths"] == json!(part.paths))
+            .collect();
+        assert_eq!(attempts.len(), 2);
+        assert_eq!(attempts[1]["leg"], next);
+        let record = crate::records::read_record(&state, &attempts[0]["run_id"])
+            .unwrap_or_else(|error| panic!("{}", error.into_error_data().message));
+        let timeout = &record["review_timeout"];
+        assert_eq!(record["status"], "timeout", "{record}");
+        assert_eq!(timeout["kind"], "wall_clock");
+        assert_eq!(timeout["leg"], "first");
+        assert_eq!(timeout["part"], json!(index + 1));
+        assert!(timeout["elapsed_ms"].as_u64().unwrap() >= 1000);
+        assert!(timeout["last_activity"].as_f64().unwrap() > 0.0);
+        assert!(crate::review_split::seat_verdict(&state, &record).is_none());
+    }
+}

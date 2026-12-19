@@ -44,10 +44,11 @@ pub(crate) fn diff_paths(cwd: &Path, base: Option<&str>, head: &str) -> Vec<Stri
         .collect()
 }
 
-pub(crate) fn names_file(text: &str, paths: &[String]) -> bool {
+/// Match a changed path at filename boundaries, including extensionless paths.
+pub(crate) fn names_diff_file(text: &str, paths: &[String]) -> bool {
     // Boundaries prevent src/lib.rs from matching unrelated/src/lib.rs.bak.
     let path_char = |c: char| c.is_alphanumeric() || "_./-\\".contains(c);
-    if paths.iter().filter(|p| !p.is_empty()).any(|path| {
+    paths.iter().filter(|p| !p.is_empty()).any(|path| {
         text.match_indices(path.as_str()).any(|(start, _)| {
             !text[..start].chars().next_back().is_some_and(path_char) && {
                 let after = &text[start + path.len()..];
@@ -57,7 +58,12 @@ pub(crate) fn names_file(text: &str, paths: &[String]) -> bool {
                     })
             }
         })
-    }) {
+    })
+}
+
+/// Accept either a changed path or a file-and-line citation for CLI review evidence.
+pub(crate) fn names_file(text: &str, paths: &[String]) -> bool {
+    if names_diff_file(text, paths) {
         return true;
     }
     static FILE_LINE: OnceLock<regex::Regex> = OnceLock::new();

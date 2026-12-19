@@ -376,7 +376,9 @@ can then review the bwrap AppArmor profile or the user namespace sysctl.
 Use `hosts.json` as the source for placement. Give each target its own host
 entry, current main checkout in `repos.plangraph.root`, role-specific
 reservations, and memory floor. List the repository IDs approved for SSH
-transport in the registry's `public_repos` field. A workstation WSL entry uses
+transport in the registry's `public_repos` field. Host projection and writer
+memory default to `plangraph` when the field is absent. Set an empty list to
+disable public repository placement and project memory. A workstation WSL entry uses
 `os: linux`, the Windows SSH endpoint in `ssh_target`, and the distribution in
 `wsl_distro`. Set `env.PATH` to the guest's Linux tool path, including the
 directory where `pg-spawnd` is installed. Placement, readiness and status

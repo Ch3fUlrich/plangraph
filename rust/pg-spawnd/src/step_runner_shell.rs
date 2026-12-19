@@ -1,9 +1,9 @@
-//! The deterministic steps that are plain commands: worktree, fast checks and push. The
-//! steps that need an agent or a service are supplied by `Composite`'s `rest`.
+//! Shell-backed worktree and fast checks, plus draft lookup for a verified publication.
 
-use crate::step_runner::StepActions;
+use crate::step_runner::{StageSink, StepActions};
 use pg_worker_core::batch_steps::{
-    CiClass, Claim, FastChecks, Fix, Push, Review, TrainJoin, Worktree, Write,
+    BatchSteps, CiClass, Claim, FastChecks, Fix, Push, Review, ReviewOutcome, ReviewRouteCause,
+    TrainJoin, Worktree, Write,
 };
 use std::path::{Path, PathBuf};
 
@@ -63,10 +63,26 @@ fn argv(parts: &[&str]) -> Vec<String> {
 }
 
 impl<R: CommandRunner> ShellSteps<R> {
-    /// The stamp the review gate reads: the shared receipt of the worktree for this head.
-    fn stamp_path(&self, head: &str) -> Result<PathBuf, String> {
-        pg_worker_core::worktree::fast_check_stamp(&self.config.worktree_dir, head)
-            .map_err(|err| err.to_string())
+    /// Settle a draft only in the repository whose branch was just verified by the publisher.
+    pub fn publication_pr(
+        &mut self,
+        head: &str,
+        repository: &str,
+        base: Option<&str>,
+    ) -> Result<u64, String> {
+        let dir = &self.config.worktree_dir;
+        verify_or_create_draft(
+            &self.config.branch,
+            head,
+            repository,
+            Draft {
+                base,
+                label: Some("land-part"),
+                title: &self.config.pr_title,
+                body: &self.config.pr_body,
+            },
+            |args| self.runner.run(dir, args),
+        )
     }
 
     /// Create the worktree on a new lane branch at `base`. A failed add can leave a registered
@@ -79,12 +95,26 @@ impl<R: CommandRunner> ShellSteps<R> {
         let prune = argv(&["git", "worktree", "prune"]);
         self.runner.run(&repo, &prune)?;
         let add = argv(&["git", "worktree", "add", "-b", &branch, &dir, base]);
-        if let Err(err) = self.runner.run(&repo, &add) {
+        let create = pg_worker_core::work_copies::create(
+            &repo,
+            &self.config.worktree_dir,
+            pg_worker_core::work_copies::Owner {
+                kind: pg_worker_core::work_disks::CheckoutKind::Runs,
+                run_id: None,
+                item_keys: &[],
+            },
+            || self.runner.run(&repo, &add).map_err(std::io::Error::other),
+        );
+        if let Err(err) = create {
             // Cleanup is best effort; the add error is the one to report.
-            let _ = self.runner.run(
-                &repo,
-                &argv(&["git", "worktree", "remove", "--force", &dir]),
-            );
+            let _ = pg_worker_core::work_copies::remove(&self.config.worktree_dir, || {
+                self.runner
+                    .run(
+                        &repo,
+                        &argv(&["git", "worktree", "remove", "--force", &dir]),
+                    )
+                    .map_err(std::io::Error::other)
+            });
             let _ = self.runner.run(&repo, &prune);
             let at = self.runner.run(
                 &repo,
@@ -95,7 +125,7 @@ impl<R: CommandRunner> ShellSteps<R> {
                     .runner
                     .run(&repo, &argv(&["git", "branch", "-D", &branch]));
             }
-            return Err(err);
+            return Err(err.to_string());
         }
         Ok(Worktree { worktree: dir })
     }
@@ -147,66 +177,111 @@ impl<R: CommandRunner> ShellSteps<R> {
             stamp: stamp.to_string_lossy().into_owned(),
         })
     }
-
-    /// Push the accepted head as a fast-forward and return the draft pull request of the branch.
-    pub fn push(&mut self, head: &str, stamp: &str) -> Result<Push, String> {
-        let expected = self.stamp_path(head)?;
-        let green = std::fs::read_to_string(&expected)
-            .is_ok_and(|text| pg_worker_core::fast_check_stamp::text_is_green(&text, head));
-        if !green || Path::new(stamp) != expected {
-            return Err(format!("no fast-checks stamp for {head}"));
-        }
-        let dir = self.config.worktree_dir.clone();
-        let branch = self.config.branch.clone();
-        pg_worker_core::fast_check_stamp::push_with_receipt(
-            &dir,
-            head,
-            &format!("refs/heads/{branch}"),
-            |args| {
-                let mut command = argv(&["git"]);
-                command.extend(argv(args));
-                self.runner.run(&dir, &command)
-            },
-        )?;
-        let pr = draft_pr(
-            &branch,
-            None,
-            &self.config.pr_title,
-            &self.config.pr_body,
-            |args| self.runner.run(&dir, args),
-        )?;
-        Ok(Push { pr })
-    }
 }
 
-/// Find the existing lane PR or create a draft for human review.
-pub fn draft_pr(
+/// Verify an existing draft by repository, branch and head, or create on verified absence.
+pub fn bound_draft_pr(
     branch: &str,
+    head: Option<&str>,
+    repository: Option<&str>,
     base: Option<&str>,
     title: &str,
     body: &str,
+    run: impl FnMut(&[String]) -> Result<String, String>,
+) -> Result<u64, String> {
+    let (Some(head), Some(repository)) = (head, repository) else {
+        return Err("draft pull request requires both head and repository".into());
+    };
+    verify_or_create_draft(
+        branch,
+        head,
+        repository,
+        Draft {
+            base,
+            label: None,
+            title,
+            body,
+        },
+        run,
+    )
+}
+
+struct Draft<'a> {
+    base: Option<&'a str>,
+    label: Option<&'a str>,
+    title: &'a str,
+    body: &'a str,
+}
+
+/// Read the exact forge effect and create a draft only when the branch has no pull request.
+fn verify_or_create_draft(
+    branch: &str,
+    head: &str,
+    repository: &str,
+    draft: Draft<'_>,
     mut run: impl FnMut(&[String]) -> Result<String, String>,
 ) -> Result<u64, String> {
-    let view = argv(&[
-        "gh", "pr", "view", branch, "--json", "number", "-q", ".number",
+    let list = argv(&[
+        "gh",
+        "pr",
+        "list",
+        "--repo",
+        repository,
+        "--head",
+        branch,
+        "--state",
+        "all",
+        "--json",
+        "number,headRefName,headRefOid,isCrossRepository,isDraft,baseRefName,state",
     ]);
-    let number = match run(&view) {
-        Ok(found) => found,
-        Err(_) => {
-            let mut create = argv(&[
-                "gh", "pr", "create", "--draft", "--head", branch, "--title", title, "--body", body,
-            ]);
-            if let Some(base) = base {
-                create.extend(argv(&["--base", base]));
+    let verify =
+        |run: &mut dyn FnMut(&[String]) -> Result<String, String>| -> Result<Option<u64>, String> {
+            let rows: Vec<serde_json::Value> = serde_json::from_str(&run(&list)?)
+                .map_err(|_| "invalid pull request lookup for the accepted publication")?;
+            match rows.as_slice() {
+                [] => Ok(None),
+                [row]
+                    if row["headRefName"] == branch
+                        && row["headRefOid"] == head
+                        && row["isCrossRepository"] == false
+                        && row["isDraft"] == true
+                        && row["state"] == "OPEN"
+                        && draft.base.is_none_or(|base| row["baseRefName"] == base) =>
+                {
+                    row["number"]
+                        .as_u64()
+                        .filter(|number| *number > 0)
+                        .map(Some)
+                        .ok_or_else(|| "missing draft pull request number".into())
+                }
+                _ => Err("draft pull request differs from the accepted publication".into()),
             }
-            run(&create)?;
-            run(&view)?
-        }
-    };
-    number
-        .trim()
-        .parse()
-        .map_err(|_| "no pull request number in forge response".into())
+        };
+    if let Some(number) = verify(&mut run)? {
+        return Ok(number);
+    }
+    let mut create = draft_args(branch, draft.base, draft.title, draft.body);
+    create.extend(argv(&["--repo", repository]));
+    if let Some(label) = draft.label {
+        create.extend(argv(&["--label", label]));
+    }
+    let reply = run(&create);
+    verify(&mut run)?.ok_or_else(|| {
+        reply
+            .err()
+            .unwrap_or_else(|| "draft pull request creation is unconfirmed".into())
+    })
+}
+
+/// Assemble the normal forge draft creation command.
+fn draft_args(branch: &str, base: Option<&str>, title: &str, body: &str) -> Vec<String> {
+    let mut args = argv(&[
+        "gh", "pr", "create", "--draft", "--head", branch, "--title", title, "--body", body,
+    ]);
+    if let Some(base) = base {
+        args.extend(argv(&["--base", base]));
+    }
+    args
 }
 
 /// The deterministic shell steps plus an implementation of everything else.
@@ -216,6 +291,14 @@ pub struct Composite<R: CommandRunner, A: StepActions> {
 }
 
 impl<R: CommandRunner, A: StepActions> StepActions for Composite<R, A> {
+    fn restore(&mut self, steps: &BatchSteps) -> Result<(), String> {
+        self.rest.restore(steps)
+    }
+
+    fn finish(&mut self, code: i32) -> Result<i32, String> {
+        self.rest.finish(code)
+    }
+
     fn claim(&mut self, items: &[String]) -> Result<Claim, String> {
         self.rest.claim(items)
     }
@@ -231,11 +314,39 @@ impl<R: CommandRunner, A: StepActions> StepActions for Composite<R, A> {
     fn review(&mut self, head: &str, stamp: &str) -> Result<Review, String> {
         self.rest.review(head, stamp)
     }
+    /// Forward deferred results with the original checkpoint attempt.
+    fn review_outcome(
+        &mut self,
+        head: &str,
+        stamp: &str,
+        index: usize,
+        attempt: u32,
+    ) -> Result<ReviewOutcome, String> {
+        self.rest.review_outcome(head, stamp, index, attempt)
+    }
+    /// Ask the review provider to recover its matching durable deferral.
+    fn recover_review_deferral(
+        &mut self,
+        steps: &BatchSteps,
+        head: &str,
+        stamp: &str,
+        index: usize,
+        attempt: u32,
+    ) -> Result<Option<ReviewRouteCause>, String> {
+        self.rest
+            .recover_review_deferral(steps, head, stamp, index, attempt)
+    }
     fn fix(&mut self, head: &str, session: &str, review: &str) -> Result<Fix, String> {
         self.rest.fix(head, session, review)
     }
-    fn push(&mut self, head: &str, stamp: &str, _review: &str) -> Result<Push, String> {
-        self.shell.push(head, stamp)
+    fn push_attempt(
+        &mut self,
+        head: &str,
+        stamp: &str,
+        review: &str,
+        sink: &mut dyn StageSink,
+    ) -> Result<Result<Push, String>, String> {
+        self.rest.push_attempt(head, stamp, review, sink)
     }
     fn ci_class(&mut self, head: &str, pr: u64) -> Result<CiClass, String> {
         self.rest.ci_class(head, pr)
@@ -250,3 +361,44 @@ impl<R: CommandRunner, A: StepActions> StepActions for Composite<R, A> {
         self.rest.train_join(head, pr, run, attempt)
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A closed draft refuses publication without creating a replacement.
+    #[test]
+    fn bound_draft_lookup_refuses_closed_prs() {
+        let head = "a".repeat(40);
+        let mut lookups = 0;
+        let pr = bound_draft_pr(
+            "lane/fixture",
+            Some(&head),
+            Some("demo/repo"),
+            None,
+            "fixture",
+            "fixture",
+            |args| {
+                lookups += 1;
+                assert!(args.windows(2).any(|args| args == ["pr", "list"]));
+                assert!(args.windows(2).any(|args| args == ["--state", "all"]));
+                assert!(args.windows(2).any(|args| args == ["--repo", "demo/repo"]));
+                Ok(
+                    serde_json::json!([{"number":41,"headRefName":"lane/fixture",
+                    "headRefOid":head,"isCrossRepository":false,"isDraft":true,"state":"CLOSED"}])
+                    .to_string(),
+                )
+            },
+        )
+        .unwrap_err();
+        assert_eq!(
+            pr,
+            "draft pull request differs from the accepted publication"
+        );
+        assert_eq!(lookups, 1);
+    }
+}
+
+#[cfg(test)]
+#[path = "step_runner_publication_tests.rs"]
+mod publication_tests;

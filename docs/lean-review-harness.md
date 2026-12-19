@@ -15,6 +15,15 @@ argv or an `env` command. A portable Python launcher sets `OPENCODE_CONFIG`,
 removes inherited `OPENCODE_CONFIG_CONTENT`, forwards prompt stdin and exit status,
 and deletes the file after exit; unlaunched commands are cleaned at parent exit.
 Config size does not grow the command line, including on Windows.
+
+OpenCode reviews prepared by `pg-spawnd` require an absolute private seat
+config directory. The launcher inventories MCP server names from user,
+configured and platform-managed OpenCode JSON and JSONC files at each launch.
+It writes disabled server entries into the seat's `opencode.json` and records
+the count. Permissions and provider settings come from the existing overlay.
+The seat refuses an active managed MCP definition because managed configuration
+takes precedence over the seat file.
+
 Every native or legacy harness command uses stdin for task content, and child
 environments discard known inherited or overlaid legacy task-prompt carriers before
 launch-spec serialization, while retaining unrelated prompt-template/theme settings; they also drop the parent-only gateway management token variables.
@@ -44,6 +53,10 @@ reads: OMNIROUTE_BASE_URL, then PLANGRAPH_GATEWAY_URL / the existing gateway_url
 config mapping, then plangraph/omniroute-base-url in XDG_CONFIG_HOME (else
 HOME/.config). This file fallback supports plain-shell spawn CLI runs without
 launcher exports. File read failures mean unconfigured; no URL or key is logged.
+
+For gateway-backed seats, the host can fill `AUTOOS_OMNIROUTE_KEY` from
+`~/.config/plangraph/omniroute-client.key`. The rendering layer references the
+environment name in the child config. See [OpenCode gateway credentials](opencode-gateway.md#client-and-management-credentials).
 
 The witness endpoint now uses the same effective child-base resolver, including
 an existing `OPENCODE_CONFIG_CONTENT` omniroute settings baseURL. File-derived
@@ -131,9 +144,11 @@ the review checkout. The review environment drops `PYTHONHOME`,
 ### Standalone agy permissions
 
 Standalone agy uses the client's normal permissions. Models with an explicit
-review profile still use plan mode and its configured tool permissions. Every other
-standalone review leg passes the same session-only read allow list (`--settings`)
-without plan mode, because headless agy denies a tool without an allow rule and answers
-nothing. Standalone implementation and research sessions use workspace edit mode
-with the terminal sandbox enabled. Commands that fit the sandbox can run from
-headless sessions, and commands that require leaving the sandbox need approval.
+review profile use the Rust routing policy to select plan mode and its configured
+tool permissions. Every other standalone review leg passes the same session-only
+read allow list (`--settings`) without plan mode. Headless agy needs that list to
+run tools and produce an answer. `plangraph routing-policy agy-argv` gives research
+legs the read and command rules.
+Writer legs also get direct file editing rules.
+The hermetic remote prompt test adds the Cargo-built helper to the worker's
+isolated PATH and verifies prompt bytes through the real dry-run CLI.

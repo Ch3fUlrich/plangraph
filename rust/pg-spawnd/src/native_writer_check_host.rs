@@ -1,11 +1,23 @@
 //! Dispatch the writer's shared checks and transport their exact-head receipt.
 use super::{output, Host, Path, Value, PIN_ENV};
 use serde_json::json;
-use std::process::Output;
+use std::{
+    process::{Command, Output},
+    time::Duration,
+};
+
+/// Run the writer check in a bounded process group while keeping its Cargo environment.
+pub(super) fn run_local_check(command: &mut Command, budget: Duration) -> std::io::Result<Output> {
+    pg_worker_core::host_command::capture_task(command, budget)
+}
 
 impl Host {
     /// Resolve the registered repository before querying the shared placement policy.
-    fn choose_check_host(&self, writer: &str) -> Result<Value, String> {
+    pub(super) fn choose_check_host(
+        &self,
+        writer: &str,
+        exclude: Option<&str>,
+    ) -> Result<Value, String> {
         let path = crate::worker_liveness::registry_path()?;
         let registry =
             pg_worker_core::hosts::HostRegistry::load(&path).map_err(|error| error.to_string())?;
@@ -36,6 +48,19 @@ impl Host {
             .args(["--repo", repo, "--writer-state"])
             .arg(&self.state)
             .current_dir(&self.cwd);
+        if let Some(exclude) = exclude {
+            let eligible = registry
+                .hosts
+                .iter()
+                .filter(|host| host.id != exclude && (host.id == local.id || host.remote_placement))
+                .map(|host| host.id.as_str())
+                .collect::<Vec<_>>()
+                .join(",");
+            if eligible.is_empty() {
+                return Err("no other dispatch candidates enabled".into());
+            }
+            command.args(["--hosts", &eligible]);
+        }
         self.apply_cargo_target(&mut command)?;
         let decision = output(&mut command)?;
         let decision: Value = serde_json::from_str(&decision).map_err(|error| error.to_string())?;
@@ -43,6 +68,9 @@ impl Host {
             .as_str()
             .and_then(|id| registry.resolve(id))
             .ok_or("placement selected an unknown host")?;
+        if exclude == Some(host.id.as_str()) {
+            return Err("placement selected the excluded host".into());
+        }
         let reason = decision["reason"]
             .as_str()
             .ok_or("placement reason missing")?;
@@ -53,7 +81,7 @@ impl Host {
     /// Keep the worker as fallback when fleet placement cannot make a decision.
     pub(super) fn check_placement(&self, record: &Value) -> Value {
         let writer = record["host"].as_str().unwrap_or("local");
-        self.choose_check_host(writer).unwrap_or_else(|error| {
+        self.choose_check_host(writer, None).unwrap_or_else(|error| {
             json!({"host":writer, "reason":format!("writer fallback: {error}"), "remote":null})
         })
     }
@@ -119,6 +147,17 @@ pub(super) fn transported_receipt(stdout: &str, head: &str) -> Result<String, St
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn local_fast_check_exits_when_the_writer_budget_expires() {
+        let error = run_local_check(
+            Command::new("sh").args(["-c", "sleep 1"]),
+            Duration::from_millis(40),
+        )
+        .unwrap_err();
+        assert_eq!(error.kind(), std::io::ErrorKind::TimedOut);
+    }
 
     /// An imported receipt must be green and must cover the head the writer will publish.
     #[test]

@@ -79,11 +79,28 @@ pub(crate) fn run(
 ) -> Result<Value, ToolError> {
     let manifest = &scopes.plan.manifest;
     let manifest_digest = manifest.digest();
+    let native = args["card"]["native_writer_run"].is_string();
+    // Retry the same native slot when quota changes which route leg serves it.
+    let leg_id = leg["id"].as_str().unwrap_or_default();
+    let slot = if native {
+        let slots = pg_worker_core::review_split::REQUIRED_LEGS;
+        let id = if crate::muse::is_muse(leg) {
+            slots[0].0[0]
+        } else {
+            leg_id
+        };
+        slots
+            .iter()
+            .find(|(legs, _)| legs.contains(&id))
+            .map_or(id, |(legs, _)| legs[0])
+    } else {
+        leg_id
+    };
     let key = digest(
         &serde_json::to_vec(&json!([
             "pinned-part-v2",
             manifest_digest,
-            leg["id"],
+            slot,
             args["card"],
             args["prompt"],
             args.get("review_of"),
@@ -111,6 +128,12 @@ pub(crate) fn run(
             .map(|proof| &proof["record"])
     };
     let total = manifest.parts.len();
+    let configured_attempts = scopes.limits.max_attempts_per_part;
+    let attempt_limit = if native {
+        configured_attempts.min(crate::native_writer::NO_VERDICT_ATTEMPTS)
+    } else {
+        configured_attempts
+    };
     let mut saved = Saved::load(&path, total)?;
     let deadline = Instant::now() + crate::runs::wait_duration(args.get("wait_seconds"));
     let policy = attempt::seat_policy(route, args["card"]["review_parts"] == true);
@@ -152,6 +175,7 @@ pub(crate) fn run(
                 complete &= active.is_none();
                 continue;
             }
+            let allow_fallthrough = args.get("no_fallthrough") != Some(&json!(true));
             let next_leg = attempt::next_leg(
                 state,
                 route,
@@ -159,20 +183,25 @@ pub(crate) fn run(
                 latest.as_ref(),
                 scopes,
                 index,
-                args.get("no_fallthrough") != Some(&json!(true)),
-            );
-            let exhausted =
-                attempts.len() >= scopes.limits.max_attempts_per_part || next_leg.is_none();
+                allow_fallthrough,
+            )
+            .or_else(|| native.then_some(leg));
+            let attempt_limit = if latest
+                .as_ref()
+                .is_some_and(|record| record["reason"] == "no_verdict")
+            {
+                attempt_limit.min(crate::native_writer::NO_VERDICT_ATTEMPTS)
+            } else {
+                attempt_limit
+            };
+            let exhausted = attempts.len() >= attempt_limit || next_leg.is_none();
             complete &= exhausted && active.is_none();
             let Some(next_leg) = next_leg else {
                 continue;
             };
-            if !needs_attempt(
-                attempts.len(),
-                scopes.limits.max_attempts_per_part,
-                active,
-                unix_seconds(),
-            ) {
+            if (native && active.is_some())
+                || !needs_attempt(attempts.len(), attempt_limit, active, unix_seconds())
+            {
                 continue;
             }
             if !first_pass && Instant::now() >= deadline {
@@ -269,6 +298,7 @@ pub(crate) fn run(
         }
     }
     let mut usable = records.len();
+    let mut exhausted_parts = Vec::new();
     if !dry {
         usable = 0;
         records = saved
@@ -289,7 +319,17 @@ pub(crate) fn run(
                         usable += 1;
                         Some(record)
                     }
-                    None => latest,
+                    None => {
+                        if native
+                            && active.is_none()
+                            && attempts.len() >= attempt_limit
+                            && latest.is_some()
+                            && !attempts.iter().any(|attempt| attempt.parameter_refused)
+                        {
+                            exhausted_parts.push(index + 1);
+                        }
+                        latest
+                    }
                 }
             })
             .collect();
@@ -298,6 +338,7 @@ pub(crate) fn run(
     envelope["manifest"] = json!(manifest);
     envelope["manifest_digest"] = json!(manifest_digest);
     envelope["part_attempts"] = json!(saved.attempts);
+    envelope["exhausted_parts"] = json!(exhausted_parts);
     envelope["reused"] = Value::Array(
         reused
             .into_iter()

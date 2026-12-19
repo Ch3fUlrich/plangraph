@@ -125,9 +125,7 @@ pub fn named_spawn_refusal(host: &str) -> Option<String> {
     let excepted = policy["host_exceptions"].as_array().is_some_and(|rows| {
         rows.iter().any(|row| {
             row["host"].as_str() == Some(host)
-                && row["decision"]
-                    .as_str()
-                    .is_some_and(pg_worker_core::review_run::valid_decision)
+                && row["decision"].as_str().is_some_and(valid_decision)
                 && row["until"]
                     .as_str()
                     .and_then(policy_date)
@@ -140,7 +138,16 @@ pub fn named_spawn_refusal(host: &str) -> Option<String> {
     })
 }
 
+pub use pg_worker_core::review_run::valid_decision;
+
 fn policy_date(text: &str) -> Option<NaiveDate> {
     let date = text.parse::<NaiveDate>().ok()?;
     (text.len() == 10 && date.to_string() == text).then_some(date)
+}
+
+/// Resolve the local execution host label for writer test and build instructions.
+pub(crate) fn test_build_host() -> String {
+    std::env::var("PLANGRAPH_HOST_NAME")
+        .or_else(|_| std::env::var("COMPUTERNAME"))
+        .unwrap_or_else(|_| pg_worker_core::cargo_pool::host_name())
 }

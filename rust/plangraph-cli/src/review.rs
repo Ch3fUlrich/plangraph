@@ -34,6 +34,8 @@ pub struct ReviewArgs {
     pub repo: PathBuf,
     pub head: String,
     pub base: String,
+    /// Head of the prior review when this is a follow-up.
+    pub previous_head: Option<String>,
     /// The primary item: the first `--item`, kept as the card's compatibility `item`.
     pub item: Option<String>,
     /// Every `--item` of a landed part, validated and deduplicated in input order.
@@ -73,7 +75,7 @@ pub struct SeatOutcome {
 
 /// Show review routing and attended handoff options.
 pub fn usage() -> &'static str {
-    "usage: plangraph review --repo <path> --head <sha> [--base origin/main] [--item <key>]... [--exclude-family FAMILY]... [--focus <file>] [--approval <path>] [--state <path>] [--wait <secs>] [--no-fetch] [--dry-run] [--seats]\n       plangraph review --report [--state <path>] [--head <sha>]\n       plangraph review publish-seat --state <path> --run-id <id> --head <sha> --out <path>\n       plangraph review collect-fix --manifest <path> --out <path>"
+    "usage: plangraph review --repo <path> --head <sha> [--base origin/main] [--previous-head REV] [--item <key>]... [--exclude-family FAMILY]... [--focus <file>] [--approval <path>] [--state <path>] [--wait <secs>] [--no-fetch] [--dry-run] [--seats]\n       plangraph review --report [--state <path>] [--head <sha>]\n       plangraph review publish-seat --state <path> --run-id <id> --head <sha> --out <path>\n       plangraph review collect-fix --manifest <path> --out <path>"
 }
 
 /// Parse review options. Item-bound reviews must produce the required GO seats.
@@ -84,6 +86,7 @@ pub fn parse_args(args: &[String]) -> Result<Option<ReviewArgs>, String> {
     let mut repo: Option<PathBuf> = None;
     let mut head: Option<String> = None;
     let mut base = "origin/main".to_owned();
+    let mut previous_head = None;
     let mut items: Vec<String> = Vec::new();
     let mut excluded_families = Vec::new();
     let mut focus: Option<PathBuf> = None;
@@ -107,6 +110,7 @@ pub fn parse_args(args: &[String]) -> Result<Option<ReviewArgs>, String> {
             "--repo" => repo = Some(PathBuf::from(next_val(&mut i, flag)?)),
             "--head" => head = Some(next_val(&mut i, flag)?),
             "--base" => base = next_val(&mut i, flag)?,
+            "--previous-head" => previous_head = Some(next_val(&mut i, flag)?),
             "--item" => items.push(next_val(&mut i, flag)?),
             "--exclude-family" => {
                 let family = next_val(&mut i, flag)?;
@@ -145,6 +149,7 @@ pub fn parse_args(args: &[String]) -> Result<Option<ReviewArgs>, String> {
         repo,
         head,
         base,
+        previous_head,
         item: items.first().cloned(),
         items,
         excluded_families,
@@ -677,7 +682,15 @@ pub(crate) fn execute_with_reservation(
     args: &ReviewArgs,
     reserve: &mut dyn FnMut() -> Result<(), String>,
 ) -> Result<i32, String> {
-    let resolved = resolve_and_check_fresh(&args.repo, &args.base, &args.head, !args.no_fetch)?;
+    let pinned_head = args
+        .previous_head
+        .as_deref()
+        .map(|previous| {
+            crate::review_git::require_review_progress(&args.repo, previous, &args.head)
+        })
+        .transpose()?;
+    let head = pinned_head.as_deref().unwrap_or(&args.head);
+    let resolved = resolve_and_check_fresh(&args.repo, &args.base, head, !args.no_fetch)?;
     let groups = writer_groups(&resolved.repo_root, &resolved.base_sha, &resolved.head_sha)?;
     let families: Vec<String> = groups
         .iter()

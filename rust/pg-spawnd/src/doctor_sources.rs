@@ -99,24 +99,23 @@ fn plan(h: &Value) -> Option<String> {
 }
 
 fn ssh(target: &str, command: &str, input: Option<&str>) -> io::Result<Option<i32>> {
-    let mut child = Command::new("ssh")
-        .args([
-            "-o",
-            "BatchMode=yes",
-            "-o",
-            "ConnectTimeout=2",
-            "--",
-            target,
-            command,
-        ])
-        .stdin(if input.is_some() {
-            Stdio::piped()
-        } else {
-            Stdio::null()
-        })
-        .stdout(Stdio::null())
-        .stderr(Stdio::null())
-        .spawn()?;
+    let mut command_line = Command::new("ssh");
+    let mut child = pg_worker_core::host_command::child_stdin(
+        &mut command_line,
+        input.is_some().then(Stdio::piped),
+    )
+    .args([
+        "-o",
+        "BatchMode=yes",
+        "-o",
+        "ConnectTimeout=2",
+        "--",
+        target,
+        command,
+    ])
+    .stdout(Stdio::null())
+    .stderr(Stdio::null())
+    .spawn()?;
     let deadline = Instant::now() + timeout_for(command, input);
     if let (Some(text), Some(mut pipe)) = (input, child.stdin.take()) {
         // A stalled reader must not outlast the deadline: write from a thread.

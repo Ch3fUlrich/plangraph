@@ -26,7 +26,7 @@ fn review_regression_fix_inventory_excludes_integrated_commits() {
     let head = commit("another writer fix");
     let prompt = host
         .review_prompt(
-            (&base, &previous),
+            (&base, &previous, &serde_json::Value::Null),
             &head,
             Some((&previous, "previous review")),
             &["openai".into()],

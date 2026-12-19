@@ -161,13 +161,13 @@ fn require_inline_safe(root: &Path, files: &[core::MeasuredPatch]) -> Result<(),
     Ok(())
 }
 
-/// Plan split evidence when the transport needs a patch or the card requests a split.
+/// Plan supplied diff evidence within the selected leg's scope limits.
 pub(crate) fn plan(
     args: &Args,
     leg: &Value,
     launch: &LaunchSpec,
 ) -> Result<Option<ScopePlan>, ToolError> {
-    let reference = &args["card"]["diff_ref"];
+    let mut reference = args["card"]["diff_ref"].clone();
     if !reference.is_object() {
         return Ok(None);
     }
@@ -182,11 +182,33 @@ pub(crate) fn plan(
         || launch.split_inline_diff
         || adapter_inlined
         || (!repository_tools && crate::prompt::configured_mode("review") == "on");
-    if repository_tools && !inline && args["card"]["review_parts"] != true {
+    if repository_tools && !inline && reference["repo_id"].is_null() {
+        if reference["base"].is_null() {
+            if reference["base_sha"].is_null() {
+                return Ok(None);
+            }
+            reference["base"] = reference["base_sha"].clone();
+        }
+        if reference["repo"].is_null() {
+            reference["repo"] = json!(launch.cwd);
+        }
+        if reference["head"].is_null() {
+            reference["head"] = json!(reference["head_sha"].as_str().unwrap_or("HEAD"));
+        }
+    }
+    let range = resolve(&reference);
+    // The ordinary CLI review validates its own checkout and references.
+    if range.is_err()
+        && repository_tools
+        && !inline
+        && args["card"]["review_parts"] != true
+        && reference["repo_id"].is_null()
+        && reference["paths"].is_null()
+    {
         return Ok(None);
     }
-    let range = resolve(reference)?;
-    let scope = scoped_paths(reference)?;
+    let range = range?;
+    let scope = scoped_paths(&reference)?;
     let files =
         core::measure_review_patches(&range.root, &range.base, &range.head, scope.as_deref())
             .map_err(parameter)?;
@@ -372,20 +394,5 @@ fn write_patch(root: &Path, relative: &str, bytes: &[u8]) -> Result<(), ToolErro
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-
-    /// A raw Git binary patch requires repository tools even without an omission flag.
-    #[test]
-    fn review_regression_split_inline_refuses_unmarked_binary_patch() {
-        let file = core::MeasuredPatch {
-            paths: vec!["blob.bin".into()],
-            bytes: b"diff --git a/blob.bin b/blob.bin\nGIT binary patch\nliteral 1\n".to_vec(),
-            item: None,
-            generated: false,
-            omitted: false,
-        };
-        let error = require_inline_safe(Path::new("."), &[file]).unwrap_err();
-        assert!(error.into_error_data().message.contains("binary patch"));
-    }
-}
+#[path = "review_part_scope_tests.rs"]
+mod tests;

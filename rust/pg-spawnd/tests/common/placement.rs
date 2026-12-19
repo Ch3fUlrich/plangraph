@@ -7,15 +7,27 @@ pub struct Fixture {
 }
 impl Fixture {
     pub fn new(command: &str, stdin: Value, extra: &[&str]) -> Self {
-        Self::configured(command, stdin, extra, false, "launch")
+        Self::configured(command, stdin, extra, false, "launch", None)
     }
     #[allow(dead_code)]
     pub fn with_launch_scratch(command: &str, stdin: Value, extra: &[&str]) -> Self {
-        Self::configured(command, stdin, extra, false, "launch-adapter")
+        Self::configured(command, stdin, extra, false, "launch-adapter", None)
     }
     #[allow(dead_code)]
     pub fn missing_launch() -> Self {
-        Self::configured("", Value::Null, &[], true, "launch")
+        Self::configured("", Value::Null, &[], true, "launch", None)
+    }
+    /// Install a fake Muse CLI only in the fixture supervisor's PATH.
+    #[allow(dead_code)]
+    pub fn with_muse(script: &str) -> Self {
+        Self::configured(
+            "exit 1",
+            json!("review"),
+            &[],
+            false,
+            "launch",
+            Some(script),
+        )
     }
     fn configured(
         command: &str,
@@ -23,6 +35,7 @@ impl Fixture {
         extra: &[&str],
         missing: bool,
         launcher: &str,
+        muse: Option<&str>,
     ) -> Self {
         let state = TempDir::new();
         let route = state.path().join("route");
@@ -58,6 +71,20 @@ impl Fixture {
             .env("TOKIO_WORKER_THREADS", "1")
             .env("PG_SPAWND_ADAPTER", route)
             .env("PG_SPAWND_LAUNCH_CMD", launch);
+        if let Some(script) = muse {
+            let policy = state.path().join("route-policy.json");
+            std::fs::write(&policy, r#"{"paused_harnesses":{}}"#).unwrap();
+            cmd.env("PLANGRAPH_ROUTE_POLICY", policy);
+            let bin = state.path().join("bin");
+            std::fs::create_dir(&bin).unwrap();
+            pg_worker_core::executable_test_support::write_executable(bin.join("muse"), script);
+            let path = std::env::var_os("PATH").unwrap_or_default();
+            cmd.env(
+                "PATH",
+                std::env::join_paths(std::iter::once(bin).chain(std::env::split_paths(&path)))
+                    .unwrap(),
+            );
+        }
         if missing {
             cmd.env_remove("PG_SPAWND_LAUNCH_CMD")
                 .env("PG_SPAWND_PYTHON", state.path().join("missing"));

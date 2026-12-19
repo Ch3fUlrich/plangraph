@@ -46,3 +46,26 @@ pub(crate) fn list(state: &Path, local: bool, active: bool) -> Vec<Value> {
     });
     rows
 }
+/// Run a local MCP fixture with an empty per-process fleet inventory.
+#[cfg(all(test, target_os = "linux"))]
+pub(crate) fn ran_with_empty_inventory() -> bool {
+    const MARKER: &str = "PG_TEST_EMPTY_PS_INVENTORY";
+    if std::env::var_os(MARKER).is_some() {
+        return false;
+    }
+    let config = tempfile::tempdir().unwrap();
+    let thread = std::thread::current();
+    let result = std::process::Command::new(std::env::current_exe().unwrap())
+        .args(["--exact", thread.name().unwrap(), "--nocapture"])
+        .env("XDG_CONFIG_HOME", config.path())
+        .env(MARKER, "1")
+        .output()
+        .unwrap();
+    assert!(
+        result.status.success(),
+        "{}\n{}",
+        String::from_utf8_lossy(&result.stdout),
+        String::from_utf8_lossy(&result.stderr)
+    );
+    true
+}

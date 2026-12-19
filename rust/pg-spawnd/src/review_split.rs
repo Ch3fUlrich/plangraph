@@ -146,7 +146,7 @@ pub(crate) fn save_seat_group(state: &Path, envelope: &Value) -> Result<(), Tool
         .as_array()
         .map(|s| s.iter().map(|r| r["run_id"].clone()).collect())
         .unwrap_or_default();
-    let payload = json!({
+    let mut payload = json!({
         "seat_group": id,
         "runs": runs,
         "groups": envelope["groups"],
@@ -157,6 +157,16 @@ pub(crate) fn save_seat_group(state: &Path, envelope: &Value) -> Result<(), Tool
         "verdict": envelope["verdict"],
         "passed": envelope["passed"],
     });
+    for key in [
+        "incomplete",
+        "unstarted_groups",
+        "joined_review_required",
+        "reason",
+    ] {
+        if let Some(value) = envelope.get(key) {
+            payload[key] = value.clone();
+        }
+    }
     atomic_write_private(
         &state.join("seat-groups").join(format!("{id}.json")),
         payload.to_string().as_bytes(),

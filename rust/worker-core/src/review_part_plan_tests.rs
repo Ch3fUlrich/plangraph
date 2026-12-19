@@ -365,6 +365,28 @@ fn review_parts_measure_each_git_entry_once() {
     }
 }
 
+/// An integration seat must have files to cite even when the patch declares no symbols.
+#[test]
+fn integration_without_contracts_binds_changed_paths() {
+    let repo = tempfile::tempdir().unwrap();
+    let files = [
+        source("first.txt", "@@ -0,0 +1 @@\n+first\n".into()),
+        source("second.txt", "@@ -0,0 +1 @@\n+second\n".into()),
+    ];
+    let mut plan = plan(&files, json!({"max_files":1}));
+    assert_eq!(plan.manifest.parts.len(), 2);
+    add_integration_parts(
+        &mut plan,
+        repo.path(),
+        &files,
+        "Check the changes together",
+        None,
+    );
+    let part = &plan.manifest.parts[2];
+    assert_eq!(part.name.as_deref(), Some("integration"));
+    assert_eq!(part.paths, ["first.txt", "second.txt"]);
+}
+
 /// Broad ranges assign each changed definition to a bounded tool discovery scope.
 #[test]
 fn large_integration_plan_covers_each_changed_contract() {

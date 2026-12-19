@@ -1,8 +1,12 @@
 //! The admission of one writer launch: a check of its keys against the live runs of the one
-//! state path the entry point resolved. Nothing is reserved.
+//! state path the entry point resolved.
 
 use crate::lane_guard::{admit, check_keys, Observed, Refusal};
+#[cfg(target_os = "linux")]
+use pg_worker_core::lockfile::{lock_with_retry, LockGuard};
 use std::path::Path;
+#[cfg(target_os = "linux")]
+use std::{io, time::Duration};
 
 /// One writer launch to admit.
 pub struct LaunchRequest<'a> {
@@ -26,10 +30,40 @@ pub fn admit_launch(request: &LaunchRequest) -> Result<Vec<String>, Refusal> {
     )
 }
 
+/// Reserve admission until the writer publishes its run record with the checked keys.
+#[cfg(target_os = "linux")]
+pub fn reserve_launch(state: &Path) -> io::Result<LockGuard> {
+    std::fs::create_dir_all(state)?;
+    lock_with_retry(
+        &state.join("lane-admission.lock"),
+        Duration::from_secs(60),
+        &mut rand::rng(),
+    )
+    .map_err(|error| io::Error::other(format!("lane_admission_unavailable: {error}")))
+}
+
 /// Check a native or fleet writer's keys against host runs and Keeper. Only Keeper's
 /// refusal can be overridden. Return the reason to be saved if the override was used.
 pub fn check_writer_lanes(
     state: &Path,
+    repo: Option<&Path>,
+    keys: &[String],
+    reason: Option<&str>,
+    keeper: impl FnOnce(&[String], Option<&Path>, Option<&str>) -> Result<bool, Refusal>,
+) -> Result<Option<String>, Refusal> {
+    check_keeper_lanes(repo, keys, reason, |keys, repo, reason| {
+        check_keys(
+            keys,
+            &Observed {
+                state: state.to_owned(),
+            },
+        )?;
+        keeper(keys, repo, reason)
+    })
+}
+
+/// Apply the shared override grammar and check remote lane ownership through Keeper.
+pub(crate) fn check_keeper_lanes(
     repo: Option<&Path>,
     keys: &[String],
     reason: Option<&str>,
@@ -42,12 +76,6 @@ pub fn check_writer_lanes(
             message: "lane override requires a nonblank single-line reason".into(),
         });
     }
-    check_keys(
-        keys,
-        &Observed {
-            state: state.to_owned(),
-        },
-    )?;
     let overridden = keeper(keys, repo, reason)?;
     Ok(reason.filter(|_| overridden).map(str::to_owned))
 }

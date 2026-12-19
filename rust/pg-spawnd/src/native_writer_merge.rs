@@ -1,5 +1,5 @@
 //! Prepare an isolated native writer checkout for resolving a pinned merge.
-use super::{output, Host};
+use super::{output, worktree::Admission, Host};
 use serde_json::Value;
 
 /// Read two distinct, fully qualified source refs from a conflict-resolution card.
@@ -23,14 +23,37 @@ pub(super) fn request(card: &Value) -> Result<Option<(&str, &str)>, String> {
 }
 
 impl Host {
-    fn merge_pin(&self) -> String {
-        format!("refs/plangraph/native/{}/merge-other", self.run_id)
+    pub(super) fn merge_pin(&self) -> String {
+        merge_pin(&self.run_id)
+    }
+
+    /// Resolve the original pin and require a completed merge before creating a fresh checkout.
+    pub(super) fn saved_merge_operand(
+        &self,
+        source: &str,
+        head: &str,
+    ) -> Result<Option<String>, String> {
+        if self.merge_other.is_none() {
+            return Ok(None);
+        }
+        let pin = merge_pin(source);
+        let other = self
+            .repo_git(&["rev-parse", "--verify", &format!("{pin}^{{commit}}")])
+            .map_err(|_| "saved merge operand is unavailable")?;
+        self.repo_git(&["merge-base", "--is-ancestor", &other, head])
+            .map_err(|_| "resume head does not include its saved merge operand")?;
+        Ok(Some(other))
     }
 
     /// Fetch both admitted operands into a fresh clone and leave Git's merge index intact.
-    pub(super) fn prepare_merge_clone(&self, base: &str, other: &str) -> Result<(), String> {
+    pub(super) fn prepare_merge_clone(
+        &self,
+        admission: &Admission,
+        base: &str,
+        other: &str,
+    ) -> Result<(), String> {
         let merge_pin = self.merge_pin();
-        self.pin_ref(other, &merge_pin)?;
+        self.pin_ref_at(admission, other, &merge_pin)?;
         let main = self.repo_git(&["rev-parse", "--verify", "refs/remotes/origin/main"])?;
         let main_pin = self.review_main_pin();
         let origin = self.repo_git(&["remote", "get-url", "origin"])?;
@@ -99,4 +122,9 @@ impl Host {
         ])
         .map(drop)
     }
+}
+
+/// Name the repository-local pin for one merge run.
+fn merge_pin(run_id: &str) -> String {
+    format!("refs/plangraph/native/{run_id}/merge-other")
 }

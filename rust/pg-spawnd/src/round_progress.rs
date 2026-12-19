@@ -18,6 +18,10 @@ pub(crate) use work::{finish_round, work_fingerprint};
 mod verdict;
 pub(crate) use verdict::{read_json, summarize};
 
+#[path = "round_progress_churn.rs"]
+mod churn;
+pub(crate) use churn::{file, high_file_churn, high_files, HIGH_FILE_CHURN};
+
 #[cfg(test)]
 #[path = "round_progress_batch_tests.rs"]
 mod batch_tests;
@@ -38,10 +42,20 @@ pub(crate) const STALL_ROUNDS: u64 = 3;
 /// Why the next writer round (`next`) must not start, given the confirmed HIGH+MED count of
 /// every round so far.
 pub(crate) fn stop_reason(counts: &[u64], next: u64, used_exception: bool) -> Option<&'static str> {
+    stop_reason_since(counts, next, used_exception, 0)
+}
+
+/// Apply the same ceiling after an acknowledged replan resets the stall window.
+pub(crate) fn stop_reason_since(
+    counts: &[u64],
+    next: u64,
+    used_exception: bool,
+    since: usize,
+) -> Option<&'static str> {
     if next > MAX_ROUNDS || used_exception {
         return Some("round_cap");
     }
-    stall_reason(counts, 0)
+    stall_reason(counts, since)
 }
 
 fn stall_reason(counts: &[u64], since: usize) -> Option<&'static str> {
@@ -97,6 +111,16 @@ pub(crate) struct Admission {
     pub fields: Value,
 }
 pub(crate) fn admit(state: &Path, args: &Args) -> Result<Admission, ToolError> {
+    admit_kind(state, args, false)
+}
+
+/// A fresh native owner continues the ledger without allocating a fix before a finding.
+pub(crate) fn admit_continuation(state: &Path, args: &Args) -> Result<Admission, ToolError> {
+    admit_kind(state, args, true)
+}
+
+/// Validate the saved ledger and hold its lock through publication.
+fn admit_kind(state: &Path, args: &Args, continuation: bool) -> Result<Admission, ToolError> {
     let untracked = || Admission {
         _lock: None,
         fields: json!({}),
@@ -143,16 +167,22 @@ pub(crate) fn admit(state: &Path, args: &Args) -> Result<Admission, ToolError> {
         .map_err(|_| refused("round_history_unavailable"))?
         .ok_or_else(|| refused("round_admission_busy"))?;
     let runs = batch_runs(state, batch)?;
+    if runs
+        .iter()
+        .any(|run| run["round_cause"] == "continuation" && !released(run))
+    {
+        return Err(refused("round_in_flight"));
+    }
     let mut initials = runs.iter().filter(|r| r["round_cause"] == INITIAL);
     let has_initial = initials.clone().next().is_some();
     let batched = batched || has_initial;
     if initials.any(|r| !released(r)) {
         return Err(refused("round_in_flight"));
     }
-    let history = numbered_rounds(runs);
+    let history = numbered_rounds(runs)?;
     let first = history.is_empty() && !has_initial;
     let cause = match card.get("round_cause").filter(|v| !v.is_null()) {
-        None if first && batched => INITIAL,
+        None if first && batched && !continuation => INITIAL,
         None => REVIEW,
         Some(v) => match v.as_str() {
             Some(cause @ (INITIAL | REVIEW | "red_ci" | "rebase_main" | "fast_check")) => cause,
@@ -192,12 +222,21 @@ pub(crate) fn admit(state: &Path, args: &Args) -> Result<Admission, ToolError> {
         if !released(record) {
             return Err(refused("round_in_flight"));
         }
-        let run = record["run_id"].as_str().unwrap();
+        let run = record["run_id"]
+            .as_str()
+            .ok_or_else(|| refused("round_history_invalid"))?;
         let review_item = recorded_item(record).ok_or_else(|| refused("round_history_invalid"))?;
         let snapshot = run_dir(state, run)
             .map_err(|_| refused("round_history_invalid"))?
             .join("round-verdict.json");
-        let summary = if snapshot.exists() {
+        let summary = if record["native_round"] == true {
+            let blockers = record["round_blockers"]
+                .as_u64()
+                .ok_or_else(|| refused("round_history_invalid"))?;
+            let review_high_files = (record["round_cause"] == REVIEW)
+                .then(|| crate::native_writer::rounds::review_high_files(record));
+            json!({"confirmed_blockers":blockers,"review_high_files":review_high_files})
+        } else if snapshot.exists() {
             let saved = read_json(&snapshot)?;
             let checked = summarize(&saved["verdict"], run, review_item, round_pr)?;
             if saved != checked {
@@ -227,9 +266,17 @@ pub(crate) fn admit(state: &Path, args: &Args) -> Result<Admission, ToolError> {
         .iter()
         .enumerate()
         .map(|(index, summary)| {
+            if history[index]["native_round"] == true {
+                observed_checks = history[index]["round_failing_checks"].as_u64().unwrap_or(0);
+                return summary["confirmed_blockers"].as_u64().unwrap();
+            }
             observed_checks = history
                 .get(index + 1)
-                .map_or(checks, |next| next["round_failing_checks"].as_u64())
+                .map_or(checks, |next| {
+                    (next["native_round"] != true)
+                        .then(|| next["round_failing_checks"].as_u64())
+                        .flatten()
+                })
                 .or_else(|| history[index]["round_failing_checks"].as_u64())
                 .unwrap_or(observed_checks);
             summary["confirmed_blockers"]
@@ -241,9 +288,10 @@ pub(crate) fn admit(state: &Path, args: &Args) -> Result<Admission, ToolError> {
     if next > MAX_ROUNDS {
         return Err(refused("round_cap"));
     }
-    if summaries
-        .last()
-        .is_some_and(|s| s["verdict"]["verdict"] == "ACCEPT")
+    if !continuation
+        && summaries
+            .last()
+            .is_some_and(|s| s["verdict"]["verdict"] == "ACCEPT")
         && cause == REVIEW
     {
         return Err(refused("round_accepted"));
@@ -255,38 +303,47 @@ pub(crate) fn admit(state: &Path, args: &Args) -> Result<Admission, ToolError> {
         .last()
         .and_then(|r| r["round_escalation"].as_u64())
         .unwrap_or(0);
-    let since = history
+    let mut since = history
         .iter()
         .position(|r| level != 0 && r["round_escalation"] == level)
         .unwrap_or(0);
-    let mut reason = stall_reason(&counts, since);
-    let narrow = card["narrow_fix"] == true;
-    if batched {
-        if let Some(pr) = pr.as_str() {
-            match crate::round_replan::stall_status(state, batch, pr, level + 1)? {
-                Some(false) => return Err(refused("round_replan_pending")),
-                Some(true) => {
-                    level += 1;
-                    reason = None;
-                }
-                None if !narrow => {
-                    if let Some(reason) = reason {
-                        if args.get("dry_run") != Some(&json!(true)) {
-                            crate::round_replan::enqueue_stall(
-                                state,
-                                batch,
-                                item,
-                                pr,
-                                level + 1,
-                                reason,
-                            )?;
-                        }
-                        return Err(refused("round_replan_pending"));
-                    }
-                }
-                None => {}
+    let batched_pr = pr.as_str().filter(|_| batched);
+    if let Some(pr) = batched_pr {
+        match crate::round_replan::stall_status(state, batch, pr, level + 1)? {
+            Some(false) => return Err(refused("round_replan_pending")),
+            Some(true) => {
+                level += 1;
+                since = counts.len();
             }
+            None => {}
         }
+    }
+    let review_files: Vec<_> = summaries
+        .iter()
+        .map(|summary| {
+            if summary["review_high_files"].is_array() {
+                return summary["review_high_files"].clone();
+            }
+            let highs = summary["verdict"]["findings"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .filter(|finding| finding["confirmed"] == true && finding["severity"] == "HIGH")
+                .filter_map(|finding| finding["text"].as_str());
+            json!(churn::located_files(highs))
+        })
+        .collect();
+    let churn = high_file_churn(review_files.iter().skip(since).cloned());
+    if cause == REVIEW && churn {
+        return Err(refused(HIGH_FILE_CHURN));
+    }
+    let reason = stall_reason(&counts, since);
+    let narrow = card["narrow_fix"] == true;
+    if let (Some(pr), Some(reason)) = (batched_pr, reason.filter(|_| !narrow)) {
+        if args.get("dry_run") != Some(&json!(true)) {
+            crate::round_replan::enqueue_stall(state, batch, item, pr, level + 1, reason)?;
+        }
+        return Err(refused("round_replan_pending"));
     }
     if narrow
         && (reason.is_none()
@@ -301,12 +358,18 @@ pub(crate) fn admit(state: &Path, args: &Args) -> Result<Admission, ToolError> {
             return Err(refused(reason));
         }
     }
+    let mut fields = json!({"writer_round":next, "batch_key":batch, "round_item_key":item,
+        "round_cause":cause, "round_failing_checks":checks, "round_escalation":level,
+        "round_pr":pr, "round_verdict_file":path, "narrow_fix":narrow, "round_progress_since":since,
+        "previous_confirmed_blockers":counts, "previous_review_high_files":review_files});
+    if continuation {
+        fields.as_object_mut().unwrap().remove("writer_round");
+        fields["previous_writer_round"] = json!(next - 1);
+        fields["round_cause"] = json!("continuation");
+    }
     Ok(Admission {
         _lock: Some(lock),
-        fields: json!({"writer_round":next, "batch_key":batch, "round_item_key":item,
-        "round_cause":cause, "round_failing_checks":checks, "round_escalation":level,
-        "round_pr":pr, "round_verdict_file":path, "narrow_fix":narrow,
-        "previous_confirmed_blockers":counts}),
+        fields,
     })
 }
 

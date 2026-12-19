@@ -68,7 +68,7 @@ impl ReviewFixture {
         let spec = json!({
             "argv": ["/bin/sh", "-c", command],
             "cwd": state.path(),
-            "env": {},
+            "env": common::opencode_review_env(state.path()),
             "prompt": "review",
             "stdin": "review"
         });

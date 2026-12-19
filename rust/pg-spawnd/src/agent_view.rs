@@ -166,7 +166,7 @@ fn remote(host: &str, config: &Value, timeout: Duration) -> Value {
         command += &format!("set -a && . {} && set +a && ", quote(env));
     }
     command += "pg-spawnd agents-view --json --local";
-    let Ok(mut child) = Command::new("ssh")
+    let Ok(mut child) = pg_worker_core::host_command::child_stdin(&mut Command::new("ssh"), None)
         .args([
             "-o",
             "BatchMode=yes",

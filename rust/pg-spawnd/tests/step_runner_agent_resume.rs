@@ -68,10 +68,16 @@ impl StepActions for Agent {
         Ok(Fix { head: FIXED.into() })
     }
 
-    fn push(&mut self, head: &str, stamp: &str, review: &str) -> Result<Push, String> {
+    fn push_attempt(
+        &mut self,
+        head: &str,
+        stamp: &str,
+        review: &str,
+        _: &mut dyn StageSink,
+    ) -> Result<Result<Push, String>, String> {
         assert_eq!((head, review), (FIXED, "review-fixed"));
         assert_eq!(stamp, format!("stamp-{FIXED}"));
-        Ok(Push { pr: 7 })
+        Ok(Ok(Push { pr: 7 }))
     }
 
     fn ci_class(&mut self, _: &str, _: u64) -> Result<CiClass, String> {

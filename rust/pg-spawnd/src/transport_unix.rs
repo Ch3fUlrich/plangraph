@@ -109,23 +109,67 @@ fn bind_checked(
 }
 
 pub(crate) async fn connect(path: &Path) -> Result<tokio::net::UnixStream, String> {
+    connect_with_policy(path, false)
+        .await?
+        .ok_or_else(|| format!("cannot connect to {}: socket unavailable", path.display()))
+}
+
+/// A route preview can use another transport when no supervisor is listening.
+pub(crate) async fn connect_optional(
+    path: &Path,
+) -> Result<Option<tokio::net::UnixStream>, String> {
+    connect_with_policy(path, true).await
+}
+
+/// Distinguish absence from an unsafe directory, foreign peer or other connection error.
+async fn connect_with_policy(
+    path: &Path,
+    allow_absent: bool,
+) -> Result<Option<tokio::net::UnixStream>, String> {
     let dir = path.parent().ok_or("socket path has no parent")?;
+    if allow_absent
+        && std::fs::symlink_metadata(dir)
+            .is_err_and(|error| error.kind() == std::io::ErrorKind::NotFound)
+    {
+        return Ok(None);
+    }
     let identity = verify_socket_dir(dir)?;
-    let stream = tokio::net::UnixStream::connect(path)
-        .await
-        .map_err(|e| format!("cannot connect to {}: {e}", path.display()))?;
+    let stream = match tokio::net::UnixStream::connect(path).await {
+        Ok(stream) => stream,
+        Err(error)
+            if allow_absent
+                && matches!(
+                    error.kind(),
+                    std::io::ErrorKind::NotFound | std::io::ErrorKind::ConnectionRefused
+                ) =>
+        {
+            return Ok(None)
+        }
+        Err(error) => return Err(format!("cannot connect to {}: {error}", path.display())),
+    };
     if verify_socket_dir(dir)? != identity {
         return Err("socket directory changed during connect".into());
     }
     if stream.peer_cred().map_err(|e| e.to_string())?.uid() != unsafe { geteuid() } {
         return Err("socket peer is owned by another user".into());
     }
-    Ok(stream)
+    Ok(Some(stream))
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[tokio::test]
+    async fn review_preview_distinguishes_absent_supervisor_from_unsafe_socket_directory() {
+        let temp = private_tempdir();
+        let socket = temp.path().join("absent");
+        assert!(connect_optional(&socket).await.unwrap().is_none());
+        drop(tokio::net::UnixListener::bind(&socket).unwrap());
+        assert!(connect_optional(&socket).await.unwrap().is_none());
+        std::fs::set_permissions(temp.path(), std::fs::Permissions::from_mode(0o755)).unwrap();
+        assert!(connect_optional(&socket).await.is_err());
+    }
 
     /// A short 0700 directory under /tmp: a host TMPDIR can be too long for a socket
     /// path (sun_path holds about 100 bytes) or sit on a filesystem without sockets.

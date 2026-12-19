@@ -159,7 +159,20 @@ Explicit-leg admission and provider-stop booking/fallback use the same
 harness-aware quota key as dispatch. The helper lives in routing support;
 `leg_probe.key` remains its compatibility alias.
 
-Scheduled review probes (`--all-reviewers`, `caller='review-probe'`, source `review-liveness-probe`) probe every active leg the review route can offer (`planner.legs.routed_review_legs`, in `REVIEW_ORDER`) with a tiny `OK` prompt under `role='review'`; one failed review probe immediately books the leg `down` for `PLANGRAPH_LEG_DOWN_S` in the shared SQLite store, and `LegAdapter.leg_status` lets a stored booking beat a healthy gateway snapshot only when it is a `down` booking whose `evidence.caller` is `review-probe`, so failed review legs are not offered by the route until a passing probe restores them; `limited`/`expired` bookings and `down` bookings by other callers do not override the snapshot. While the leg is serving, `record_probe_fail` books `probe_failed_leg_serving` with no down window, so a failed probe then books nothing down. `pg-spawnd check-manage-key` checks key presence (`len > 0` without reading key bytes) and records one `missing_manage_key` alert under `state/alerts/manage-key.json` at probe time.
+The native review priority comes from `policy.spawner_review_order` in
+`catalog/ai-registry.json`. The standard route prefers Hydrogen high, Muse
+Ember and then SubQ. Required and witnessed review paths keep their seat
+policy. After a catalog edit, use
+`pg-spawnd render-review-order catalog/ai-registry.json` to regenerate
+`src/plangraph/config/spawner-review-order.json`. The Rust projection test
+checks that the packaged copy matches the catalog.
+The projection orders each active probe candidate once at its review rank.
+The installed spawner recovers a missing or invalid projection using its
+compiled catalog and skips catalog seats with incomplete provider or model data.
+A resolved Codex seat keeps its rank and appears once in the projection. The
+legacy Python planner and its probe sweep keep the D-7192 Muse-first order.
+
+Scheduled Python review probes (`--all-reviewers`, `caller='review-probe'`, source `review-liveness-probe`) follow the active planner legs from `planner.legs.routed_review_legs`. Each leg receives a tiny `OK` prompt under `role='review'`. One failed review probe books the leg `down` for `PLANGRAPH_LEG_DOWN_S` in the shared SQLite store. `LegAdapter.leg_status` lets a stored `down` booking beat a healthy gateway snapshot when `evidence.caller` is `review-probe`, so the route skips the leg until a passing probe restores it. Limited or expired bookings and down bookings by other callers leave the snapshot in charge. While the leg is serving, `record_probe_fail` records `probe_failed_leg_serving` without setting a down window. `pg-spawnd check-manage-key` checks key presence and records one `missing_manage_key` alert under `state/alerts/manage-key.json` at probe time.
 
 Routing checks the listener of the rendered MiMo or OmniRoute launch endpoint
 when the provider snapshot is unavailable or came from another host or port.

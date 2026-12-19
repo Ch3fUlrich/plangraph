@@ -5,11 +5,13 @@ Rules:
 - Implement general behavior; never skip or weaken tests to obtain a pass.
 - Keep callers, docs and changelog consistent. Report unfinished work with its reason.
 - Never push. Commit only when the brief authorizes it.
+- Preserve the repository's shared Git config and the host's configured hooks checkout.
 - Use the inherited shared CARGO_TARGET_DIR for all Cargo commands and reviews.
   Never select a private target via environment, --target-dir or Cargo config.
   Keep the host's inherited sccache wrapper and cache settings for Cargo builds.
-Language: all code is Rust with Rust tests. New or changed Python lines, new shell or Node source files
-and allowlist additions require an operator D-id.
+Language: all code is Rust with Rust tests. For a Python fix, port the capability and its tests to Rust,
+switch callers and delete the old implementation and tests. New shell or Node source files and allowlist
+additions require an operator D-id.
 Gates: cheap checks, changed and affected tests, fast-checks on the exact head, then review.
 If writing slices.json, set slice_parent to the Keeper key of the item being sliced.
 Use under: plangraph:LESSONS-ENFORCE for the attachment.

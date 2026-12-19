@@ -368,6 +368,7 @@ pub fn check_router_prompt(launcher: &Launcher) {
     assert_eq!(args.last(), Some(&json!(PROMPT)));
 }
 
+/// Check the assigned specs, workflow and exact Run values at the Claude launch.
 pub fn check_batch_prompt(launcher: &Launcher) {
     let s = Sandbox::new(launcher);
     let git = |args: &[&str]| {
@@ -387,36 +388,28 @@ pub fn check_batch_prompt(launcher: &Launcher) {
         include_str!("../fixtures/batch-writer-input.txt").replace(fixture_base, &base),
     )
     .unwrap();
-    let out = s.launch("writer").output().unwrap();
+    let mut launch = s.launch("writer");
+    launch.env("PLANGRAPH_HOST_NAME", LOCAL);
+    let out = launch.output().unwrap();
     s.expect(
         &out,
         0,
         &format!("{SID}\nfleet-launch: session writer-0001\nfleet-launch: started {SID}\n"),
-        concat!(
-            "lane guard: local-only (PG_URL unset)\n",
-            "lane guard: local-only (PG_URL unset)\n",
-        ),
+        "lane guard: local-only (PG_URL unset)\n",
     );
     let child = s.json("child.json");
-    let prompt = child["argv"]
-        .as_array()
-        .unwrap()
-        .last()
-        .unwrap()
-        .as_str()
-        .unwrap();
+    let argv = child["argv"].as_array().unwrap();
+    let prompt = argv.last().unwrap().as_str().unwrap();
     let skill = include_str!("../../../../skills/batch-writer/SKILL.md");
-    assert!(
-        prompt.starts_with(&format!("{}\n\n{skill}", header("claude", "implement"))),
-        "{prompt}"
-    );
-    assert!(prompt.contains("\n# Items\n"), "{prompt}");
-    assert_eq!(
-        prompt.split_once("# Run values").map(|(_, run)| run),
-        include_str!("../fixtures/batch-writer-run-values.txt")
-            .replace(fixture_base, &base)
-            .strip_prefix("# Run values"),
-    );
+    let role = header("claude", "implement");
+    let opening = format!("{role}\n\n# Batch writer brief\n\n# Items\n");
+    let workflow = format!("\n\n{}\n\n# Run values\n", skill.trim_end());
+    assert!(prompt.starts_with(&opening), "{prompt}");
+    assert!(prompt.contains(&workflow), "{prompt}");
+    let run = include_str!("../fixtures/batch-writer-run-values.txt")
+        .replace(fixture_base, &base)
+        .replace("$HOST", LOCAL);
+    assert!(prompt.ends_with(&run), "{prompt}");
     let spec = s.json("state/launch/sessions/writer-0001.json");
     let id = spec["run_id"].as_str().unwrap();
     let record = s.json(&format!("xdg/plangraph/runs/{id}/record.json"));

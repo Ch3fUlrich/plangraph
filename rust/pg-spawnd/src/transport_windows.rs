@@ -171,16 +171,32 @@ pub(crate) fn create_pipe_server(
 /// Connect a shim client to the server pipe. `open` connects immediately; a
 /// busy pipe gets short retries until the caller's timeout expires.
 pub(crate) async fn connect() -> Result<tokio::net::windows::named_pipe::NamedPipeClient, String> {
+    connect_with_policy(false)
+        .await?
+        .ok_or_else(|| "review supervisor pipe unavailable".into())
+}
+
+/// Allow route previews to fall back when the supervisor pipe is absent.
+pub(crate) async fn connect_optional(
+) -> Result<Option<tokio::net::windows::named_pipe::NamedPipeClient>, String> {
+    connect_with_policy(true).await
+}
+
+/// Keep busy pipes and other connection errors distinct from an absent pipe.
+async fn connect_with_policy(
+    allow_absent: bool,
+) -> Result<Option<tokio::net::windows::named_pipe::NamedPipeClient>, String> {
     let name = pipe_name()?;
     loop {
         match tokio::net::windows::named_pipe::ClientOptions::new().open(&name) {
-            Ok(client) => return Ok(client),
+            Ok(client) => return Ok(Some(client)),
             Err(e)
                 if e.raw_os_error()
                     == Some(windows_sys::Win32::Foundation::ERROR_PIPE_BUSY as i32) =>
             {
                 tokio::time::sleep(std::time::Duration::from_millis(50)).await;
             }
+            Err(e) if allow_absent && e.kind() == std::io::ErrorKind::NotFound => return Ok(None),
             Err(e) => return Err(format!("cannot connect to pipe {name}: {e}")),
         }
     }

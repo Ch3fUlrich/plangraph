@@ -1,4 +1,8 @@
 //! Review-result diagnostics for routing and reporting. A verdict here is not an approval.
+#[path = "review_silence.rs"]
+mod silence;
+pub(crate) use silence::suppress as suppress_silent;
+
 use pg_worker_core::{review_split::parse_verdict_text, review_text::record_answer};
 use serde_json::{json, Value};
 use std::{collections::BTreeMap, path::Path};
@@ -10,7 +14,7 @@ pub(crate) fn timeout(record: &Value) -> bool {
         || record["exit_code"] == 124
         || matches!(
             record["reason"].as_str(),
-            Some("timeout" | "max_time" | "max_s")
+            Some("timeout" | "max_time" | "max_s" | "muse_timeout")
         )
 }
 
@@ -104,11 +108,7 @@ fn samples<'a>(state: &Path, records: &'a [Value]) -> BTreeMap<&'a str, Vec<Samp
         {
             continue;
         }
-        let leg = record["attempts"]
-            .as_array()
-            .and_then(|attempts| attempts.last())
-            .and_then(|attempt| attempt["leg"]["id"].as_str())
-            .or_else(|| record["chosen_leg"]["id"].as_str());
+        let leg = silence::leg(record);
         let (Some(leg), Some(id), Some(ended)) =
             (leg, record["run_id"].as_str(), record["ended"].as_f64())
         else {
@@ -305,3 +305,7 @@ mod tests {
         assert_eq!(plan["review_health_alerts"], json!([]));
     }
 }
+
+#[cfg(test)]
+#[path = "review_silence_tests.rs"]
+mod silence_tests;

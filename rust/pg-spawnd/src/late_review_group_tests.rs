@@ -35,7 +35,9 @@ fn pending_smart_group_resumes_with_the_settled_pair() {
         }),
     )
     .unwrap();
-    let running = recover(state, &pending, &head).unwrap().unwrap();
+    let running = recover_before(state, &pending, &head, now() + 60.0)
+        .unwrap()
+        .unwrap();
     assert_eq!(running["status"], "review_running", "{running}");
 
     let first = "run-deepseek";
@@ -60,7 +62,9 @@ fn pending_smart_group_resumes_with_the_settled_pair() {
         &json!({"seat_group":group,"runs":[first,second],"replaced_run":primary}),
     )
     .unwrap();
-    let result = recover(state, &pending, &head).unwrap().unwrap();
+    let result = recover_before(state, &pending, &head, now() + 60.0)
+        .unwrap()
+        .unwrap();
     assert_eq!(result["verdict"], "ACCEPT", "{result}");
     assert_eq!(result["seat_run_ids"], json!([first, second]), "{result}");
     assert_eq!(result["head"], head);

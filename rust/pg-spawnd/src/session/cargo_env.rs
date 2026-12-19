@@ -24,17 +24,12 @@ pub(super) fn launch_env(home: &Path, cwd: &Path) -> Result<(CargoEnv, Option<Pl
         || std::env::var_os(BUILD_MOUNTS).is_some_and(|value| !value.is_empty())
     {
         let pin = cargo_build_target::resolve_child().map_err(|error| error.to_string())?;
-        let encoded = serde_json::to_string(&pin).map_err(|error| error.to_string())?;
-        let target = pin.primary.clone().into_os_string();
-        return Ok((
-            vec![
-                ("CARGO_TARGET_DIR", target.clone()),
-                ("CARGO_BUILD_BUILD_DIR", target.clone()),
-                ("PLANGRAPH_CARGO_TARGET_DIR", target),
-                (PIN_ENV, encoded.into()),
-            ],
-            Some(pin),
-        ));
+        let vars = cargo_build_target::pinned_environment(&pin)
+            .map_err(|error| error.to_string())?
+            .into_iter()
+            .map(|(key, value)| (key, value.into()))
+            .collect();
+        return Ok((vars, Some(pin)));
     } else {
         target_env(
             std::env::var_os("CARGO_TARGET_DIR").as_deref(),

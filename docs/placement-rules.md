@@ -46,13 +46,21 @@ Existing profiles can spell it `max_writers`. When both keys are present,
 `writer_places` takes precedence. A registry
 entry can set `writer_places` for a host whose profile leaves the limit unset.
 A worker's default is the lower of one place per eight CPU cores and one place
-per 12 GiB of total memory. An orchestration-only host defaults to zero and is
-considered after workers when it has places. The target host counts its running
-and waiting native writers that hold a writer place and publishes a run record
-under the admission lock. Waiting native writers retain their own lane keys.
-Unrelated lanes can start when the host has another place. Checks and fix
-rounds keep the place while active. A writer in build backoff releases it
-until the retry begins.
+per 12 GiB of total memory. An orchestration-only host defaults to zero native
+writer places. A positive host-wide limit makes it eligible after workers.
+Hosts with a registered role list require the `implement` role for native
+writer admission. Under the admission lock, the target counts running and
+waiting native writers, excludes runs with proven dead owners through the
+local process check, and publishes the run record.
+The occupancy scan reconciles local supervisor records before it counts them.
+Result requests for active remote runs follow the receipt to the owning host.
+Waiting native writers retain their own lane keys. Unrelated lanes can start
+when the host has another place.
+Active checks and fix rounds within that run keep its place. During build
+backoff, a check capacity wait, or an in-flight review, its run record
+sets `writer_place_released` and admission excludes it from occupancy. The run
+stays active and retains its lane keys. When the wait clears, the run counts
+toward occupancy again.
 Site profiles can put project IDs and independent limits in
 `[project_writer_places]`. The default table is empty. Runs are matched from
 their checkout name or item-key project, and a listed project's writers use
@@ -62,6 +70,10 @@ If placement runs out of writer places, the capacity queue publishes
 `reason=no_writer_place` and `queue_position`. The supervisor rechecks admission
 for up to 24 hours and records the admitted run ID as `child_run_id`. Health
 reports flag live occupancy above the last recorded capacity.
+
+The placement integration tests put the Cargo-built `pg-spawnd` first on their
+Python child's executable search path so they exercise the current writer and
+repository review policy.
 
 ### Remote-first orchestration (D-5188, slice 1)
 

@@ -298,6 +298,9 @@ pub(super) fn launch(
 
 fn mirror(request: &Request, paths: &Paths, host: &Host, spec: &mut Value) -> io::Result<()> {
     spec["host"] = json!(host.name());
+    if let Some(reason) = host.reason() {
+        spec["placement_reason"] = json!(reason);
+    }
     let target = record_path(request);
     fs::create_dir_all(paths.state.join("launch"))?;
     fs::write(&target, preserve_order(spec))?;

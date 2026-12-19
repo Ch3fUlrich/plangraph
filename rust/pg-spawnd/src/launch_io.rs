@@ -212,6 +212,20 @@ cat "$fixture_dir/spec.json""#,
                     .message;
                 assert!(error.starts_with("review Cargo admission:"), "{error}");
                 assert!(!mount.join("received-pin").exists());
+                let muse_error = adapter
+                    .request(
+                        mount,
+                        &json!({"role":"review","leg":crate::muse::leg()}),
+                        timeout,
+                    )
+                    .err()
+                    .expect("Muse review must require mount admission")
+                    .into_error_data()
+                    .message;
+                assert!(
+                    muse_error.starts_with("review Cargo admission:"),
+                    "{muse_error}"
+                );
                 adapter
                     .request(mount, &json!({"role":"implement"}), timeout)
                     .unwrap_or_else(|error| panic!("{}", error.into_error_data().message));

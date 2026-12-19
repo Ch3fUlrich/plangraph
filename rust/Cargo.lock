@@ -2539,6 +2539,7 @@ dependencies = [
  "pg-worker-core",
  "plangraph-cli",
  "quick-xml",
+ "rand 0.9.5",
  "regex",
  "rmcp",
  "saphyr",

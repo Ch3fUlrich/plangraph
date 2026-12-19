@@ -1,5 +1,9 @@
 # Fast writer, L2 and PR checks
 
+`pg-spawnd postgres-tests HEAD` reads the committed Postgres test inventory.
+The Rust fixture modifies a tracked test and adds an untracked one after
+committing the test inputs to verify that selection follows the named revision.
+
 Install `requirements-ci.txt` in a virtual environment (includes pytest-xdist),
 activate it, then use bounded selection for writer and L2 checks:
 
@@ -167,19 +171,19 @@ The push hook uses `--local --files-only` to keep up to 39 test files, giving
 priority to policy checks, changed tests and direct consumers. A changed package
 initializer selects local tests that explicitly import the package or a changed
 export. Local selection stops at re-export boundaries. The selector reports
-additional files deferred to CI. Workflow-only changes select CI regression
-tests in local preflight and the affected PR tier. GitHub merge groups always run
-the full suite on the queue candidate. Train and `ci-full` pull requests
-targeting main can also run full CI or reuse a verified dispatch.
-Bounded `plangraph fast-checks` also selects Rust tests that name a changed
-Python input, including the Keeper priority fixture for `store_input.py`.
+additional files deferred to CI. Workflow-only changes select CI regression tests
+in local preflight and the affected PR tier. Merge groups select the full suite.
+A same-repository PR targeting the default branch can reuse a verified full
+dispatch. Otherwise, `land/train-*` or `ci-full` PRs targeting `main` request full
+coverage, with `land-part` taking precedence. [Workflow selector](../.github/workflows/tests.yml#L113-L143)
+and [PR tier policy](../rust/plangraph-cli/src/ci_select/gate.rs#L17-L27).
+Bounded `plangraph fast-checks` selects Rust tests that name changed Python inputs,
+such as the Keeper priority fixture for `store_input.py`.
 Outside file-only local preflight, conftest/shared helpers, config, and deleted or unmapped files can
 select the full suite. AST cannot establish arbitrary runtime, plugin, or filesystem dependencies.
 Request full verification when changing behavior with those dependencies.
 
-The full CI jobs on the **merge candidate into main** use the full runner
-invocation described in [CI gate](ci-gate.md).
-
+Use the [CI runner](ci-gate.md) to run the full Python suite locally.
 ```sh
 python3 tools/affected_tests.py --full --run -n auto --maxfail 10
 ```

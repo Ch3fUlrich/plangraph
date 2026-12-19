@@ -187,7 +187,8 @@ pub(crate) fn execute(verb: &str, args: &[String], out: &mut dyn Write) -> Resul
             lifecycle::recover(&state).map_err(|error| error.to_string())?;
             #[cfg(target_os = "linux")]
             pg_spawnd::external_run::recover(&state).map_err(|error| error.to_string())?;
-            crate::records::reconcile_supervisors(&state);
+            crate::records::reap::reap(&state)
+                .map_err(|error| error.into_error_data().message.into_owned())?;
             Ok(())
         }
         ("runs", [flag, cursor]) if flag == "--changed-since" => {

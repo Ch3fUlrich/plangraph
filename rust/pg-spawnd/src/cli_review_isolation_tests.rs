@@ -33,6 +33,10 @@ fn repository() -> (tempfile::TempDir, String) {
 fn review_completion_requires_the_dispatched_diff() {
     let (repo, base) = repository();
     std::fs::write(repo.path().join("caller.rs"), "change for review").unwrap();
+    let keeper = repo.path().join("src/plangraph/keeper");
+    std::fs::create_dir_all(&keeper).unwrap();
+    std::fs::write(keeper.join("daemon.py"), "# fixture").unwrap();
+    git(repo.path(), &["add", "."]).ok().unwrap();
     let head = git(
         repo.path(),
         &[
@@ -75,10 +79,12 @@ fn review_completion_requires_the_dispatched_diff() {
     let expected = dispatch.binding.as_ref().unwrap();
     assert_eq!(expected["base_sha"], base);
     assert_eq!(expected["head_sha"], head);
-    assert!(launch
-        .prompt
-        .unwrap()
-        .contains(&format!("--no-textconv {base} {head} --")));
+    let prompt = launch.prompt.take().unwrap();
+    assert!(prompt.contains(&format!("--no-textconv {base} {head} --")));
+    assert!(
+        prompt.contains("Run the tests under `tests/contract`"),
+        "{prompt}"
+    );
     let mut fallback = LaunchSpec {
         max_request_tokens: None,
         split_inline_diff: false,
@@ -96,14 +102,28 @@ fn review_completion_requires_the_dispatched_diff() {
         ]),
     };
     let sonnet = json!({"harness":"claude","model":"claude-sonnet-5-5-high"});
-    let read_only = prepare(args.as_object().unwrap(), &mut fallback, &sonnet)
+    let refusal = prepare(args.as_object().unwrap(), &mut fallback, &sonnet).unwrap_err();
+    let refusal = refusal.into_error_data();
+    assert_eq!(refusal.code.0, -32000);
+    assert!(
+        refusal
+            .message
+            .starts_with("sandbox_unavailable: sandbox unavailable on fixture-host;"),
+        "{refusal:?}"
+    );
+    fallback.events = None;
+    let sonnet_dispatch = prepare(args.as_object().unwrap(), &mut fallback, &sonnet)
         .ok()
         .flatten()
         .unwrap();
-    assert_eq!(read_only.binding.as_ref(), Some(expected));
+    assert_eq!(sonnet_dispatch.binding.as_ref(), Some(expected));
     let prompt = fallback.prompt.as_deref().unwrap();
     assert_eq!(fallback.stdin.as_deref(), Some(prompt));
     assert!(prompt.contains("+change for review"), "{prompt}");
+    assert!(
+        prompt.contains("list each test file explicitly"),
+        "{prompt}"
+    );
     assert!(!prompt.contains("using `git"), "{prompt}");
     git(
         repo.path(),
@@ -132,7 +152,7 @@ fn review_completion_requires_the_dispatched_diff() {
                 .unwrap();
         let log = record.path().with_file_name("live.log");
         let write_review = |verdict| {
-            let answer = format!("Reviewed caller.rs:1.\nVERDICT: {verdict}\nTEST_GAMING: no\n");
+            let answer = format!("Reviewed caller.rs:1.\nTESTS: pytest -q tests/contract — 1 passed\nVERDICT: {verdict}\nTEST_GAMING: no\n");
             std::fs::write(
                 &log,
                 format!(
@@ -182,7 +202,7 @@ fn cli_completion_refuses_mutated_seats_without_a_diff_binding() {
             .ok()
             .flatten()
             .unwrap();
-        let checkout = isolate(&mut launch, &leg, Some(&head), Some("run-test"))
+        let checkout = isolate(&mut launch, &leg, Some(&head), Some("run-test"), &[])
             .ok()
             .flatten()
             .unwrap();
@@ -304,6 +324,7 @@ fn agy_review_commands_run_in_remote_free_clone_at_stamped_detached_head() {
         &json!({"harness":"agy"}),
         Some(&detached),
         Some(&run_id),
+        &[],
     )
     .ok()
     .unwrap();

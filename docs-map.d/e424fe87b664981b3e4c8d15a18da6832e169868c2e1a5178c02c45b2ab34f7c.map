@@ -1,1 +1,1 @@
-rust/pg-spawnd/src/native_batch_admission.rs -> docs/writer-feeder.md
+rust/pg-spawnd/src/native_batch_admission.rs -> docs/native-writer-progress-admission.md, docs/writer-feeder.md

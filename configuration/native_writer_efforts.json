@@ -1,0 +1,7 @@
+{
+  "models": {
+    "gpt-6.2-sol": {
+      "supported": ["medium", "high", "xhigh", "max"]
+    }
+  }
+}

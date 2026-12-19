@@ -2,6 +2,19 @@ use super::tests::git_ok;
 use super::*;
 use pg_worker_core::run::record::new_run_id;
 
+/// D-6957 excludes Neon medium even when an older route still offers it.
+#[test]
+fn alpha_regression_cli_review_honors_the_neon_medium_cost_hold() {
+    let args = json!({"leg":"agy-cli"});
+    let leg =
+        json!({"id":"agy-gemini-4-neon-medium", "harness":"agy", "model":"gemini-4-neon-medium"});
+    let route = json!({"first_leg":leg,"legs":[leg]});
+    assert!(select(args.as_object().unwrap(), route.to_string()).is_err());
+    let docs = include_str!("../../../docs/spawner-operations.md");
+    assert!(docs.contains("D-6957 holds Neon medium"));
+    assert!(!docs.contains("`gemini-4-neon-medium`"));
+}
+
 #[test]
 fn background_only_288_byte_review_is_no_verdict() {
     let dir = tempfile::tempdir().unwrap();
@@ -20,7 +33,7 @@ fn background_only_288_byte_review_is_no_verdict() {
         ],
     );
     let head = git(dir.path(), &["rev-parse", "HEAD"]).ok().unwrap();
-    let leg = json!({"harness":"agy", "model":"gemini-4-neon-medium", "family":"gemini"});
+    let leg = json!({"harness":"agy", "model":"gemini-4-neon-high", "family":"gemini"});
     let prefix =
         "I am running tests in the background. I will inspect the results when they finish.\n";
     let tail = "\nFINDING none\nVERDICT: PASS\nTEST_GAMING: no\n";

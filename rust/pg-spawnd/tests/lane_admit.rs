@@ -359,7 +359,7 @@ fn a_refused_launch_option_never_reaches_admission_on_any_door() {
             json!({"review_leg":"bad leg!","review_override_reason":"a reason long enough"}),
             "review_leg_invalid",
         ),
-        (json!({"effort":"xhigh"}), "effort_needs_decision"),
+        (json!({"effort":"unknown"}), "effort_invalid"),
     ] {
         let mut card = json!({"run_kind":"native-codex","repo":"/r","item_key":"demo:K"});
         card.as_object_mut()

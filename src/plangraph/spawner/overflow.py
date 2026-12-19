@@ -239,91 +239,15 @@ def memory_floor_record(memory, role_mb, floor, detail, role='implement'):
                 error=f'host_memory_floor: MemAvailable {memory} MB, floor {floor} MB, role {role_mb} MB; {detail}')
 
 
-def _disk_refusal(row):
-    drives = row.get('work_drives')
-    if drives is not None:
-        if not isinstance(drives, list) or not drives:
-            return 'malformed readiness'
-        low = []
-        for d in drives:
-            if not isinstance(d, dict):
-                return 'malformed readiness'
-            free, floor = d.get('disk_free_gb'), d.get('disk_floor_gb', row.get('disk_floor_gb', 5))
-            if any(type(v) not in (int, float) or not 0 <= v < float('inf') for v in (free, floor)):
-                return 'malformed readiness'
-            if free >= floor:
-                return None
-            low.append(free)
-        return f'disk_low: free {low[0]} GB'
-    if row.get('disk_free_gb') is not None and any(
-            type(value) not in (int, float) or not 0 <= value < float('inf')
-            for value in (row['disk_free_gb'], row.get('disk_floor_gb', 5))):
-        return 'malformed readiness'
-    if row.get('disk_free_gb') is not None and row['disk_free_gb'] < row.get('disk_floor_gb', 5):
-        return f"disk_low: free {row['disk_free_gb']} GB"
-    return None
-
-
 def decide(local_mem_mb, role_mb, floor_mb, ready_records, public, *,
             remote_first=False, local_refusal=None, host_order=(),
-            compare_local=False, local_fallback=False, last_resort=False, remote_required=False, leg=None):
+            compare_local=False, local_fallback=False, last_resort=False, remote_required=False, leg=None, local_host=None, explicit_host=None):
     """Select from config-enriched readiness records; age is computed on read.
 
     ``last_resort`` records why an orchestrator is running a development role
     itself: the decision names every connected host's refusal.
     """
-    local_reason = local_refusal or memory_refusal(local_mem_mb, role_mb, floor_mb)
-    if not local_reason and not remote_first and not compare_local:
-        return Decision(None, 'local room')
-    if not public:
-        if not local_reason or remote_first:
-            return Decision(None, local_reason or 'local_fallback_no_remote')
-        return Decision(None, local_reason + '; queue: repo is not public (absent or unknown allowlist)')
-    candidates, refused = [], []
-    records = ready_records.items() if remote_first else sorted(ready_records.items())
-    for index, (name, row) in enumerate(records):
-        reason = row.get('refusal') or readiness_leg_refusal(row, leg)
-        if not reason:
-            if not row.get('ssh'):
-                reason = 'no_route'
-            elif row.get('ok') is not True:
-                reason = 'failed readiness'
-            elif row.get('fresh') is not True:
-                reason = 'stale readiness'
-            elif (disk_reason := _disk_refusal(row)):
-                reason = disk_reason
-            elif any(type(row.get(key)) is not int or row[key] < 0
-                     for key in ('live_runs', 'mem_available_mb')):
-                reason = 'malformed readiness'
-            elif any(type(row.get(key)) is not int or row[key] < minimum
-                     for key, minimum in (('role_mb', 1), ('floor_mb', 0))):
-                reason = 'missing or malformed registry caps'
-            else:
-                reason = memory_refusal(row['mem_available_mb'], row['role_mb'], row['floor_mb'])
-        if reason:
-            refused.append(f'{name}: {reason}')
-        else:
-            if remote_first:
-                index = host_order.index(name) if name in host_order else len(host_order)
-            candidates.append((row.get('placement_fallback') is True,
-                               -(row['mem_available_mb'] - row['floor_mb']), index, name))
-    if compare_local and not local_reason:
-        candidates.append((local_fallback, -(local_mem_mb - floor_mb), -1, None))
-    if candidates:
-        fallback, neg_headroom, _, name = min(candidates)
-        if compare_local:
-            return Decision(name, f"{'fallback: ' if fallback else ''}{-neg_headroom} MB above memory floor")
-        return Decision(name, 'remote_most_free_ram' if remote_first else local_reason)
-    if remote_required:
-        named = '; '.join(refused) or 'no overflow hosts configured'
-        return Decision(None, f'{local_reason or "no_ready_host"}; refused: {named}')
-    if remote_first:
-        if not last_resort:
-            return Decision(None, local_reason or 'local_fallback_no_remote')
-        named = '; '.join(refused) or 'no overflow hosts configured'
-        return Decision(None, (local_reason + '; ' if local_reason else '') +
-                        'local_fallback_no_remote; refused: ' + named)
-    return Decision(None, local_reason + '; queue: ' + ('; '.join(refused) or 'no overflow hosts configured'))
+    return __import__("plangraph.planner.jev_shadow", fromlist=["guarded"]).guarded(lambda request=dict(locals(), now=time.time(), readiness_dir=str(readiness_dir()), profile_checkout=str(Path(__file__).resolve().parents[3])): Decision(**json.loads(subprocess.check_output([__import__("plangraph.spawner.host_ready_source", fromlist=["build_target_binary"]).build_target_binary(), "place", "--overflow-json"], input=json.dumps(json.loads(json.dumps(request), parse_constant=str)).encode(), stderr=subprocess.DEVNULL, timeout=15))), 16)[1] or Decision(None, "placement unavailable")
 
 
 def readiness_dir():
@@ -1097,7 +1021,7 @@ def main(argv=None):
         if not disk:
             selected, disk = local_disk_admission(named or args.repo, cli.SpawnService(state=args.state),
                                                   args.role, movable=not named)
-        if decide(memory, role_mb, floor_mb, {}, False, local_refusal=disk).reason == 'local room':
+        if decide(memory, role_mb, floor_mb, {}, False, local_refusal=disk, local_host=local_host, remote_first=not cwd and (card or {}).get('host') not in (None, local_host)).reason == 'local room':
             placement = ['--cwd', selected] if selected is not None else []
             return cli.main([*local, Path(args.prompt).read_text(), *options, *placement])
         if card is None:
@@ -1116,7 +1040,7 @@ def main(argv=None):
                 row.setdefault('refusal', refusal)
         attempts = 0
         while True:
-            decision = decide(memory, role_mb, floor_mb, records, public, local_refusal=disk)
+            if (decision := decide(memory, role_mb, floor_mb, records, public, local_refusal=disk, local_host=local_host, explicit_host=card.get('host') if not cwd else None)).host is None and decision.reason.split(';', 1)[0] == 'local room': return cli.main([*local, prompt, *options, *(['--cwd', selected] if selected is not None else [])])
             if decision.host is None or attempts == 2:
                 detail = decision.reason if decision.host is None else 'refused: retry limit'
                 detail = detail.replace('; queue:', '; refused:')

@@ -81,7 +81,13 @@ pub(crate) fn publish(
     status: Status,
     allow_shas: &BTreeSet<String>,
 ) {
-    let value = record.to_value();
+    let mut value = record.to_value();
+    let reviewer = json!(review_run::gpt_reviewer(
+        &value,
+        pg_worker_core::review_text::review_leg(&value)
+    ));
+    record.set("reviewer", reviewer.clone());
+    value["reviewer"] = reviewer;
     let text = review_text(state, &value).unwrap_or_else(|_| DIAGNOSTIC_REVIEW_TEXT.into());
     if !matches!(status, Status::DryRun | Status::Cancelled) {
         let answer =
@@ -141,7 +147,7 @@ pub(crate) fn has_repository_evidence(text: &str, paths: &[String]) -> bool {
         .is_match(text);
     !disavowed
         && pg_worker_core::review_split::files_read_text(text)
-            .is_some_and(|files| crate::review_citation::names_file(&files, paths))
+            .is_some_and(|files| crate::review_citation::names_diff_file(&files, paths))
 }
 
 #[cfg(test)]
@@ -162,6 +168,11 @@ pub(crate) fn write_review_artifacts_with_allowlist(
     regular(&seat, true)?;
     let mut evidence = json!({});
     evidence["tested"] = json!(crate::review_test_evidence::reported(review).is_some());
+    if let Some(reviewer) =
+        review_run::gpt_reviewer(record, pg_worker_core::review_text::review_leg(record))
+    {
+        evidence["reviewer"] = json!(reviewer);
+    }
     for key in [
         "served_model",
         "requested_model",

@@ -254,22 +254,26 @@ fn ssh_routes(
     Ok((Value::Object(ps), Some(Value::Object(overflow))))
 }
 
-/// Derive both projection documents before any file can be written.
-pub fn generate(registry: &Value) -> Result<Value, ProjectionError> {
-    let hosts = registry["hosts"]
-        .as_array()
-        .ok_or_else(|| rejected("hosts", &registry["hosts"]))?;
-    // An explicit empty list replaces the default.
-    let public = match registry.get("public_repos") {
-        None => BTreeSet::from(["plangraph"]),
+/// Read public repository IDs, using the default only when the key is absent.
+pub fn public_repo_ids(registry: &Value) -> Result<BTreeSet<&str>, ProjectionError> {
+    match registry.get("public_repos") {
+        None => Ok(BTreeSet::from(["plangraph"])),
         Some(value) => value
             .as_array()
             .ok_or_else(|| rejected("public_repos", value))?
             .iter()
             .enumerate()
             .map(|(index, id)| string_field(id, &format!("public_repos[{index}]")))
-            .collect::<Result<_, _>>()?,
-    };
+            .collect(),
+    }
+}
+
+/// Derive both projection documents before any file can be written.
+pub fn generate(registry: &Value) -> Result<Value, ProjectionError> {
+    let hosts = registry["hosts"]
+        .as_array()
+        .ok_or_else(|| rejected("hosts", &registry["hosts"]))?;
+    let public = public_repo_ids(registry)?;
     let local = registry["self"].as_str().filter(|name| !name.is_empty());
     let mut ps = Vec::new();
     let mut overflow = Map::new();

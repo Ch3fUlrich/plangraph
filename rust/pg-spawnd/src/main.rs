@@ -10,6 +10,7 @@ mod agent_view;
 mod agent_view_projection;
 mod attempt_coverage;
 mod attempt_outcome;
+mod base_admission;
 mod card_sandbox;
 mod cli;
 mod cli_review;
@@ -41,10 +42,17 @@ mod landing_journal_cli;
 mod lane_admit;
 mod late_review;
 mod launch;
+mod launch_admission;
 mod leg_ref;
 mod lifecycle_cli;
 mod manage_key_alert;
+#[cfg(target_os = "linux")]
+mod mcp_helpers;
+#[cfg(target_os = "linux")]
+mod mcp_owned;
+mod mcp_receipts;
 mod memory_legs;
+mod muse;
 #[cfg(all(test, unix))]
 mod named_host_spawn_tests;
 mod native_batch_admission;
@@ -60,9 +68,11 @@ mod native_writer_scope;
 mod native_writer_tool;
 mod native_writer_tools;
 mod openhands_profiles;
+mod overflow_placement;
 mod place;
 mod placement;
 mod placement_admission;
+mod plan_start;
 mod postgres_test_source;
 mod pre_review;
 mod prompt;
@@ -92,6 +102,7 @@ mod review_check_receipt;
 mod review_check_receipt_tests;
 mod review_citation;
 mod review_health;
+mod review_order_catalog;
 mod review_part_cli;
 mod review_part_executor;
 mod review_part_families;
@@ -104,6 +115,7 @@ mod review_test_evidence;
 mod round_progress;
 mod round_replan;
 mod round_replan_ports;
+mod route_utility_shadow;
 mod run_owner_client;
 mod run_query_cli;
 mod runs;
@@ -115,6 +127,7 @@ mod settings_web;
 mod shim;
 mod spawn;
 use pg_spawnd::state;
+mod package_probe;
 #[cfg(test)]
 mod state_tests;
 mod test_inventory;
@@ -131,6 +144,7 @@ mod writer_ledger;
 
 use pg_worker_core::host_probe::probe;
 
+/// Dispatch local commands before starting the spawner transport.
 fn main() {
     if std::env::var_os("PG_SPAWND_INSTALLED_LAUNCHER").is_some() {
         // The launcher selects compatibility routing once. Its Python adapter invokes
@@ -149,6 +163,26 @@ fn main() {
                 }
             });
         }
+    }
+    #[cfg(target_os = "linux")]
+    if std::env::args_os().nth(1).as_deref() == Some(std::ffi::OsStr::new("mcp-owned")) {
+        match mcp_owned::run(&std::env::args().skip(2).collect::<Vec<_>>()) {
+            Ok(code) => std::process::exit(code),
+            Err(error) => {
+                eprintln!("pg-spawnd mcp-owned: {error}");
+                std::process::exit(2);
+            }
+        }
+    }
+    if std::env::args_os().nth(1).as_deref() == Some(std::ffi::OsStr::new("genconfig")) {
+        std::process::exit(pg_worker_core::host_projection_cli::run(
+            std::env::args_os().skip(2),
+        ));
+    }
+    if std::env::args_os().nth(1).as_deref() == Some(std::ffi::OsStr::new("uv-guard")) {
+        std::process::exit(pg_spawnd::uv_guard::run(
+            std::env::args_os().skip(2).collect(),
+        ));
     }
     if std::env::args_os().nth(1).as_deref() == Some(std::ffi::OsStr::new("launch-landing-journal"))
     {

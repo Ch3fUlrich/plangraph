@@ -10,6 +10,9 @@ mod spawnd_env;
 mod test_python;
 
 #[cfg(target_os = "linux")]
+#[path = "fleet_launch/cpu_placement.rs"]
+mod cpu_placement;
+#[cfg(target_os = "linux")]
 #[path = "fleet_launch/dry_run.rs"]
 mod dry_run;
 #[cfg(target_os = "linux")]
@@ -30,6 +33,9 @@ mod refusals;
 #[cfg(target_os = "linux")]
 #[path = "fleet_launch/remote.rs"]
 mod remote;
+#[cfg(target_os = "linux")]
+#[path = "fleet_launch/remote_mirror.rs"]
+mod remote_mirror;
 #[cfg(target_os = "linux")]
 #[path = "fleet_launch/restart.rs"]
 mod restart;
@@ -71,12 +77,23 @@ fn main() {
         if !flag("--ignored") {
             println!("fleet_launch_parity: test");
             println!("fleet_launch_shadow: test");
+            println!("fleet_launch_worker_liveness: test");
+            println!("fleet_launch_disk_admission: test");
             println!("fleet_launch_unresolved_job: test");
         }
         return;
     }
     use sandbox::Launcher;
     let rust = Launcher::Rust(None);
+    if !flag("--exact") || flag("fleet_launch_worker_liveness") {
+        skips_an_unreachable_worker_for_writer_and_reviewer_sessions(&rust);
+        println!("fleet_launch_worker_liveness passed");
+    }
+    if !flag("--exact") || flag("fleet_launch_disk_admission") {
+        cpu_placement::check_disk_admission(&rust);
+        println!("fleet_launch_disk_admission passed");
+    }
+
     if !flag("--exact") || flag("fleet_launch_unresolved_job") {
         records::check_unresolved_background_job(&rust);
         println!("fleet_launch_unresolved_job passed");
@@ -132,19 +149,68 @@ fn main() {
 
 #[cfg(target_os = "linux")]
 fn check(launcher: &sandbox::Launcher) {
+    if matches!(launcher, sandbox::Launcher::Rust(_)) {
+        records::check_batch_prompt(launcher);
+        println!("fleet-launch fixture records::check_batch_prompt passed");
+    }
     dry_run::check(launcher);
     refusals::check(launcher);
     records::check(launcher);
     records::check_id_resolution(launcher);
     remote::check(launcher);
+    cpu_placement::check(launcher);
     if matches!(launcher, sandbox::Launcher::Rust(_)) {
         restart::check(launcher);
         refusals::check_cargo_target(launcher);
         refusals::check_cargo_target_reaches_the_child(launcher);
         records::check_router_prompt(launcher);
-        records::check_batch_prompt(launcher);
         check_leading_dash_prompt(launcher);
         check_failed_before_init(launcher);
+    }
+}
+
+#[cfg(target_os = "linux")]
+/// A coordinator's outage record excludes a worker even if its memory probe succeeds.
+fn skips_an_unreachable_worker_for_writer_and_reviewer_sessions(launcher: &sandbox::Launcher) {
+    use pg_worker_core::worker_host::{Observation, Store};
+    use sandbox::{Sandbox, REMOTE};
+    use serde_json::json;
+    use std::fs;
+
+    let s = Sandbox::new(launcher);
+    s.hosts(json!([
+        {"name": REMOTE, "ssh": "fixture-hop", "memory_floor_gib": 1},
+        {"name": "fixture-backup", "ssh": "fixture-backup", "memory_floor_gib": 1}
+    ]));
+    fs::write(s.path("memory-fixture-hop"), "MemAvailable: 8388608 kB\n").unwrap();
+    fs::write(
+        s.path("memory-fixture-backup"),
+        "MemAvailable: 4194304 kB\n",
+    )
+    .unwrap();
+    fs::write(s.path("ssh.stdout"), "forwarded dry run\n").unwrap();
+    let state = s.path("worker-state");
+    let store = Store::new(&state, REMOTE).unwrap();
+    for (now, ssh, expected) in [(60, false, "fixture-backup"), (120, true, REMOTE)] {
+        store
+            .observe_liveness(Observation {
+                now,
+                ssh,
+                tailscale: Some(ssh),
+                remote_runs: None,
+                placed_runs: Default::default(),
+            })
+            .unwrap();
+        for role in ["writer", "review"] {
+            let out = s
+                .launch(role)
+                .arg("--dry-run")
+                .env("PLANGRAPH_SPAWN_STATE", &state)
+                .output()
+                .unwrap();
+            assert_eq!(out.status.code(), Some(0), "{}", s.normalize(&out.stderr));
+            assert_eq!(s.json("ssh.json")["payload"]["host"], expected);
+        }
     }
 }
 
@@ -160,10 +226,11 @@ fn check_leading_dash_prompt(launcher: &sandbox::Launcher) {
     let out = s.launch("writer").output().unwrap();
     assert_eq!(out.status.code(), Some(0), "{}", s.normalize(&out.stderr));
     let child = s.json("child.json");
+    let rendered = sandbox::writer_prompt(prompt, sandbox::LOCAL);
     assert!(child["argv"]
         .as_array()
         .unwrap()
-        .ends_with(&[json!("--"), json!(prompt)]));
+        .ends_with(&[json!("--"), json!(rendered)]));
 }
 
 #[cfg(target_os = "linux")]
@@ -226,7 +293,12 @@ fn check_destination_preview(s: &sandbox::Sandbox, wire: &serde_json::Value) {
         "{preview}"
     );
     assert!(
-        preview.contains(&format!("<{} chars>", prompt.chars().count())),
+        preview.contains(&format!(
+            "<{} chars>",
+            sandbox::writer_prompt(&prompt, sandbox::LOCAL)
+                .chars()
+                .count()
+        )),
         "{preview}"
     );
     s.no_launch();

@@ -7,7 +7,6 @@ use pg_worker_core::{
 };
 use serde_json::Value;
 use std::{
-    fs,
     path::{Path, PathBuf},
     process::Command,
     time::Duration,
@@ -55,12 +54,15 @@ impl Host {
         mut roots: Vec<PathBuf>,
         directory: &Path,
         cargo_target: &Path,
+        tmp: &Path,
+        probe: Option<&Path>,
     ) -> Result<Command, String> {
         let jail = self.lab.jail()?;
-        let tmp = directory.join("lab-tmp");
         let home = directory.join("lab-home");
-        fs::create_dir_all(&tmp).map_err(|e| e.to_string())?;
-        fs::create_dir_all(&home).map_err(|e| e.to_string())?;
+        crate::native_writer_sandbox::create_directory(directory, tmp)
+            .map_err(|error| format!("writer temp directory: {error}"))?;
+        crate::native_writer_sandbox::create_directory(directory, &home)
+            .map_err(|error| format!("lab writer home: {error}"))?;
         let codex_home = self
             .lab
             .writer_home
@@ -85,6 +87,9 @@ impl Host {
             scope::binary_ro(binary.to_str().ok_or("invalid lab writer executable")?)
                 .map_err(|e| e.to_string())?,
         );
+        if let Some(probe) = probe {
+            ro.push(probe.canonicalize().map_err(|error| error.to_string())?);
+        }
         let git_dirs = crate::native_writer_sandbox::git_dirs(&self.cwd, Some(&self.tool_path))
             .map_err(|e| e.to_string())?;
         let common = &git_dirs[0];
@@ -93,12 +98,13 @@ impl Host {
         roots.push(common.join("objects"));
         roots.extend([
             self.cwd.clone(),
-            tmp.clone(),
+            tmp.to_owned(),
             home.clone(),
             codex_home.clone(),
             "/dev/null".into(),
         ]);
         roots.retain(|path| path.exists());
+        super::interpreter::protect_admissions(&self.state, roots.iter().map(PathBuf::as_path))?;
         if let Some(gate) = &self.lab.heldout_gate {
             let gate = gate
                 .canonicalize()
@@ -119,6 +125,7 @@ impl Host {
                     key.to_str(),
                     Some(
                         "PG_WRITER_PLAN_ITEMS"
+                            | "PLANGRAPH_OUTPUT_DIR"
                             | "PLANGRAPH_SCRUB_WORDS"
                             | super::session::LANGUAGE_BASE_ENV
                             | super::session::LANGUAGE_REFUSAL_ENV
@@ -147,6 +154,9 @@ impl Host {
             .env("GIT_AUTHOR_EMAIL", "lab-writer@example.invalid")
             .env("GIT_COMMITTER_NAME", "plangraph lab writer")
             .env("GIT_COMMITTER_EMAIL", "lab-writer@example.invalid");
+        if let Some(path) = pg_spawnd::uv_guard::project_environment(&self.cwd, &home)? {
+            command.env(pg_spawnd::uv_guard::PROJECT_ENV, path);
+        }
         Ok(scope::wrap(
             command,
             &ScopeLimits::default(),

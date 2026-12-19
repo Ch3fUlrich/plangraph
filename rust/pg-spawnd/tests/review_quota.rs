@@ -12,6 +12,50 @@ mod placement;
 use placement::{payload, Fixture};
 use serde_json::json;
 
+#[path = "review_quota/muse_receipts.rs"]
+mod muse_receipts;
+
+/// A refused Muse review falls through on the same comparison head.
+#[test]
+fn muse_refusal_moves_the_review_to_the_next_leg() {
+    for (diagnostic, refusal) in [
+        ("HTTP 429", "muse_usage_limit"),
+        ("401 Unauthorized", "muse_auth_required"),
+    ] {
+        let mut fixture = Fixture::with_muse(&format!(
+            "#!/bin/sh\nprintf '%s\\n' '{{\"payload_type\":\"run.terminal.failed\",\"payload\":{{\"terminal\":\"failed\",\"reason\":\"{diagnostic}\"}}}}'\nexit 1\n"
+        ));
+        let (repo, base, head) = muse_receipts::comparison();
+        let first: serde_json::Value =
+            serde_json::from_str(include_str!("../muse-leg.json")).unwrap();
+        let next = json!({"id":"fallback","harness":"claude","model":"fixture-model","family":"anthropic"});
+        let plan = json!({"first_leg":first,"legs":[first,next],"skipped":[]});
+        std::fs::write(
+            fixture.state.path().join("route"),
+            format!("#!/bin/sh\nprintf '%s' '{}'\n", plan),
+        )
+        .unwrap();
+        let answer = json!({"type":"result","is_error":false,"result":"FILES READ: caller.rs\nVERDICT: PASS"});
+        let fallback = json!({"argv":["/bin/sh","-c",format!("printf '%s\\n' {}",shell_quote(&answer.to_string()))],
+            "cwd":repo.path(),"env":{},"prompt":"review","stdin":"review","warnings":null,"events":null});
+        std::fs::write(
+            fixture.state.path().join("launch"),
+            format!(
+                "#!/bin/sh\nprintf '%s' {}\n",
+                shell_quote(&fallback.to_string())
+            ),
+        )
+        .unwrap();
+        let result = payload(fixture.call("spawn", json!({
+            "role":"review","writer_families":["gpt"],"prompt":"review","verbose":true,"wait_seconds":20,
+            "card":{"estimate_tokens":1000,"diff_ref":{"repo":repo.path(),"base":base,"head":head}}
+        })));
+        assert_eq!(result["attempts"][0]["skip_reason"], refusal, "{result}");
+        assert_eq!(result["chosen_leg"], bounded_choice(next), "{result}");
+        assert_eq!(result["status"], "completed", "{result}");
+    }
+}
+
 #[test]
 fn review_quota_falls_through_without_waiting_and_names_served_model() {
     for (no_fallthrough, ending) in [
@@ -77,7 +121,7 @@ fn review_quota_falls_through_without_waiting_and_names_served_model() {
             1
         );
         if !no_fallthrough {
-            assert_eq!(r["chosen_leg"], next);
+            assert_eq!(r["chosen_leg"], bounded_choice(next));
             assert_eq!(r["served_model"], "claude-sonnet-5-5");
             assert_eq!(r["served_family"], "anthropic");
             assert_eq!(r["attempts"][1]["status"], "skipped");
@@ -98,9 +142,18 @@ fn review_quota_falls_through_without_waiting_and_names_served_model() {
         }
     }
 }
+/// The native supervisor records the catalog's default limits on each chosen review leg.
+fn bounded_choice(mut leg: serde_json::Value) -> serde_json::Value {
+    leg["review_limits"] = json!({"max_changed_lines":400, "wall_clock_seconds":2700});
+    leg
+}
+
 fn shell_quote(value: &str) -> String {
     format!("'{}'", value.replace('\'', "'\\''"))
 }
+
+#[path = "review_quota/provider_order.rs"]
+mod provider_order;
 
 #[test]
 fn python_review_quota_on_clean_exit_is_still_a_refusal() {
@@ -223,7 +276,7 @@ fn review_diff_only_accept_consumes_an_attempt() {
         result["attempts"][0]["skip_reason"],
         "no_verdict: files_read_missing"
     );
-    assert_eq!(result["chosen_leg"], next);
+    assert_eq!(result["chosen_leg"], bounded_choice(next));
 }
 
 #[test]

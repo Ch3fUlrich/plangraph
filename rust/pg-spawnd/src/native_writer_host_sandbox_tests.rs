@@ -60,6 +60,51 @@ pub(super) fn fixture_host(dir: &tempfile::TempDir) -> (Host, PathBuf, PathBuf) 
     (host, repo, worktree)
 }
 
+#[cfg(unix)]
+#[test]
+fn writer_creates_output_using_the_canonical_worktree_spelling() {
+    let dir = tempfile::tempdir().unwrap();
+    let (mut host, _, worktree) = fixture_host(&dir);
+    let run = host.record_path.parent().unwrap();
+    let alias = dir.path().join("worktree-alias");
+    std::os::unix::fs::symlink(&worktree, &alias).unwrap();
+    host.cwd = alias;
+    host.reviews = host.cwd.join("reviews");
+    let canonical = worktree.canonicalize().unwrap();
+    let alternate = dir.path().join("alternate-spelling");
+    std::os::unix::fs::symlink(&worktree, &alternate).unwrap();
+    for (root, name) in [(&canonical, "canonical"), (&alternate, "alternate")] {
+        let output = root.join("reports").join(name);
+        host.brief = format!("OUTPUT_DIR: {}", output.display());
+        host.validate_outputs(&json!({})).unwrap();
+        let command = host
+            .writer_command("codex", Some("fixture-session"), run)
+            .unwrap();
+        assert!(canonical.join("reports").join(name).is_dir());
+        assert!(
+            command
+                .get_envs()
+                .any(|(key, value)| key == "PLANGRAPH_OUTPUT_DIR"
+                    && value == Some(output.as_os_str()))
+        );
+    }
+    assert!(canonical.join("reviews").is_dir());
+
+    let reports = canonical.join("reports");
+    let linked = canonical.join("linked-reports");
+    std::os::unix::fs::symlink(&reports, &linked).unwrap();
+    host.brief = format!("OUTPUT_DIR: {}", linked.join("child").display());
+    host.validate_outputs(&json!({})).unwrap();
+    let refused = host.writer_command("codex", Some("fixture-session"), run);
+    assert!(matches!(refused, Err(error) if error.starts_with("output_directory:")));
+    assert!(!reports.join("child").exists());
+
+    host.cwd = dir.path().join("missing-worktree");
+    host.reviews = host.cwd.join("reviews");
+    assert!(host.prepare_reviews_directory().is_err());
+    assert!(!host.cwd.exists());
+}
+
 #[test]
 fn writer_and_fast_checks_use_admitted_build_target() {
     use pg_worker_core::cargo_build_target::{Placement, BUILD_MOUNTS, PIN_ENV};
@@ -177,11 +222,13 @@ fn writer_command_is_workspace_write_and_never_danger_full_access() {
                     && same_path(Path::new(&pair[1])) == same_path(&worktree)),
             "{line}"
         );
-        assert!(
-            global.windows(2).any(|pair| pair[0] == "--add-dir"
-                && same_path(Path::new(&pair[1])) == same_path(Path::new(&git_dir))),
-            "{line}"
-        );
+        for root in [repo.join(".git"), PathBuf::from(&git_dir)] {
+            assert!(
+                global.windows(2).any(|pair| pair[0] == "--add-dir"
+                    && same_path(Path::new(&pair[1])) == same_path(&root)),
+                "missing explicit Codex grant for {root:?}: {line}"
+            );
+        }
     }
 }
 
@@ -432,6 +479,10 @@ fn lab_writer_wraps_the_native_command_in_the_worker_jail() {
         let args = command.get_args().collect::<Vec<_>>();
         assert!(args.contains(&std::ffi::OsStr::new("--proc-self")));
         assert!(args.contains(&std::ffi::OsStr::new("--rw")));
+        let output = host.output_directory();
+        assert!(args
+            .windows(2)
+            .any(|pair| { pair[0] == "--rw" && pair[1] == output.as_os_str() }));
         for key in ["PG_WRITER_PLAN_ITEMS", "CARGO_INCREMENTAL"] {
             assert!(
                 args.iter()
@@ -440,6 +491,7 @@ fn lab_writer_wraps_the_native_command_in_the_worker_jail() {
             );
         }
         for setting in [
+            format!("PLANGRAPH_OUTPUT_DIR={}", output.display()),
             format!("PG_WRITER_LANGUAGE_BASE={}", host.base_pin()),
             format!(
                 "PG_WRITER_LANGUAGE_REFUSAL={}",
@@ -455,4 +507,51 @@ fn lab_writer_wraps_the_native_command_in_the_worker_jail() {
     }
     #[cfg(not(target_os = "linux"))]
     assert_eq!(command.unwrap_err(), "lab writer requires Linux Landlock");
+}
+
+/// A legacy writer record without a resolved-tools field still checks approval.
+#[cfg(unix)]
+#[test]
+fn alpha_regression_legacy_turn_still_requires_unattended_approval() {
+    const CHILD: &str = "PG_TEST_LEGACY_WRITER_APPROVAL";
+    if std::env::var_os(CHILD).is_none() {
+        let codex_home = tempfile::tempdir().unwrap();
+        fs::write(
+            codex_home.path().join("config.toml"),
+            "approval_policy = \"on-request\"",
+        )
+        .unwrap();
+        let result = Command::new(std::env::current_exe().unwrap())
+            .args(["--exact","native_writer_host::sandbox_tests::alpha_regression_legacy_turn_still_requires_unattended_approval"])
+            .env(CHILD, "1")
+            .env("CODEX_HOME", codex_home.path())
+            .output().unwrap();
+        assert!(result.status.success(), "{result:?}");
+        assert!(String::from_utf8_lossy(&result.stdout).contains("test result: ok. 1 passed"));
+        return;
+    }
+    let dir = tempfile::tempdir().unwrap();
+    let (mut host, _, _) = fixture_host(&dir);
+    let run = host.record_path.parent().unwrap();
+    fs::create_dir(run).unwrap();
+    let target = dir.path().join("cargo");
+    fs::create_dir(&target).unwrap();
+    let placement = pg_worker_core::cargo_build_target::Placement::legacy(target);
+    fs::write(
+        &host.record_path,
+        json!({"cargo_build":placement}).to_string(),
+    )
+    .unwrap();
+    let bin = dir.path().join("bin");
+    fs::create_dir(&bin).unwrap();
+    pg_worker_core::executable_test_support::write_private_executable(
+        bin.join("codex"),
+        "#!/bin/sh\ntouch turn-started\nexit 1\n",
+    );
+    host.tool_path = format!("{}:{}", bin.display(), host.tool_path);
+    for session in [None, Some("legacy-session")] {
+        let error = super::session::execute(&host, session, "fixture brief").unwrap_err();
+        assert!(error.starts_with("preflight_approval:"), "{error}");
+        assert!(!host.cwd.join("turn-started").exists());
+    }
 }

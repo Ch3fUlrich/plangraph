@@ -131,7 +131,8 @@ fn failed_or_empty_recall_is_a_banner_never_a_silent_success() {
         assert!(!prompt.contains("facts="));
     }
     let fake = Fake::new(Ok((1, "", "Outage\n")));
-    assert!(block("plangraph", &fake).starts_with("OG-MEMORY RECALL UNAVAILABLE (Outage)"));
+    assert!(block("plangraph", Path::new(SUBMIT_FILE), &fake)
+        .starts_with("OG-MEMORY RECALL UNAVAILABLE (Outage)"));
 }
 #[test]
 fn stream_json_carrier_is_rewritten_and_off_leaves_the_prompt_alone() {
@@ -203,4 +204,40 @@ fn completed_run_submits_its_envelope_file_through_the_cli() {
         temp.path().join(SUBMIT_FILE).is_file(),
         "the file is never deleted"
     );
+}
+
+/// A private project's envelope cannot enter shared project or global memory.
+#[test]
+fn alpha_regression_memory_submission_uses_public_scope() {
+    let temp = tempfile::tempdir().unwrap();
+    let fake = Fake::new(Ok((0, "{}", "")));
+    let file = temp.path().join(SUBMIT_FILE);
+    std::fs::create_dir_all(file.parent().unwrap()).unwrap();
+    std::fs::write(file, "{}\n").unwrap();
+    let mut completed = record(temp.path(), "run-memoryd", Some("fixture-project"));
+    after_run(&mut completed, &fake);
+    assert!(fake.calls.borrow().is_empty());
+}
+
+#[test]
+fn private_card_does_not_recall_global_memory() {
+    let mut request = args("implement");
+    request.get_mut("card").unwrap()["key"] = json!("fictional-workspace:ITEM");
+    let fake = Fake::new(Ok((0, BRIEF, "")));
+    let mut spec = launch(None);
+    inject(&request, &gemini(), &mut spec, true, &fake);
+    assert!(fake.calls.borrow().is_empty());
+    assert!(!spec.prompt.unwrap().contains("fictional-workspace"));
+}
+
+#[test]
+fn keyless_registry_defaults_only_to_plangraph() {
+    for registry in [None, Some(r#"{"hosts":[]}"#)] {
+        assert!(public_project("plangraph", registry));
+        assert!(!public_project("private-fixture", registry));
+    }
+    assert!(!public_project("plangraph", Some(r#"{"public_repos":[]}"#)));
+    let named = Some(r#"{"public_repos":["public-fixture"]}"#);
+    assert!(public_project("public-fixture", named));
+    assert!(!public_project("plangraph", named));
 }

@@ -1,0 +1,13 @@
+{
+  "id": "muse-ember-1.1",
+  "tier": "subscription",
+  "harness": "muse",
+  "provider": "meta",
+  "model": "muse-ember-1.1",
+  "family": "meta",
+  "roles": ["review", "implement"],
+  "effort": "max",
+  "max_request_tokens": 900000,
+  "tool_mode": "tools",
+  "before": ["opencode-go-muse-ember", "opencode-meta-muse-ember"]
+}

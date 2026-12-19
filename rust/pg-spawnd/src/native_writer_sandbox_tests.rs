@@ -49,6 +49,9 @@ fn only_allowlisted_variables_survive() {
         var("OG_MEMORY_BASE_URL"),
         var("OG_MEMORY_TOKEN_FILE"),
         var("OG_MEMORY_TOKEN"),
+        var("OG_MEMORY_WRITER_BASE_URL"),
+        var("OG_MEMORY_WRITER_TOKEN_FILE"),
+        var("OG_MEMORY_WRITER_PRIVATE_TERMS_FILE"),
         var("LC_FIXTURE_PASSWORD"),
         var("AWS_SECRET_ACCESS_KEY"),
         var("GITHUB_TOKEN"),
@@ -56,17 +59,7 @@ fn only_allowlisted_variables_survive() {
         var("PATH"),
     ]);
     let names: Vec<_> = kept.iter().map(|(n, _)| n.to_str().unwrap()).collect();
-    assert_eq!(
-        names,
-        [
-            "HOME",
-            "CODEX_HOME",
-            "LC_ALL",
-            "HTTPS_PROXY",
-            "OG_MEMORY_BASE_URL",
-            "OG_MEMORY_TOKEN_FILE"
-        ]
-    );
+    assert_eq!(names, ["HOME", "CODEX_HOME", "LC_ALL", "HTTPS_PROXY",]);
 }
 
 #[cfg(unix)]

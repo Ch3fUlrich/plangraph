@@ -67,7 +67,11 @@ fn assert_dry_run(s: &Sandbox, out: &Output) {
 
 pub fn forwarded_respawn_uses_destination_record(launcher: &Launcher) {
     let s = remote_sandbox(launcher);
-    s.write_json(&format!("{DEST_STATE}/{RECORD}"), record(&s, REMOTE, SID));
+    let saved_mcp = s.path("target/saved-mcp.json");
+    s.write_json("target/saved-mcp.json", json!({"mcpServers":{}}));
+    let mut destination = record(&s, REMOTE, SID);
+    destination["mcp"] = json!(saved_mcp);
+    s.write_json(&format!("{DEST_STATE}/{RECORD}"), destination);
     let (encoded, payload) = remote(&s, true);
     s.install_fixture_receiver();
     assert_dry_run(&s, &s.deliver(&encoded, &payload));
@@ -88,6 +92,7 @@ pub fn forwarded_respawn_uses_destination_record(launcher: &Launcher) {
     assert_eq!(reported["session_id"], SID);
     assert_eq!(reported["session_name"], NAME);
     assert_eq!(reported["host"], REMOTE);
+    assert_eq!(reported["mcp"], "$ROOT/target/saved-mcp.json");
     assert_resume_args(&s);
     assert!(!s.path(&format!("{DEST_STATE}/session-seq")).exists());
 

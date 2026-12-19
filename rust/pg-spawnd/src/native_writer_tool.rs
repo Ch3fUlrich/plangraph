@@ -1,12 +1,12 @@
 //! Resolve the native writer executable before starting a run.
-use pg_worker_core::wsl::{mount_context, windows_mount};
+use pg_worker_core::wsl::mount_context;
 use std::{
     fs,
     path::{Path, PathBuf},
 };
 
 fn require_native(path: &Path, is_wsl: bool, mountinfo: &str) -> Result<(), String> {
-    if windows_mount(path, is_wsl, mountinfo) {
+    if pg_worker_core::wsl::windows_mount(path, is_wsl, mountinfo) {
         return Err(format!(
             "tool_wrong_platform: codex at {} is on a WSL Windows drive; export PATH=\"$HOME/.local/bin:$PATH\" with Linux Codex installed",
             path.display()

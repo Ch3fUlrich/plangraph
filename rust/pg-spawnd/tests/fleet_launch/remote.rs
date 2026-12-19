@@ -1,4 +1,4 @@
-use super::sandbox::{Launcher, Sandbox, LOCAL, PROMPT, REMOTE, SID};
+use super::sandbox::{writer_prompt, Launcher, Sandbox, LOCAL, PROMPT, REMOTE, SID};
 use super::test_python;
 use base64::{engine::general_purpose::STANDARD, Engine};
 use serde_json::{json, Value};
@@ -6,7 +6,6 @@ use std::fs;
 use std::path::{Component, Path};
 
 const DRY: &str = "forwarded dry run\n";
-const STARTED: &str = "remote stdout\nfleet-launch: started 12345678-1234-1234-1234-123456789abc\n";
 
 fn placement(s: &Sandbox) {
     s.hosts(json!([
@@ -14,8 +13,16 @@ fn placement(s: &Sandbox) {
         {"name":"fixture-other", "ssh":"fixture-other", "memory_floor_gib":4},
         {"name":REMOTE, "ssh":"fixture-hop", "shell":"bash", "memory_source":"windows", "memory_floor_gib":12},
     ]));
-    fs::write(s.path("memory-fixture-other"), "MemAvailable: 8388608 kB\n").unwrap();
-    fs::write(s.path("memory-fixture-hop"), "MemAvailable: 33554432 kB\n").unwrap();
+    fs::write(
+        s.path("memory-fixture-other"),
+        "MemAvailable: 8388608 kB\npg-cpu: 8 3.0\nsome avg10=2.00\n",
+    )
+    .unwrap();
+    fs::write(
+        s.path("memory-fixture-hop"),
+        "MemAvailable: 33554432 kB\npg-cpu: 8 1.0\nsome avg10=1.00\n",
+    )
+    .unwrap();
     fs::write(s.path("windows-kb"), "20971520\n").unwrap();
     fs::write(s.path("ssh.stdout"), DRY).unwrap();
 }
@@ -67,7 +74,12 @@ pub fn check(launcher: &Launcher) {
     fs::write(s.path("windows-kb"), "12582912\n").unwrap();
     let out = s.launch("writer").arg("--dry-run").output().unwrap();
     s.expect(&out, 0, DRY, "");
-    assert_eq!(s.json("ssh.json")["payload"]["host"], "fixture-other");
+    let expected_host = if matches!(launcher, Launcher::Rust(_)) {
+        REMOTE
+    } else {
+        "fixture-other"
+    };
+    assert_eq!(s.json("ssh.json")["payload"]["host"], expected_host);
     s.no_launch();
 
     fs::write(s.path("windows-kb"), "11534336\n").unwrap();
@@ -102,7 +114,7 @@ pub fn check(launcher: &Launcher) {
         .contains("--remote-control writer-0000"));
     s.no_launch();
 
-    check_mirror(&s, matches!(launcher, Launcher::Rust(_)));
+    super::remote_mirror::check_mirror(&s, matches!(launcher, Launcher::Rust(_)));
     check_selection_errors(launcher);
     check_local_memory(launcher);
     check_destination(launcher);
@@ -204,67 +216,6 @@ pub fn check_interruption(launcher: &Launcher) {
     role["prompt_file"] = json!(s.path("prompt"));
     assert_eq!(s.json("state/launch/sessions/writer-0002.json"), role);
     assert!(!s.path("guard").exists());
-}
-
-fn check_mirror(s: &Sandbox, rust: bool) {
-    fs::write(s.path("windows-kb"), "20971520\n").unwrap();
-    let remote_spec = json!({
-        "name":"writer", "session_name":"writer-0001", "seq":1,
-        "session_id":SID, "host":"unexpected", "parent":"parent",
-        "prompt_file":"remote-prompt.md"
-    });
-    fs::write(
-        s.path("ssh.stdout"),
-        format!("{STARTED}FLEET_REMOTE_SPEC={remote_spec}\n"),
-    )
-    .unwrap();
-    fs::write(s.path("ssh.stderr"), "remote stderr\n").unwrap();
-    let out = s
-        .launch("writer")
-        .args(["--host", REMOTE, "--parent", "parent"])
-        .output()
-        .unwrap();
-    s.expect(&out, 0, STARTED, "remote stderr\n");
-    assert_eq!(s.json("ssh.json")["payload"]["seq"], 1);
-    assert_eq!(s.json("ssh.json")["payload"]["prompt"], PROMPT);
-    let mut expected = remote_spec;
-    expected["host"] = json!(REMOTE);
-    assert_eq!(s.json("state/launch/writer.json"), expected);
-    expected["prompt_file"] = json!(s.path("prompt"));
-    assert_eq!(s.json("state/launch/sessions/writer-0001.json"), expected);
-    assert_eq!(
-        fs::read_to_string(s.path("state/launch/children/parent.txt")).unwrap(),
-        "writer-0001\n"
-    );
-    assert!(!s.path("child.json").exists());
-
-    fs::remove_file(s.path("prompt")).unwrap();
-    fs::remove_file(s.path("ssh.json")).unwrap();
-    let seq = fs::read_to_string(s.path("state/session-seq")).unwrap();
-    let out = s
-        .launch("writer")
-        .args(if rust {
-            vec!["--host", REMOTE]
-        } else {
-            vec!["--host", REMOTE, "--dry-run"]
-        })
-        .output()
-        .unwrap();
-    if rust {
-        s.expect(
-            &out,
-            2,
-            "",
-            "fleet-launch: brief not found: [Errno 2] No such file or directory: '$ROOT/prompt'\n",
-        );
-        assert_eq!(
-            fs::read_to_string(s.path("state/session-seq")).unwrap(),
-            seq
-        );
-    } else {
-        s.expect(&out, 2, "", "fleet-launch: host fixture-remote launch uncertain; do not retry: [Errno 2] No such file or directory: '$ROOT/prompt'\n");
-    }
-    assert!(!s.path("ssh.json").exists());
 }
 
 fn check_selection_errors(launcher: &Launcher) {
@@ -385,9 +336,14 @@ fn check_destination(launcher: &Launcher) {
         "{}\n"
     );
     let child = s.json("child.json");
+    let delivered = if matches!(launcher, Launcher::Rust(_)) {
+        writer_prompt(prompt, REMOTE)
+    } else {
+        prompt.to_owned()
+    };
     assert_eq!(
         child["argv"].as_array().unwrap().last(),
-        Some(&json!(prompt))
+        Some(&json!(delivered))
     );
     assert_eq!(child["forwarded"], Value::Null);
     super::dry_run::assert_fixed_permission_mode(

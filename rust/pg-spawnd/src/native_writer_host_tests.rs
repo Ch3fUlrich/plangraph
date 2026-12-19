@@ -62,12 +62,24 @@ fn terminal_writer_appends_ledger_with_log_tokens_once() {
     .unwrap();
     let record = json!({"run_id":"run-fixture", "host":"fixture", "started":0,
         "ended":120, "status":"failed", "exit_code":6, "resumes":1,
+        "parent_session":"fixture-orchestrator",
         "item_key":"plangraph:FIXTURE", "run_kind":"native-codex", "role":"implement",
         "requested_model": WRITER_MODEL, "plan":{"effort":{"level":"L2","reason":"size_bucket"}}});
     let mut running = record.clone();
     running.as_object_mut().unwrap().remove("ended");
     host.save(&running).unwrap();
     assert!(!dir.path().join("ledger.jsonl").exists());
+    host.save_with_observer(&record, |_, ended| {
+        assert!(ended);
+        Err("fixture registry unavailable".into())
+    })
+    .unwrap();
+    assert!(dir.path().join("ledger.jsonl").exists());
+    let observed: Value = serde_json::from_slice(&fs::read(&host.record_path).unwrap()).unwrap();
+    assert_eq!(
+        observed["work_copy_observation_error"],
+        "fixture registry unavailable"
+    );
     host.save(&record).unwrap();
     host.save(&record).unwrap();
     let text = fs::read_to_string(dir.path().join("ledger.jsonl")).unwrap();
@@ -76,6 +88,7 @@ fn terminal_writer_appends_ledger_with_log_tokens_once() {
     assert_eq!(row["host"], "fixture");
     assert_eq!(row["model"], WRITER_MODEL);
     assert_eq!(row["effort"], WRITER_EFFORT);
+    assert_eq!(row["parent_session"], "fixture-orchestrator");
     let args = model_args(&host.effort);
     assert_eq!(args[1], row["model"].as_str().unwrap());
     assert!(args[3].ends_with(row["effort"].as_str().unwrap()));
@@ -254,10 +267,45 @@ fn stored_accept_with_changed_path_or_file_line_is_accepted() {
         let text = format!("FILES READ: {citation}\nFINDING none\nVERDICT: ACCEPT\n");
         let _ = &dir;
         assert_eq!(
-            review_verdict(&text, "aaaaaaaaaaaaaaaa", &["src/lib.rs".into()])["verdict"],
+            review_verdict(
+                &text,
+                "aaaaaaaaaaaaaaaa",
+                &["src/lib.rs".into(), "Makefile".into()]
+            )["verdict"],
             "ACCEPT"
         );
     }
+}
+
+/// Acceptance needs diff evidence and weak entry-point diagnostics preserve the finding.
+#[test]
+fn native_verdict_requires_a_changed_path_and_surfaces_the_first_weak_finding() {
+    let paths = ["router/bin/fleet-launch".to_owned()];
+    let cited = "MED router/bin/fleet-launch:320 - stale role - ENTRY POINT src/entry.rs:9";
+    let unrelated = "MED router/bin/unrelated:320 - stale role - ENTRY POINT src/entry.rs:9";
+    let verdict = |finding| {
+        review_verdict(
+            &format!("{finding}\nVERDICT: REQUEST_CHANGES\n"),
+            "head",
+            &paths,
+        )
+    };
+    assert_eq!(verdict(cited)["verdict"], "REQUEST_CHANGES");
+    assert_eq!(verdict(unrelated)["verdict"], "REQUEST_CHANGES");
+    let bad_entry = "MED router/bin/unrelated:320 - stale role";
+    let weak = verdict(bad_entry);
+    assert_eq!(weak["verdict"], "no_verdict");
+    assert_eq!(weak["first_finding"], bad_entry);
+    let accepted = "FILES READ: router/bin/fleet-launch:320\nVERDICT: ACCEPT";
+    assert_eq!(
+        review_verdict(accepted, "head", &paths)["verdict"],
+        "ACCEPT"
+    );
+    let outside = "FILES READ: src/entry.rs:9\nVERDICT: ACCEPT";
+    assert_eq!(
+        review_verdict(outside, "head", &paths)["verdict"],
+        "no_verdict"
+    );
 }
 
 #[test]
@@ -270,6 +318,12 @@ fn native_weak_review_exits_as_missing_verdict_without_running_gates() {
         }
         fn refresh_base(&mut self) -> Result<String, String> {
             panic!("weak review must not relaunch the writer")
+        }
+        fn supports_capacity_wait(&self) -> bool {
+            true
+        }
+        fn capacity_wait(&mut self, _: u32) -> Result<(), String> {
+            panic!("quoted capacity marker must not park a weak verdict")
         }
         fn disk_free(&mut self) -> Result<crate::native_writer::DiskSample, String> {
             Ok(crate::native_writer::DiskSample::fixture(5))
@@ -296,7 +350,8 @@ fn native_weak_review_exits_as_missing_verdict_without_running_gates() {
         }
         fn review(&mut self, head: &str, _: Option<&Value>) -> Result<Value, String> {
             Ok(
-                json!({"status":"no_verdict", "verdict":"no_verdict", "reason":"weak_verdict", "head":head}),
+                json!({"status":"no_verdict", "verdict":"no_verdict", "reason":"weak_verdict",
+                    "head":head, "first_finding":"MED unrelated:2 - fixture finding quotes seat_queue_timeout:"}),
             )
         }
         fn gates(&mut self) -> Result<(), String> {
@@ -309,14 +364,35 @@ fn native_weak_review_exits_as_missing_verdict_without_running_gates() {
     let record = crate::native_writer::run(&mut Weak(false), json!({}), "brief");
     assert_eq!(record["exit_code"], 4);
     let reason = record["reason"].as_str().unwrap();
-    assert!(reason.starts_with("weak_verdict") && reason.ends_with(": weak_verdict"));
+    assert!(reason.starts_with("weak_verdict"));
+    assert!(
+        reason.ends_with(
+            ": weak_verdict: MED unrelated:2 - fixture finding quotes seat_queue_timeout:"
+        ),
+        "{reason}"
+    );
     assert!(record["review"].is_null());
 }
 
+/// Verify the default and the supported explicit efforts at admission.
 #[test]
 fn batch_fix_unset_writer_effort_is_high() {
     assert_eq!(writer_effort(&json!({})).unwrap(), "high");
     assert_eq!(writer_effort(&json!({"effort":null})).unwrap(), "high");
+}
+
+/// Explicit effort decisions can override the default of high.
+#[test]
+fn writer_effort_defaults_to_high_and_audits_overrides() {
+    assert_eq!(writer_effort(&json!({})).unwrap(), "high");
+    assert_eq!(
+        writer_effort(&json!({"effort":"medium","effort_decision":"D-6397"})).unwrap(),
+        "medium"
+    );
+    assert_eq!(
+        writer_effort(&json!({"effort":"xhigh","effort_decision":"D-6397"})).unwrap(),
+        "xhigh"
+    );
 }
 
 #[test]
@@ -327,6 +403,8 @@ fn writer_effort_requires_a_decision_to_override_the_default() {
         writer_effort(&json!({"effort":"xhigh","effort_decision":"D-6397"})).unwrap(),
         "xhigh"
     );
+    let dir = tempfile::tempdir().unwrap();
+    let (mut host, _, _) = super::sandbox_tests::fixture_host(&dir);
     for card in [
         json!({"effort":"medium"}),
         json!({"effort":"medium","effort_decision":"because"}),
@@ -335,6 +413,16 @@ fn writer_effort_requires_a_decision_to_override_the_default() {
         assert!(writer_effort(&card)
             .unwrap_err()
             .starts_with("effort_needs_decision"));
+    }
+    for effort in ["medium", "high", "xhigh", "max"] {
+        let card = json!({"effort":effort, "effort_decision":"D-42"});
+        check_launch_card(&card).unwrap();
+        host.effort = writer_effort(&card).unwrap();
+        let command = host
+            .writer_command("codex", None, &dir.path().join("run"))
+            .unwrap();
+        let setting = format!("model_reasoning_effort={effort}");
+        assert!(command.get_args().any(|arg| arg == setting.as_str()));
     }
     assert!(writer_effort(&json!({"effort":"low"}))
         .unwrap_err()
@@ -603,7 +691,11 @@ print(json.dumps({'run_id': 'run-rv1', 'status': 'completed', 'host': 'fixture-w
         "stdout_tail":format!("HIGH src/lib.rs:1 - x - ENTRY POINT src/main.rs:1\nHEAD: {head}\nVERDICT: REQUEST_CHANGES\n")});
     let text = review_run_text(&state, &record).unwrap();
     assert_eq!(
-        review_verdict(&text, &head, &[])["verdict"],
+        review_verdict(
+            &text,
+            &head,
+            &crate::review_citation::diff_paths(&host.cwd, Some(&base), &head),
+        )["verdict"],
         "REQUEST_CHANGES"
     );
     fs::write(state.join("inline-seat"), "").unwrap();
@@ -614,6 +706,11 @@ print(json.dumps({'run_id': 'run-rv1', 'status': 'completed', 'host': 'fixture-w
     fs::remove_file(state.join("inline-seat")).unwrap();
     fs::write(state.join("no-review-seat"), "").unwrap();
     let previous = json!({"head":head, "text":"VERDICT: REQUEST_CHANGES"});
+    assert!(host
+        .review(&head, Some(&previous))
+        .unwrap_err()
+        .starts_with("NO-NEW-COMMITS:"));
+    let previous = json!({"head":base, "text":"VERDICT: REQUEST_CHANGES"});
     let deferred = host.review(&head, Some(&previous)).unwrap();
     assert_eq!(deferred["status"], "deferred_to_batch_seat");
     assert_eq!(deferred["causes"][0]["reason"], "limited");

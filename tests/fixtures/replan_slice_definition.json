@@ -12,6 +12,9 @@
       "operator": false,
       "under": "p:I",
       "slice_parent": "p:I",
+      "files": [
+        "a/one.rs"
+      ],
       "done_criteria": "Slice of p:I: 900 changed lines in 1 files; every finding below fixed",
       "evidence_kinds": [
         "any"
@@ -30,6 +33,9 @@
       "operator": false,
       "under": "p:I",
       "slice_parent": "p:I",
+      "files": [
+        "a/two.rs"
+      ],
       "done_criteria": "Slice of p:I: 800 changed lines in 1 files; every finding below fixed",
       "evidence_kinds": [
         "any"

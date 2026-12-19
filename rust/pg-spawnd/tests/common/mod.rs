@@ -22,6 +22,13 @@ impl TempDir {
     }
 }
 
+/// Supply the private directory required by the OpenCode review launch adapter.
+pub(crate) fn opencode_review_env(state: &Path) -> serde_json::Value {
+    let config = state.join("seat-config");
+    std::fs::create_dir_all(&config).unwrap();
+    serde_json::json!({"OPENCODE_CONFIG_DIR": config})
+}
+
 /// Kills and reaps the child process on drop.
 pub(crate) struct ChildGuard {
     pub(crate) child: std::process::Child,

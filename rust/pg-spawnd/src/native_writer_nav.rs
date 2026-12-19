@@ -50,8 +50,7 @@ fn build_index(command: Command, commit: &str) -> Result<Option<Value>, String> 
 
 /// Capture the builder's exit and both streams without reading the writer's stdin.
 fn run_build(mut command: Command) -> Result<Option<Output>, String> {
-    command
-        .stdin(Stdio::null())
+    pg_worker_core::host_command::child_stdin(&mut command, None)
         .stdout(Stdio::piped())
         .stderr(Stdio::piped());
     let child = match pg_worker_core::stall::spawn_retrying(&mut command) {

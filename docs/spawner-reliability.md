@@ -11,6 +11,9 @@ Native review run records carry the launch card's effort decision and the
 writer exclusions used by the launch adapter. The exclusions include the
 caller, the reviewed run, and the pinned head's Writer trailers. The landing
 gate checks this evidence against the rule for the exact reviewed head.
+Native Muse placement supplies the registered head's writer exclusions when
+projecting the route plan. Muse is eligible for a reviewer seat only when its
+family is outside the pinned head's writer exclusions.
 
 ## RL29: slice 1 — records, inventory and shadow (partial)
 

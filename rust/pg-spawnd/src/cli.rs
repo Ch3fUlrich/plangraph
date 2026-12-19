@@ -6,10 +6,10 @@ use std::io::Write;
 
 #[cfg(target_os = "linux")]
 pub(crate) const USAGE: &str =
-    "Usage: pg-spawnd <probe|place|serve|shim|steps|check|batch-steps|head-gate|host|health|agents-view|ledger-report|review-parts|check-manage-key|check-install|resume|resume-local|writer-stop|writer-resume|steer-local|session|hand-run|settings-web|replay-b16> [args]";
+    "Usage: pg-spawnd <probe|place|ps|serve|shim|steps|check|batch-steps|head-gate|host|health|agents-view|ledger-report|writer|seat|review-parts|review-route|check-manage-key|check-install|resume|resume-local|writer-stop|writer-resume|writer-recover|steer-local|session|hand-run|settings-web|replay-b16> [args]";
 #[cfg(not(target_os = "linux"))]
 pub(crate) const USAGE: &str =
-    "Usage: pg-spawnd <probe|place|serve|shim|steps|check|head-gate|host|health|agents-view|ledger-report|review-parts|check-manage-key|check-install|worker-liveness|worker-maintenance|resume|writer-stop|writer-resume|steer-local|settings-web|replay-b16> [args]";
+    "Usage: pg-spawnd <probe|place|ps|serve|shim|steps|check|head-gate|host|health|agents-view|ledger-report|writer|seat|review-parts|review-route|check-manage-key|check-install|worker-liveness|worker-maintenance|resume|writer-stop|writer-resume|writer-recover|steer-local|settings-web|replay-b16> [args]";
 
 /// `--help`/`-h` print usage and exit 0 only as the CLI's first argument or a
 /// verb's first argument; anywhere else they are unknown flags and fail. As a
@@ -136,6 +136,12 @@ pub(crate) fn execute(
     if first.as_deref() == Some("--child-start") && args.len() == 0 {
         return Ok(());
     }
+    if first.as_deref() == Some("--child-writer-paths") {
+        return crate::native_writer_sandbox::probe_write_paths(args.as_slice());
+    }
+    if first.as_deref() == Some("--child-check-writes") {
+        return crate::native_writer_host::preflight::child_check_writes(args.as_slice());
+    }
     if first.as_deref() == Some("native-tools") {
         let check_sandbox = match args.as_slice() {
             [] => false,
@@ -163,6 +169,19 @@ pub(crate) fn execute(
     }
     let verb = first;
     let rest: Vec<String> = args.collect();
+    #[cfg(target_os = "linux")]
+    if verb.as_deref() == Some("mcp-helper-sweep") {
+        return crate::mcp_helpers::execute(&rest, out);
+    }
+    if let Some(command @ ("writer" | "seat")) = verb.as_deref() {
+        let code = crate::plan_start::run(command, &rest, out)?;
+        out.flush().map_err(|e| e.to_string())?;
+        if code != 0 {
+            std::process::exit(code);
+        }
+        return Ok(());
+    }
+
     if verb.as_deref() == Some("ci-slowest-snapshot") {
         return publish_slowest_snapshot(&rest, std::io::stdin().lock());
     }
@@ -175,6 +194,15 @@ pub(crate) fn execute(
         return Ok(());
     }
     if verb.as_deref() == Some("place") {
+        if rest == ["--overflow-json"] {
+            return crate::overflow_placement::execute(std::io::stdin().lock(), out);
+        }
+        if rest == ["--overflow-compare"] {
+            return crate::overflow_placement::compare(std::io::stdin().lock(), out);
+        }
+        if rest == ["--overflow-queue"] {
+            return crate::overflow_placement::local_queue(std::io::stdin().lock(), out);
+        }
         return crate::place::execute(&rest, out);
     }
     #[cfg(target_os = "linux")]
@@ -187,6 +215,9 @@ pub(crate) fn execute(
     }
     if verb.as_deref() == Some("host") {
         return crate::host_tools::execute(&rest, out);
+    }
+    if verb.as_deref() == Some("render-review-order") {
+        return crate::review_order_catalog::execute(&rest, out);
     }
     if let Some(name @ ("project-spawn-attempt" | "validate-attempt-route")) = verb.as_deref() {
         return crate::attempt_outcome::execute(name, rest, out);
@@ -212,7 +243,14 @@ pub(crate) fn execute(
         if !rest.is_empty() {
             return Err("steps takes its JSON plan on stdin".into());
         }
-        let code = pg_worker_core::remote_steps::execute(std::io::stdin(), &mut std::io::stdout())?;
+        let code = pg_worker_core::remote_steps::execute(std::io::stdin(), &mut std::io::stdout())
+            .map_err(|error| {
+                format!(
+                    "REFUSE steps pg-spawnd {}: {}",
+                    env!("CARGO_PKG_VERSION"),
+                    error.escape_debug()
+                )
+            })?;
         if code != 0 {
             let _ = out.flush();
             std::process::exit(code);
@@ -237,6 +275,12 @@ pub(crate) fn execute(
     if verb.as_deref() == Some("postgres-keeper-source") && rest.is_empty() {
         return crate::postgres_test_source::execute(std::io::stdin().lock(), out);
     }
+    if verb.as_deref() == Some("postgres-tests") {
+        let [head] = rest.as_slice() else {
+            return Err("usage: postgres-tests HEAD".into());
+        };
+        return crate::postgres_test_source::list(head, out);
+    }
     if verb.as_deref() == Some("worker-liveness") {
         return crate::worker_liveness::execute(&rest, out);
     }
@@ -245,6 +289,9 @@ pub(crate) fn execute(
     }
     if verb.as_deref() == Some("worker-active-runs") {
         return crate::worker_liveness::inventory(&rest, out);
+    }
+    if verb.as_deref() == Some("package-sample") {
+        return crate::package_probe::worker_sample(&rest, out);
     }
     if verb.as_deref() == Some("ledger-report") {
         return crate::writer_ledger::report(rest, out);
@@ -302,7 +349,7 @@ pub(crate) fn execute(
         return writeln!(
             out,
             "{}",
-            crate::cli_review::cleanup_owner_can_finish(
+            pg_worker_core::review_completion::cleanup_owner_can_finish(
                 role,
                 status,
                 std::path::Path::new(cancelled)
@@ -321,6 +368,9 @@ pub(crate) fn execute(
     }
     if verb.as_deref() == Some("writer-resume") {
         return crate::native_writer_host::resume_saved(rest);
+    }
+    if verb.as_deref() == Some("writer-recover") {
+        return crate::native_writer_host::recovery::execute(&rest, out);
     }
     if verb.as_deref() == Some("resume") {
         return crate::native_writer_host::resume(rest, out);
@@ -350,11 +400,16 @@ pub(crate) fn execute(
         writeln!(out, "{USAGE}").map_err(|e| e.to_string())?;
         return Ok(());
     }
-    if verb.as_deref() == Some("review-parts") {
+    if let Some(name @ ("review-parts" | "review-route")) = verb.as_deref() {
         if !rest.is_empty() {
-            return Err("review-parts reads its request from standard input".into());
+            return Err(format!("{name} reads its request from standard input"));
         }
-        return crate::review_part_cli::run(out);
+        let tool = if name == "review-route" {
+            "plangraph_agent_route"
+        } else {
+            "plangraph_agent_spawn"
+        };
+        return crate::review_part_cli::run(out, tool);
     }
     let rest = rest.into_iter();
     match verb.as_deref() {

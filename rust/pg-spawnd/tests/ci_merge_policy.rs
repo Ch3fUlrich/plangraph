@@ -3,6 +3,8 @@
 #[path = "../../test_support/python.rs"]
 mod test_python;
 
+#[path = "ci_merge_policy/draft_lane.rs"]
+mod draft_lane;
 #[path = "ci_merge_policy/full_tier.rs"]
 mod full_tier;
 use std::path::PathBuf;

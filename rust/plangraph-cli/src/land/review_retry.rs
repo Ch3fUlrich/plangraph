@@ -153,6 +153,7 @@ pub(super) fn run(
                 repo,
                 head: head.clone(),
                 base,
+                previous_head: None,
                 item: None,
                 items: Vec::new(),
                 excluded_families: Vec::new(),

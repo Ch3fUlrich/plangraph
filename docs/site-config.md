@@ -20,6 +20,14 @@ Host facts (SSH route, WSL distribution, checkout roots per repo) stay in the ho
 registry `hosts.json` (`pg_worker_core::hosts`); the site config points at it with
 `paths.hosts` and selects a host by registry id or alias.
 
+Native writer lab admission uses the destination host's lab profile on launch
+and resume. A card that sets `lab_required` needs an enabled profile there.
+The held-out gate must live outside the writer's readable roots. A private lab
+writer uses the registered non-training review route.
+The lab writer's writable roots must exclude the supervisor's interpreter
+admission directory. The lab writer and its preflight write probe use the
+same run-local temporary directory.
+
 ## Schema
 
 ```toml
@@ -187,9 +195,12 @@ directory with the approved provider's credentials and settings. Configure the
 same profile on the dispatch and target hosts. The target refuses a lab request
 when its local profile is disabled.
 Lab turns receive the writer's Cargo settings, admitted item keys and scrub-word
-path through the jail's environment.
+path through the jail's environment. They also receive `PLANGRAPH_OUTPUT_DIR`
+with write access to that directory.
 The jail also passes `PG_WRITER_LANGUAGE_BASE`, the pinned comparison base for
 the commit hook, and `PG_WRITER_LANGUAGE_REFUSAL`, the path to
 `lab-tmp/language-refusal.json` under the run directory. The file lives in the
 jail's writable scratch directory so the hook can report a Python freeze
 refusal to the supervisor.
+The supervisor requires real directories when preparing lab scratch and home
+paths for each turn.

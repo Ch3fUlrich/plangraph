@@ -228,6 +228,7 @@ fn review_check_receipt_refuses_unisolated_start() {
     let dispatch = Dispatch {
         head: HEAD.into(),
         binding: None,
+        base: None,
     };
     let run_id = new_run_id();
     let refusal = runs

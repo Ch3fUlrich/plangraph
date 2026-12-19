@@ -689,6 +689,7 @@ def probe_host(name, config, state, runner, timeout, *, persist):
             if memory is not None:
                 record['mem_available_mb'], record['mem_total_mb'] = memory
             record['writer_cores'] = measure_argv('writer_cores', ['nproc'], lambda s: int(s.strip()))
+            if (record['writer_cores'] or 0) > 0: record.update(measure_argv('placement-cpu', ['pg-spawnd', 'probe', '--json', '--host-id', name], lambda raw: {key: json.loads(raw)[key] for key in ('load1', 'psi_cpu_avg10')} if raw.strip() else fail('placement-cpu', 'missing_response')) or {})
             record['disk_free_gb'] = measure_argv('disk', ['df', '-Pk', '--', config['repo']],
                 lambda s: int(s.splitlines()[-1].split()[3]) // (1024 * 1024))
             for mount in config.get('work_mounts', []):

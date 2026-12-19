@@ -170,6 +170,18 @@ fn numbered_role_and_repeated_options() {
     ));
 }
 
+/// A missing lane override value cannot consume the dry-run flag.
+#[test]
+fn lane_override_requires_its_own_value() {
+    assert!(matches!(
+        Arguments::parse(args(&["--lane-override", "--dry-run"])),
+        Err(ParseError::Usage)
+    ));
+    let parsed = Arguments::parse(args(&["--lane-override", "approved", "--dry-run"])).unwrap();
+    assert_eq!(parsed.option("lane-override"), Some("approved"));
+    assert!(parsed.dry);
+}
+
 #[test]
 fn cap_policy_and_saved_override() {
     let policy = serde_json::json!({
@@ -356,4 +368,25 @@ fn the_refusal_redacts_a_command_stored_raw_by_an_older_watchdog() {
     let reason = blocked_reason(true, &[Some("writer-0884")], dir.path()).unwrap();
     assert!(reason.contains("deploy"), "{reason}");
     assert!(!reason.contains("hunter2"), "{reason}");
+}
+
+/// A plain writer brief names the test and build host while a review brief keeps its original text.
+#[test]
+fn a_plain_writer_brief_names_its_test_and_build_host() {
+    let fixture = tempfile::tempdir().unwrap();
+    let prompt = fixture.path().join("brief");
+    std::fs::write(&prompt, "Plain writer brief").unwrap();
+    let (rendered, _) =
+        external_run::fresh_prompt(&prompt, fixture.path(), "writer", None, None).unwrap();
+    assert!(rendered.starts_with("Plain writer brief\n"));
+    assert!(rendered
+        .lines()
+        .any(|line| line.starts_with("TEST_AND_BUILD_HOST: ")));
+    let (review, _) =
+        external_run::fresh_prompt(&prompt, fixture.path(), "review", None, None).unwrap();
+    assert_eq!(review, "Plain writer brief");
+    assert_eq!(
+        external_run::read_writer_prompt(&prompt, "review", fixture.path()).unwrap(),
+        review
+    );
 }

@@ -1,5 +1,9 @@
 # CI gate
 
+Rust selection includes the native writer templates, effort ladder, and review
+order projection. The repository-input test verifies that changing each input
+selects its Rust consumers.
+
 `tests.yml` runs on every pull request to `main`, every push to `main`, a merge queue event and manual dispatch; there is no scheduled run.
 
 An edit confined to the title or description runs the base-pinned commit policy as
@@ -29,11 +33,10 @@ policy, and Class-Search validation for the supplied range.
 
 The `select` job (`plangraph ci select`) maps changed paths to the suites `pytest`, `pytest-postgres`, `rust`, `rust-worker`, `rust-spike` and `browser`; `scrub`, `file-size`, `new-code-lang` and `changelog-docs` run on every change. The hosted workflow runs Windows legs only for historical bases whose Python gate requires them. Unknown paths, or a change under `.github/`, `requirements-ci.txt`, or the legacy selector path, run every suite; a docs-only change runs only those four fast jobs and `ci-gate`, except a Rust input under `docs/` (`RUST_INPUTS`, for example `docs/flow-watchdog.md`), which also selects `rust`. A change only under `.github/workflows/` selects `pytest` and `rust`. An explicit `--full` selects every suite even with an event such as `workflow_dispatch`. The CI Rust command owns the repository input list. A draft `lane/*` pull request, and a title or body edit, skip `select` through the `if:` at `tests.yml:36`.
 
-GitHub merge groups select the full suite with `plangraph ci select --full`
-against the queue candidate. The required `ci-gate` verifies the job rollup
-with the comparison-base policy and requires a fresh, full-workspace
-selection for the merge group. The [queue CI spec](specs/CI-RUNS-ONCE-PER-TREE.md)
-describes the selector outputs and acceptance checks.
+Merge groups run `plangraph ci select --full` on the queue candidate.
+The required `ci-gate` applies the comparison-base policy to the job rollup
+and requires fresh, full-workspace selection. [Workflow selector](../.github/workflows/tests.yml#L135-L143),
+[merge-group gate](../.github/workflows/tests.yml#L1737-L1752), and [queue CI spec](specs/CI-RUNS-ONCE-PER-TREE.md).
 
 For a same-repository pull request targeting the default branch, `select`
 first tries to reuse a verified `workflow_dispatch` full run on the exact
@@ -43,13 +46,14 @@ It selects full CI for a `land/train-*` head or a PR labelled `ci-full`
 targeting `main`, with `land-part` taking precedence. Manual dispatches use
 the same event selector and request the full tier on train and batch refs.
 `land` accepts a verified dispatch on the exact head and records its attempts.
-The affected tier uses the PR diff or the push to `main` from
+Affected selection uses the PR diff or the push to `main` from
 `github.event.before` to `github.sha`. The Python jobs run
 `tools/affected_tests.py --base <select base>`, and `rust-lint` applies Clippy
 to the packages named by `rust-packages`. The `rust` job replays affected
 tests or builds the full-run nextest archive. An empty package list uses the
 whole workspace. Historical bases retain separate Windows jobs for
-`pg-spawnd` and `pg-worker-core`.
+`pg-spawnd` and `pg-worker-core`. See
+[the event policy](../rust/plangraph-cli/src/ci_select/gate.rs#L17-L27).
 
 Skill text (`skills/**/*.md` and `skills/<name>/evals/evals.json`) selects only `pytest`, whose affected run picks the skill tests; the skills that Rust embeds keep their Rust jobs, and a skill eval file beside any non-text path runs the full suite. A push to `main` of a merge commit whose first-parent diff (renames split into delete and add) is only skill text and Markdown that no Rust, worker, unit or CI check reads runs the fast jobs only and reports `tested=true` with evidence `text-only merge`; any other path runs the affected selection (D-7122).
 
@@ -363,7 +367,8 @@ including standalone crates nested under workspace members. A Python tool change
 can also select the Rust integration tests that reference it. Changes to
 `tools/merge_batch_plan.py` select Rust because the entry replay calls that tool.
 The selector also tracks the documentation and routing data checked by Rust
-integration tests.
+integration tests. Changes to `deploy/omniroute/README.md` select Rust because
+the central gateway cutover fixture reads the guide.
 
 Python CI callers use a configured CLI when one is supplied. Otherwise Cargo
 validates the CLI for the current checkout before serving policy requests. The

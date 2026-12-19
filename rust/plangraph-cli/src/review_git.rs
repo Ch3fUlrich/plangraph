@@ -43,7 +43,24 @@ fn git_text(repo: &Path, args: &[&str]) -> Result<String, String> {
 
 fn resolve_commit(repo: &Path, rev: &str) -> Result<String, String> {
     let spec = format!("{rev}^{{commit}}");
-    git_text(repo, &["rev-parse", "--verify", &spec])
+    git_text(repo, &["rev-parse", "--verify", "--end-of-options", &spec])
+}
+
+/// Pin a follow-up head and reject a range with no new commits before fetching.
+pub(crate) fn require_review_progress(
+    repo: &Path,
+    previous: &str,
+    head: &str,
+) -> Result<String, String> {
+    let previous = resolve_commit(repo, previous)?;
+    let head = resolve_commit(repo, head)?;
+    let range = format!("{previous}..{head}");
+    if git_text(repo, &["rev-list", "--max-count=1", &range, "--"])?.is_empty() {
+        return Err(format!(
+            "NO-NEW-COMMITS: {head} has no new commits since {previous}"
+        ));
+    }
+    Ok(head)
 }
 
 /// Resolve repo paths, verify D-5661 freshness against `origin`, and ensure a non-empty diff.
