@@ -1,5 +1,6 @@
 [Unit]
 Description=plangraph local plan copy: pull + verify the keeper's signed snapshot (D-818)
+OnFailure=pg-snapshot-pull-health.service
 
 [Service]
 Type=oneshot

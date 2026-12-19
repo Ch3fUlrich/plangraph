@@ -278,17 +278,7 @@ def registry_sources(directory):
     from plangraph.fleet_sync import genconfig
     names, targets = {}, {}
     try:
-        registry = json.loads((directory / 'hosts.json').read_text())
-        derived = {entry['name']: entry
-                   for entry in genconfig.generate(registry)['ps-hosts.json']['hosts']}
-        for entry in registry['hosts']:
-            found = derived.get(entry['id'])
-            if found is None:
-                continue
-            for key in (entry['id'], *entry.get('aliases', [])):
-                if names.setdefault(key.lower(), found) is not found:
-                    names[key.lower()] = None  # two hosts claim the name: use neither
-            targets.setdefault((entry.get('ssh_target') or entry['id']).lower(), []).append(found)
+        with __import__("contextlib").suppress(RuntimeError, subprocess.SubprocessError): return ((sources := genconfig.sources(registry))["names"], sources["targets"]) if (registry := directory / "hosts.json").is_file() else (names, targets)
     except (OSError, ValueError, KeyError, TypeError, AttributeError):
         return {}, {}
     return names, targets

@@ -108,8 +108,31 @@ fn verified_train_writeback_prepares_one_commit_for_two_parts() {
     git(repo, &["remote", "add", "origin", "../origin.git"]);
     git(repo, &["push", "-q", "origin", "main"]);
     let branch = "land/docs-fold-17";
+    let mut settle = test_python::command();
+    #[cfg(target_os = "linux")]
+    let managed = {
+        let mount = tmp.path().join("work-mount");
+        let root = mount.join("plangraph/worktrees");
+        let bin = tmp.path().join("bin");
+        fs::create_dir_all(&root).unwrap();
+        fs::create_dir(&bin).unwrap();
+        pg_worker_core::executable_test_support::write_executable(
+            bin.join("mountpoint"),
+            "#!/bin/sh\nexit 0\n",
+        );
+        let path = std::env::join_paths(
+            std::iter::once(bin).chain(std::env::split_paths(&std::env::var_os("PATH").unwrap())),
+        )
+        .unwrap();
+        settle
+            .env("PATH", path)
+            .env_remove("PLANGRAPH_DISK_MIN_FREE_PERCENT")
+            .env(pg_worker_core::work_disks::WORKTREE_MOUNTS, mount)
+            .env(pg_worker_core::host_profile::WORKTREE_POLICY, "ordered:0");
+        root.join("origin/trains")
+    };
     let result = checked(
-        test_python::command()
+        settle
             .current_dir(repo)
             .args([
                 "-c",
@@ -126,6 +149,11 @@ fn verified_train_writeback_prepares_one_commit_for_two_parts() {
             .output()
             .unwrap(),
     );
+    #[cfg(target_os = "linux")]
+    {
+        assert!(managed.is_dir(), "{managed:?}");
+        assert_eq!(fs::read_dir(managed).unwrap().count(), 0);
+    }
     assert!(result.contains("folded 2 fragment(s)"), "{result}");
     assert!(result.contains("already prepared"), "{result}");
     assert_eq!(git(repo, &["rev-parse", "HEAD"]), merge);

@@ -21,9 +21,9 @@ const RUST_INPUTS: &[&str] = &[
     ".mcp.json",             // pg-policy verifies the servers enabled in .claude/settings.json.
     ".plangraph/work-mode.json", // pg-spawnd placement_tools reads the work-mode setting.
     "deploy/feeder/**",
-    "deploy/ci-watch/**", // rust/plangraph-cli embeds the job matrix (land::main_gh).
-    "deploy/bootstrap.ps1", // Scheduler parity checks read both bootstrap entry points.
+    "deploy/bootstrap.ps1", // The Omnigraph bootstrap fixture embeds both entry points.
     "deploy/bootstrap.sh",
+    "deploy/ci-watch/**", // rust/plangraph-cli embeds the job matrix (land::main_gh).
     "deploy/manifest.toml", // the plangraph-cli deploy_manifest tests read it.
     "deploy/systemd/README.md",
     "lessons/catalogue.jsonl", // plangraph-cli lessons_catalogue checks every line's fields.
@@ -91,6 +91,7 @@ const RUST_INPUTS: &[&str] = &[
     "catalog/review-leg-limits.json", // worker-core embeds review scope and runtime limits.
     "deploy/omniroute/clients/litellm/config.yaml",
     "deploy/omniroute/combos.json",
+    "deploy/watchdog/watchdog.xml",
     "deploy/omniroute/README.md", // The central cutover fixture checks the operations guide.
     "src/plangraph/config/improve_protected_paths.json",
     "docs/schemas/**",
@@ -165,7 +166,6 @@ const RUST_INPUTS: &[&str] = &[
     "tools/check_new_code_lang.py",
     ".mcp.json",
     "configuration/native_writer_efforts.json",
-    "deploy/watchdog/watchdog.xml",
     "skills/batch-writer/references/procedures.md",
     "skills/plangraph-planning/references/task-contract.md",
     "src/plangraph/config/spawner-review-order.json",

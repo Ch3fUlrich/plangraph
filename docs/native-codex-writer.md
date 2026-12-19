@@ -178,8 +178,9 @@ also enumerate named live checks that the worker skipped.
 Native affected checks use the fleet dispatcher to choose the least-loaded
 eligible host. Before that host returns a red pytest check, it retries failed
 nodes in files outside the writer diff once with parallel workers disabled.
-An unchanged failure that passes this retry clears the initial failure when
-every red node recovered and the original run completed collection and execution.
+The retry uses the checkout's pinned Rust toolchain and requires a reported pass
+for the named node. It clears the initial failure when every red node recovered
+and the original run completed collection and execution.
 The run record also keeps the previous attempt's named pytest and Cargo failures
 for the next check host. That host runs those exact tests first on the new head.
 If any still fail, the worker reports those failures before running the affected
@@ -486,7 +487,8 @@ remain open and the writer reports a `BLOCKED` reason, the supervisor records
 that reason with the outstanding keys and ends the attempt before review or
 checks.
 
-After the lint and build steps pass, fast checks run each selected test step.
+After lint and build pass, fast checks run each selected test step. For Rust unit
+tests in support files, selection follows the source module's actual include path.
 A red receipt lists the failed steps, and the closing test block names the
 reported Cargo targets and pytest node IDs. If pytest discovery fails, the run
 records a failed Python step alongside the Rust results. A wall time beyond the
@@ -514,6 +516,10 @@ is the fallback when no host qualifies. The selected host starts the check
 with an idle warm Cargo slot or an isolated temporary target. Remote checks run through `plangraph host-run`
 and the writer imports the validated green receipt for the exact head before
 review or push.
+
+An affected-test timeout on a loaded check host leaves a red receipt there.
+The native writer retries the same head on its own host after a remote timeout
+of this kind. Local loaded-host timeouts use the build-capacity backoff.
 
 When build capacity forces a retry, the writer records the affected build host
 and the start of the backoff, releasing its writer place while it waits. Its

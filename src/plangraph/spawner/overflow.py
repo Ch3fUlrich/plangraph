@@ -811,7 +811,7 @@ def remote_spawn(name, host, card, prompt, options, *, automatic=False, checkout
                    PLANGRAPH_PLACED_HOST=name, PYTHONPATH=host['spawner_src'],
                    PLANGRAPH_PLACEMENT_REASON=host.get('placement_reason') or 'registry placement')
         if checkout_head:
-            env['PLANGRAPH_PLACED_BASE'] = subprocess.run([os.environ.get('PLANGRAPH_BIN') or 'plangraph', 'overflow-placed-base', checkout_head], input=json.dumps((placement or {}).get('ref')), capture_output=True, text=True, encoding='utf-8', errors='replace', check=True, timeout=10).stdout.strip()
+            env['PLANGRAPH_PLACED_BASE'] = subprocess.run([os.environ.get('PLANGRAPH_BIN') or __import__('shutil').which('plangraph') or 'pg-spawnd', 'overflow-placed-base', checkout_head], input=json.dumps((placement or {}).get('ref')), capture_output=True, text=True, encoding='utf-8', errors='replace', check=True, timeout=10).stdout.strip()
         if bundle_proof:
             env['PLANGRAPH_REVIEW_BUNDLE_INPUT'] = json.dumps(dict(
                 bundle_proof, directory=directory, repo=checkout,

@@ -163,26 +163,37 @@ pub(super) fn prepare(
         }
         Err(error) if error.kind() == io::ErrorKind::TimedOut => {
             phase("compile", "timed_out", started, slot, step, Value::Null);
-            eprintln!("{}", preparation_busy_reason());
-            Err(format!(
-                "{}: preparation timed out for {label}",
-                super::POOL_BUSY
-            ))
+            let (notice, error) = preparation_timeout(label);
+            eprintln!("{notice}");
+            Err(error)
         }
         Err(error) => Err(format!("Cargo preparation for {label}: {error}")),
     }
 }
 
-/// A preparation timeout consumed no test time and may be retried regardless of host load.
-fn preparation_busy_reason() -> Value {
-    json!({"reason": "host_busy", "stage": "cargo_prepare", "tests_started": 0})
+/// Dispatchers recognize an empty admission attempt without probing CPU load.
+fn preparation_timeout(label: &str) -> (Value, String) {
+    (
+        json!({"reason": "host_busy", "stage": "cargo_prepare", "tests_started": 0, "step": label}),
+        format!("{}: preparation timed out for {label}", super::POOL_BUSY),
+    )
 }
 
 #[test]
+fn preparation_timeout_reports_zero_test_starts_and_keeps_busy_exit() {
+    let (notice, error) = preparation_timeout("fixture");
+    assert_eq!(notice["reason"], "host_busy");
+    assert_eq!(notice["stage"], "cargo_prepare");
+    assert_eq!(notice["tests_started"], 0);
+    assert_eq!(super::exit_code(&Err(error)), 75);
+}
+
+/// Preparation timeout diagnostics identify the specific step without counting a test start.
+#[test]
 fn preparation_timeout_has_the_zero_test_busy_contract() {
     assert_eq!(
-        preparation_busy_reason(),
-        json!({"reason": "host_busy", "stage": "cargo_prepare", "tests_started": 0})
+        preparation_timeout("fixture").0,
+        json!({"reason": "host_busy", "stage": "cargo_prepare", "tests_started": 0, "step": "fixture"})
     );
 }
 

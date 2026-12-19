@@ -37,6 +37,7 @@ pub trait Sys {
 pub struct RealSys;
 
 impl Sys for RealSys {
+    /// Run host commands, using the bundled host-sync when no standalone command is installed.
     fn run(&self, argv: &[&str]) -> Result<(bool, String), String> {
         let (cmd, args) = argv.split_first().ok_or("empty command")?;
         let mut command = std::process::Command::new(cmd);
@@ -49,7 +50,25 @@ impl Sys for RealSys {
         };
         #[cfg(not(target_os = "linux"))]
         let output = command.output();
-        let out = output.map_err(|e| format!("{cmd}: {e}"))?;
+        let out = output
+            .or_else(|error| {
+                if *cmd != "host-sync" || error.kind() != std::io::ErrorKind::NotFound {
+                    return Err(error);
+                }
+                // Installing a release can replace this process's executable before readback.
+                let bundled = std::env::current_exe()
+                    .ok()
+                    .filter(|path| crate::host_sync::is_executable(path))
+                    .unwrap_or_else(|| {
+                        crate::host_sync::release::binary_dir(&self.home())
+                            .join(crate::host_sync::release::executable("plangraph"))
+                    });
+                std::process::Command::new(bundled)
+                    .arg("host-sync")
+                    .args(args)
+                    .output()
+            })
+            .map_err(|e| format!("{cmd}: {e}"))?;
         Ok((
             out.status.success(),
             String::from_utf8_lossy(&out.stdout).into_owned(),

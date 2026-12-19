@@ -9,7 +9,7 @@ use std::{
 const WRITER_TERMS_KEY: &str = "OG_MEMORY_WRITER_PRIVATE_TERMS_FILE";
 
 /// Honor process settings first, then the per-user transport config.
-pub(crate) fn configured_transport(writer: bool) -> Result<Http, &'static str> {
+pub(crate) fn configured_transport(writer: bool, timeout: Duration) -> Result<Http, &'static str> {
     let (file, base_key, token_key, missing) = if writer {
         (
             "og-memory-writer.env",
@@ -60,16 +60,10 @@ pub(crate) fn configured_transport(writer: bool) -> Result<Http, &'static str> {
         let path = terms
             .or_else(|| config.get(WRITER_TERMS_KEY).map(Into::into))
             .ok_or("WriterPrivacyUnconfigured")?;
-        return Http::new_writer(
-            &base,
-            Path::new(&token),
-            Path::new(&path),
-            Duration::from_secs(10),
-        )
-        .map_err(|_| "HttpConfigurationUnavailable");
+        return Http::new_writer(&base, Path::new(&token), Path::new(&path), timeout)
+            .map_err(|_| "HttpConfigurationUnavailable");
     }
-    Http::new(&base, Path::new(&token), Duration::from_secs(10))
-        .map_err(|_| "HttpConfigurationUnavailable")
+    Http::new(&base, Path::new(&token), timeout).map_err(|_| "HttpConfigurationUnavailable")
 }
 
 /// Use the same per-user config directory as the launcher.

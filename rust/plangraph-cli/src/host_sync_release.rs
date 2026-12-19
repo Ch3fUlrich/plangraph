@@ -4,15 +4,17 @@ use crate::deploy_manifest::stamp::{
     object_id, sha256_file, ReleaseReceipt, ReleaseStamp, EXCEPTIONS_PATH,
 };
 use crate::deploy_manifest::MANIFEST_PATH;
-use sha2::{Digest, Sha256};
 use std::ffi::OsString;
-use std::io::{self, Read, Write};
+use std::io;
 use std::path::{Path, PathBuf};
-use std::process::Command;
 use std::{env, fs};
 
 const ARTIFACT_RECEIPT_ENV: &str = "PLANGRAPH_RELEASE_ARTIFACT_RECEIPT";
 
+#[path = "host_sync_release/build.rs"]
+mod build;
+#[path = "host_sync_release/claude_hooks.rs"]
+mod claude_hooks;
 #[path = "host_sync_release/fleet.rs"]
 pub(super) mod fleet;
 #[cfg(target_os = "linux")]
@@ -25,6 +27,7 @@ mod publication;
 use publication::{publish_release, InstallHost};
 #[path = "host_sync_release/readback.rs"]
 mod readback;
+use build::{publish, target as build_target};
 pub(super) use readback::check;
 #[cfg(target_os = "linux")]
 use readback::current_readback;
@@ -42,46 +45,6 @@ pub(super) use restart_plan::{apply_run as apply_restart, run as plan_restart};
 
 pub(crate) use super::plan::cargo_path;
 pub(super) use crate::deploy_manifest::stamp::git;
-
-/// Stage an executable and check any producer digest before replacing the installed file.
-fn publish(source: &Path, destination: &Path, expected: Option<&str>) -> io::Result<String> {
-    let mut staged = tempfile::NamedTempFile::new_in(destination.parent().unwrap())?;
-    let mut input = fs::File::open(source)?;
-    let mut digest = Sha256::new();
-    let mut buffer = vec![0; 64 * 1024];
-    loop {
-        let count = input.read(&mut buffer)?;
-        if count == 0 {
-            break;
-        }
-        let bytes = &buffer[..count];
-        staged.write_all(bytes)?;
-        digest.update(bytes);
-    }
-    let digest = format!("{:x}", digest.finalize());
-    if expected.is_some_and(|expected| expected != digest) {
-        return Err(io::Error::other(format!(
-            "build artifact changed: {}",
-            source.display()
-        )));
-    }
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::PermissionsExt;
-        staged
-            .as_file()
-            .set_permissions(fs::Permissions::from_mode(0o755))?;
-    }
-    staged.as_file().sync_all()?;
-    staged.persist(destination).map_err(|err| err.error)?;
-    if !is_executable(destination) {
-        return Err(io::Error::other(format!(
-            "{} is not executable",
-            destination.display()
-        )));
-    }
-    Ok(digest)
-}
 
 pub(crate) fn stamp_path(state: &Path, keeper: bool) -> PathBuf {
     state.join(if keeper {
@@ -133,7 +96,8 @@ pub(crate) fn binary_dir(home: &Path) -> PathBuf {
 fn install(repo: &Path, home: &Path, keeper: bool) -> io::Result<()> {
     let env = Env::from_process();
     let host = InstallHost::local(home, env.host_name.as_deref().unwrap_or("local"));
-    install_with(repo, &host, keeper, plan::plan, None, |_| Ok(()))
+    install_with(repo, &host, keeper, plan::plan, None, |_| Ok(()))?;
+    super::host_profile::observe_local_release(repo, home, |_| Ok(()))
 }
 
 fn release_inputs_clean(repo: &Path) -> io::Result<bool> {
@@ -212,7 +176,7 @@ fn install_with(
                 "checkout changed during release verification",
             ));
         }
-        projections::refresh(&repo, home)?;
+        projections::refresh(home)?;
         if receipt.activated_head() != release.head {
             if ReleaseStamp::from_repo(&repo)? != release {
                 return Err(io::Error::other(
@@ -231,68 +195,17 @@ fn install_with(
             "checkout has local changes to release inputs",
         ));
     }
-    let (pin, target) = build_target(&repo)?;
-    #[cfg(target_os = "linux")]
-    let _lease = pg_worker_core::cargo_cache::build_writer_lease(&pin, &target)?;
-    let artifacts = target.join("release");
-    let mut build = Command::new(cargo);
-    build
-        .current_dir(repo.join("rust"))
-        .args(&build_args)
-        .env("CARGO_TARGET_DIR", &target)
-        .env("CARGO_BUILD_BUILD_DIR", &target);
-    pin.revalidate()?;
-    let status = build.status()?;
-    if !status.success() {
-        return Err(io::Error::other(format!("release build: {status}")));
-    }
-    if ReleaseStamp::from_repo(&repo)? != release || !release_inputs_clean(&repo)? {
-        return Err(io::Error::other(
-            "checkout release inputs changed during release build",
-        ));
-    }
-    for (_, name) in &binaries {
-        let path = artifacts.join(executable(name));
-        if !is_executable(&path) {
-            return Err(io::Error::other(format!(
-                "missing build artifact {}",
-                path.display()
-            )));
+    build::with_artifacts(&repo, &repo, &cargo, &build_args, |artifacts| {
+        if ReleaseStamp::from_repo(&repo)? != release || !release_inputs_clean(&repo)? {
+            return Err(io::Error::other(
+                "checkout release inputs changed during release build",
+            ));
         }
-    }
-    let installed: Vec<_> = binaries.into_iter().map(|(_, name)| name).collect();
-    plan::check_installed(&metadata, &installed, keeper).map_err(io::Error::other)?;
-    publish_release(&repo, host, &stamp, &release, &artifacts, &names, None)
-}
-
-/// Resolve and validate the local fallback target without creating or leasing it.
-fn build_target(
-    repo: &Path,
-) -> io::Result<(pg_worker_core::cargo_build_target::Placement, PathBuf)> {
-    let pin = pg_worker_core::cargo_build_target::resolve_child()?;
-    let explicit = absolute_target(&explicit_target(repo)?)?;
-    let expected = absolute_target(&pin.primary)?;
-    let target = pg_worker_core::cargo_cache::require_writer_target(
-        repo,
-        Some(explicit.as_os_str()),
-        &expected,
-    )?;
-    Ok((pin, target))
-}
-
-fn absolute_target(path: &Path) -> io::Result<PathBuf> {
-    let mut target = PathBuf::new();
-    for part in path.components() {
-        if part == std::path::Component::ParentDir {
-            target.pop();
-        } else {
-            target.push(part);
-            if target.is_absolute() && target.try_exists()? {
-                target = target.canonicalize()?;
-            }
-        }
-    }
-    Ok(target)
+        build::verify_artifacts(artifacts, &binaries)?;
+        let installed: Vec<_> = binaries.iter().map(|(_, name)| name.clone()).collect();
+        plan::check_installed(&metadata, &installed, keeper).map_err(io::Error::other)?;
+        publish_release(&repo, host, &stamp, &release, artifacts, &names, None)
+    })
 }
 
 pub(crate) fn executable(name: &str) -> String {
@@ -313,12 +226,21 @@ pub(super) fn run(args: &[OsString]) -> i32 {
     let result = home
         .as_deref()
         .ok_or_else(|| io::Error::other("HOME is not set"))
-        .and_then(|home| install(Path::new(repo), home, keeper));
+        .and_then(|home| {
+            let repo = Path::new(repo);
+            let head = git(repo, &["rev-parse", "HEAD"])?;
+            claude_hooks::install(repo, &head, home, None, |_| Ok(()))?;
+            install(repo, home, keeper)
+        });
     match result {
         Ok(()) => {
             // Informational: unmanaged site executables show up in every host-sync log; the
             // failing gate is `plangraph doctor site`.
             if let Some(home) = home {
+                println!(
+                    "{}",
+                    super::muse_check(env::var_os("PATH").as_deref(), Some(&home))
+                );
                 // The host's Rust build settings come with every release: a fresh host has them
                 // after its first sync, an existing host keeps the keys it set itself.
                 let (code, rows) = crate::setup::run_selected(

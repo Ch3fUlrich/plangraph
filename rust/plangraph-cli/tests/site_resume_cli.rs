@@ -5,6 +5,7 @@ use serde_json::json;
 use std::fs;
 use std::process::Command;
 
+/// Render the role page while Git reads fixed-pattern defaults from the fixture home.
 #[test]
 fn the_role_page_has_keeper_git_and_waits_sections() {
     let dir = tempfile::tempdir().unwrap();
@@ -35,6 +36,31 @@ fn the_role_page_has_keeper_git_and_waits_sections() {
         .status()
         .unwrap();
     assert!(git.success());
+    let git = |args: &[&str], historical: bool| {
+        let mut command = Command::new("git");
+        if historical {
+            command
+                .env("GIT_AUTHOR_DATE", "2000-01-01T12:00:00Z")
+                .env("GIT_COMMITTER_DATE", "2000-01-01T12:00:00Z");
+        }
+        let out = command
+            .current_dir(&tree)
+            .args(args)
+            .env("GIT_AUTHOR_NAME", "Test")
+            .env("GIT_COMMITTER_NAME", "Test")
+            .env("GIT_AUTHOR_EMAIL", "test@example.invalid")
+            .env("GIT_COMMITTER_EMAIL", "test@example.invalid")
+            .output()
+            .unwrap();
+        assert!(out.status.success(), "{out:?}");
+    };
+    fs::write(tree.join("legacy.py"), "one\ntwo\nthree\n").unwrap();
+    git(&["add", "legacy.py"], true);
+    git(&["commit", "-qm", "historical fixture"], true);
+    fs::write(tree.join("legacy.py"), "one\ntwo").unwrap();
+    git(&["add", "legacy.py"], false);
+    git(&["commit", "-qm", "fixture"], false);
+    fs::write(tree.join("dirty.py"), "untracked\n").unwrap();
     let job = p.join("job");
     fs::create_dir_all(job.join("watchers/push")).unwrap();
     fs::write(
@@ -56,6 +82,7 @@ fn the_role_page_has_keeper_git_and_waits_sections() {
         .to_string(),
     )
     .unwrap();
+    fs::write(p.join(".gitconfig"), "[grep]\npatternType = fixed\n").unwrap();
     let out = Command::new(env!("CARGO_BIN_EXE_plangraph"))
         .args(["resume-digest", "--role", "w", "--snapshot"])
         .arg(p.join("snapshot.json"))
@@ -101,9 +128,16 @@ fn the_role_page_has_keeper_git_and_waits_sections() {
     assert!(
         lines
             .iter()
-            .any(|l| l.contains(": main | no origin/main | dirty 0")),
+            .any(|l| l.contains(": main | no origin/main | dirty 1")),
         "{stdout}"
     );
+    let python_rows: Vec<_> = lines
+        .iter()
+        .filter(|line| line.starts_with("  PYTHON "))
+        .collect();
+    assert_eq!(python_rows.len(), 2, "{stdout}");
+    assert!(python_rows[0].ends_with(" lines=3"), "{stdout}");
+    assert!(python_rows[1].ends_with(" lines=2"), "{stdout}");
     let waits = lines.iter().position(|l| *l == "== Waits").expect(&stdout);
     assert!(lines[waits + 1].starts_with("push: pending"), "{stdout}");
     assert!(lines.contains(&"== Oversight"));

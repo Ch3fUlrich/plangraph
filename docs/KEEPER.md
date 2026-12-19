@@ -47,6 +47,34 @@ priority, source, note, description, host, corrects, state, epoch, claimed_by, d
 `audit_log(id PK, ts, actor, role, action, key, ok, code, msg)` — **every** attempt incl. refused ones; never locked ·
 `audit_findings(id PK, ts, key, code, msg)`.
 
+### Audit a Git history rewrite
+
+Both administration spellings use the same project alias graph. See the
+[commit-remap commands](keeper-postgres.md#rehearse-a-history-rewrite)
+for the explicit-schema interface.
+
+On Unix, use the Keeper database's `PG_DSN` and set `PG_SCHEMA` to the
+specific Keeper schema. Preview the filter-repo map with a read-only database
+connection, then omit `--dry-run` to import it with an administrator connection.
+If the DSN requires TLS, the importer's plaintext connector refuses the
+connection before sending a PostgreSQL startup packet.
+
+```sh
+plangraph keeper commit-map load --project example --file .git/filter-repo/commit-map --dry-run
+```
+
+The report includes the SHA-256 digest of the exact file, the number of evidence
+rows whose commit names are represented in the map, and sorted lists of
+unmapped and removed object names. Import retains every pair with the source
+digest and leaves the original evidence intact. Re-importing the same map is
+idempotent. Imports refuse ambiguous or cyclic alias graphs.
+
+`plangraph keeper commit-map ancestor --project NAME --repo DIR --ancestor SHA --descendant SHA`
+resolves both full object names through the imported maps before comparing
+them in Git. Its JSON result records the resolved names and whether the
+ancestor is reachable. Keep production history intact until the Keeper server's
+evidence and closure verifiers also resolve those aliases.
+
 Committed snapshot readers use an independent PostgreSQL read-only transaction
 at repeatable-read isolation. Oversight checks inspect the PostgreSQL catalog for
 optional tables. Keeper storage error groups report PostgreSQL driver errors. The PostgreSQL adapter supports portable store queries and returns rows addressable by index or column name.
@@ -636,7 +664,9 @@ plangraph implementation target.
 Use `plangraph keeper define --check --file FILE` to validate a create batch
 before submission. The native, role-scoped, and standalone `pg define --check`
 commands use the guarded Rust request. Standalone previews require an executable
-`plangraph`. Set `PLANGRAPH_KEEPER_PARSER` to select a specific build. Use
+`plangraph`. The compatibility supervisor invokes the absolute native parser
+and forwards the preview options and its exit status. Set
+`PLANGRAPH_KEEPER_PARSER` to select a specific build. Use
 `--file -` to read the definition from standard input.
 Keeper reports row errors and validates the candidate graph in preview mode.
 The Rust client interprets

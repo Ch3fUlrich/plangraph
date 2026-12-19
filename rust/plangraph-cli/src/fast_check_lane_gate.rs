@@ -3,7 +3,7 @@
 use super::{gate, owned, step, Result, Step};
 use pg_worker_core::fast_check_stamp::{
     landing_gate::{self, candidate},
-    BudgetOverrun, Check,
+    BudgetOverrun, Check, HOST_BUSY_EXIT,
 };
 use pg_worker_core::lane_delete::{remote_sha, valid_sha};
 use std::{path::Path, process::ExitStatus};
@@ -69,11 +69,10 @@ pub(super) fn settle_lane(
     status: ExitStatus,
 ) -> Result<()> {
     landing_gate::publish(root, head, base, tree, checks, budget)?;
-    if status.success() {
-        landing_gate::require_commit_green(root, head, base)
-    } else {
-        Err(format!("lane gate checks failed for {head} ({status})"))
-    }
+    owned::check_status(head, status, || {
+        format!("lane gate checks failed for {head} ({status})")
+    })?;
+    landing_gate::require_commit_green(root, head, base)
 }
 
 /// Publish the candidate results after verifying the checkout used its merged tree.
@@ -90,14 +89,12 @@ pub(super) fn settle_candidate(
         return Err("FC-REFUSED: checkout tree differs from the merge candidate".into());
     }
     candidate.publish(root, checks, budget)?;
-    candidate.require_published_green(root)?;
-    if status.success() {
-        Ok(())
-    } else {
-        Err(format!(
-            "merge-candidate gate checks failed for {head} ({status})"
-        ))
+    if status.code() != Some(HOST_BUSY_EXIT) {
+        candidate.require_published_green(root)?;
     }
+    owned::check_status(head, status, || {
+        format!("merge-candidate gate checks failed for {head} ({status})")
+    })
 }
 
 #[cfg(test)]

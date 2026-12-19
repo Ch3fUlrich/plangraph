@@ -1,0 +1,7 @@
+[Unit]
+Description=Alert when a failed Keeper snapshot pull leaves a stale local copy
+
+[Service]
+Type=oneshot
+SyslogLevel=alert
+ExecStart=%h/.local/bin/plangraph snapshot-health %h/.config/plangraph/reader.json

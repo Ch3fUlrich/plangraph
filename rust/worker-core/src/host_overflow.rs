@@ -2,6 +2,18 @@
 use crate::package_placement::{placement_reason, ranked, Candidate, Policy, Refusal};
 use serde::Serialize;
 use serde_json::Value;
+use std::io::{Read, Write};
+
+/// Write the transferred checkout ref or the pinned commit if no ref was transferred.
+pub fn write_placed_base(head: &str, input: impl Read, mut out: impl Write) -> Result<(), String> {
+    let reference: Option<String> =
+        serde_json::from_reader(input).map_err(|_| "invalid overflow base ref")?;
+    let base = reference
+        .as_deref()
+        .filter(|name| !name.is_empty())
+        .unwrap_or(head);
+    writeln!(out, "{base}").map_err(|error| error.to_string())
+}
 
 pub enum Launch {
     Started(Value),

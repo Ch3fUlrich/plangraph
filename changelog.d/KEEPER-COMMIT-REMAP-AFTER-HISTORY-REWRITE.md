@@ -1,0 +1,1 @@
+- Keeper can audit and import a filter-repo commit map and check ancestry against rewritten Git object names.

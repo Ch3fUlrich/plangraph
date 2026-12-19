@@ -1,6 +1,7 @@
 //! Validate offline evidence and generate the oversight article index.
 
 mod front_matter;
+pub use front_matter::mapping as yaml_front_matter;
 mod popup;
 
 use crate::atomic;

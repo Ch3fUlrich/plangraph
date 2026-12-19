@@ -6,6 +6,8 @@ use std::io;
 use std::path::{Component, Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 
+#[path = "host_sync_profile.rs"]
+pub(crate) mod host_profile;
 #[path = "host_sync_env.rs"]
 mod unit_env;
 
@@ -91,6 +93,9 @@ pub fn run_cli(args: &[OsString]) -> i32 {
     if matches!(args.first(), Some(flag) if flag == "--install-env") {
         return unit_env::run(&args[1..]);
     }
+    if matches!(args.first(), Some(flag) if flag == "--install-host-profile") {
+        return host_profile::run(&args[1..]);
+    }
     if matches!(args.first(), Some(flag) if flag == "--install-host-policy") {
         return policy::run(&args[1..]);
     }
@@ -126,7 +131,7 @@ pub fn run_cli(args: &[OsString]) -> i32 {
         Ok(options) => options,
         Err(error) => {
             eprintln!("{error}");
-            eprintln!("usage: host-sync [--data-dir PATH] [--bin-dir PATH] | --refresh-main REPO [--with-keeper-backup] | --install-release REPO | --check-release REPO HEAD|--current [--with-keeper-backup] | --clear-bad REPO FULL_HEAD --reason TEXT [CONFIG] | --release-receipts REGISTRY | --plan-release-restart REPO HEAD INVENTORY [--with-keeper-backup] | --apply-release-restart REPO HEAD INVENTORY [--with-keeper-backup] | --install-env FAMILY | --install-host-policy SOURCE | --check-protoc | --install-wsl-guard POLICY HOST");
+            eprintln!("usage: host-sync [--data-dir PATH] [--bin-dir PATH] | --refresh-main REPO [--with-keeper-backup] | --install-release REPO | --check-release REPO HEAD|--current [--with-keeper-backup] | --clear-bad REPO FULL_HEAD --reason TEXT [CONFIG] | --release-receipts REGISTRY | --plan-release-restart REPO HEAD INVENTORY [--with-keeper-backup] | --apply-release-restart REPO HEAD INVENTORY [--with-keeper-backup] | --install-env FAMILY | --install-host-policy SOURCE | --check-protoc | --install-wsl-guard POLICY HOST [--dry-run]");
             return 2;
         }
     };
@@ -144,6 +149,7 @@ pub fn cli_main() -> i32 {
 
 pub fn sync(options: &Options, env: &Env) -> (i32, Vec<String>) {
     let mut lines = Vec::with_capacity(FLEET_TOOLS.len());
+    lines.push(muse_check(env.path.as_deref(), env.home.as_deref()));
     let mut missing = Vec::new();
     let mut policy_failed = false;
 
@@ -211,6 +217,14 @@ pub fn sync(options: &Options, env: &Env) -> (i32, Vec<String>) {
     }
 
     (i32::from(failed || policy_failed), lines)
+}
+
+/// Report the Muse installation using the same lookup as the spawner.
+fn muse_check(path: Option<&OsStr>, home: Option<&Path>) -> String {
+    pg_worker_core::muse::find_executable(path, home).map_or_else(
+        || "WARN muse: missing from PATH and the user installation directory".into(),
+        |path| format!("OK muse: {}", path.display()),
+    )
 }
 
 fn link_and_verify(
@@ -544,6 +558,12 @@ mod tests {
         );
         let (code, lines) = sync(&Options::default(), &env);
         assert_eq!(code, 0, "{lines:?}");
-        assert!(lines.iter().all(|l| l.starts_with("LINKED ")), "{lines:?}");
+        let (muse, links) = lines.split_first().expect("Muse availability line");
+        assert_eq!(
+            muse,
+            "WARN muse: missing from PATH and the user installation directory"
+        );
+        assert_eq!(links.len(), FLEET_TOOLS.len(), "{lines:?}");
+        assert!(links.iter().all(|l| l.starts_with("LINKED ")), "{lines:?}");
     }
 }

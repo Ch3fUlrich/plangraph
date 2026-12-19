@@ -1,0 +1,7 @@
+[Unit]
+Description=Refresh the read-only Omnigraph outage copy
+
+[Service]
+Type=oneshot
+EnvironmentFile=%h/.config/plangraph/og-memory.env
+ExecStart=%h/.local/bin/og-memory snapshot-pull

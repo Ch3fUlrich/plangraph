@@ -314,8 +314,12 @@ fn resume_cli(home: &Path, cfg: &SiteConfig, args: &[String]) -> Result<i32, Str
         ),
         None => format!("== Git {} tree(s), last 3 commits", trees.len()),
     });
+    let mut python_rows = Vec::new();
     for tree in &trees {
         lines.extend(resume_git::tree_summary(tree, &a.base, a.since));
+        let rows = resume_git::python_days(tree, now);
+        lines.extend(rows.iter().cloned());
+        python_rows.extend(rows);
     }
     if let Some(job) = &a.job {
         lines.push("== Waits".into());
@@ -335,7 +339,7 @@ fn resume_cli(home: &Path, cfg: &SiteConfig, args: &[String]) -> Result<i32, Str
         .collect::<Vec<_>>();
     record(
         home,
-        json!({"command": "resume-digest", "role": a.role, "flags": flags, "exit": 0}),
+        json!({"command": "resume-digest", "role": a.role, "flags": flags, "python": python_rows, "exit": 0}),
     );
     Ok(0)
 }

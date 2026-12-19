@@ -73,7 +73,11 @@ fn preview_args(mut args: &[String]) -> Option<Vec<String>> {
                 json = true;
                 args = rest;
             }
-            [flag, _, rest @ ..] if matches("--config", flag) => args = rest,
+            [flag, value, rest @ ..]
+                if matches("--config", flag) && (value == "-" || !value.starts_with('-')) =>
+            {
+                args = rest;
+            }
             [flag, rest @ ..]
                 if flag
                     .split_once('=')

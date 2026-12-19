@@ -223,19 +223,19 @@ else:
                 .collect()
         }
 
-        fn selected(&self, expected: &[(&str, &str)]) {
+        fn selected(&self, expected: &[(&str, &str, &str)]) {
             assert_eq!(
                 self.checks(),
-                expected.iter().map(|&(host, _)| host).collect::<Vec<_>>()
+                expected
+                    .iter()
+                    .map(|&(host, _, _)| host)
+                    .collect::<Vec<_>>()
             );
-            assert_eq!(self.attempts.len(), expected.len());
-            for (index, (row, &(host, verdict))) in self.attempts.iter().zip(expected).enumerate() {
-                assert_eq!(
-                    (&row["host"], &row["attempt"], &row["verdict"]),
-                    (&json!(host), &json!(index + 1), &json!(verdict))
-                );
-                assert!(row["reason"].as_str().unwrap().contains("load_per_core="));
-            }
+            let attempts: Vec<_> = expected.iter().enumerate().map(|(index, &(host, verdict, load))| {
+                let reason = format!("cpu_headroom load_per_core={load} psi_avg10=unknown free_mb=1024");
+                json!({"host": host, "attempt": index + 1, "verdict": verdict, "reason": reason})
+            }).collect();
+            assert_eq!(self.attempts, attempts);
         }
     }
     fn rows(path: &Path) -> Vec<Value> {
@@ -327,7 +327,7 @@ else:
         );
         assert_eq!(trace.hosts("probe_result", 1), ["b", "a"]);
         assert!(trace.status.success(), "{}", trace.stderr);
-        trace.selected(&[("a", "pass")]);
+        trace.selected(&[("a", "pass", "0.25")]);
     }
 
     #[test]
@@ -363,7 +363,7 @@ else:
         finished.sort_unstable();
         assert_eq!(finished, ["a", "b", "c", "d", "e"]);
         assert!(trace.status.success(), "{}", trace.stderr);
-        trace.selected(&[("a", "pass")]);
+        trace.selected(&[("a", "pass", "0.25")]);
     }
 
     #[test]
@@ -382,7 +382,7 @@ else:
         assert_eq!(trace.hosts("probe_result", 1), ["c"]);
         assert!(trace.hosts("probe_start", 2).is_empty());
         assert!(trace.status.success(), "{}", trace.stderr);
-        trace.selected(&[("c", "pass")]);
+        trace.selected(&[("c", "pass", "0.25")]);
     }
 
     #[test]
@@ -401,7 +401,7 @@ else:
             assert_eq!(finished.as_slice(), expected);
         }
         assert!(trace.status.success(), "{}", trace.stderr);
-        trace.selected(&[("a", "host_busy"), ("c", "pass")]);
+        trace.selected(&[("a", "host_busy", "0.25"), ("c", "pass", "0.60")]);
     }
 
     #[test]
@@ -413,7 +413,7 @@ else:
                 ("b", json!({"load": 0.2})),
             ],
         );
-        trace.selected(&[("a", "test_failure")]);
+        trace.selected(&[("a", "test_failure", "0.03")]);
         assert!(trace.hosts("probe_start", 2).is_empty());
         assert!(!trace.status.success());
         assert_eq!(trace.stdout, "fixture check passed\n");

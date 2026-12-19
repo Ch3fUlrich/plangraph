@@ -235,5 +235,9 @@ fn check_destination_preview(s: &sandbox::Sandbox, wire: &serde_json::Value) {
 
 #[cfg(not(target_os = "linux"))]
 fn main() {
+    if std::env::args().any(|arg| arg == "--list") {
+        println!("fleet_launch_requires_linux: test");
+        return;
+    }
     eprintln!("fleet-launch parity skipped: requires Linux");
 }

@@ -582,6 +582,51 @@
       "reasoning": false,
       "tool_calls": "proven"
     },
+    "gemini-4-hydrogen-high": {
+      "$comment": "D-7215, 2026-12-15: native agy 1.5.31 model. The planner's 900000-token request cap is a default; the output cap is unmeasured.",
+      "client_bound": "agy",
+      "context_advertised": 1000000,
+      "context_usable": { "source": "default", "tokens": 900000 },
+      "effort_ladder": ["high"],
+      "family": "google",
+      "id": "gemini-4-hydrogen-high",
+      "output_max": 0,
+      "price_in": 0.0,
+      "price_out": 0.0,
+      "reasoning": true,
+      "tier": "subscription",
+      "tool_calls": "unproven"
+    },
+    "gemini-4-neon-high": {
+      "$comment": "D-7215, 2026-12-15: native agy 1.5.31 model. Replaces retired Argon. The planner's 900000-token request cap is a default; the output cap is unmeasured.",
+      "client_bound": "agy",
+      "context_advertised": 1000000,
+      "context_usable": { "source": "default", "tokens": 900000 },
+      "effort_ladder": ["high"],
+      "family": "google",
+      "id": "gemini-4-neon-high",
+      "output_max": 0,
+      "price_in": 0.0,
+      "price_out": 0.0,
+      "reasoning": true,
+      "tier": "subscription",
+      "tool_calls": "unproven"
+    },
+    "gemini-4-neon-medium": {
+      "$comment": "D-7215, 2026-12-15: native agy 1.5.31 model. Replaces retired Argon. The planner's 900000-token request cap is a default; the output cap is unmeasured.",
+      "client_bound": "agy",
+      "context_advertised": 1000000,
+      "context_usable": { "source": "default", "tokens": 900000 },
+      "effort_ladder": ["medium"],
+      "family": "google",
+      "id": "gemini-4-neon-medium",
+      "output_max": 0,
+      "price_in": 0.0,
+      "price_out": 0.0,
+      "reasoning": true,
+      "tier": "subscription",
+      "tool_calls": "unproven"
+    },
     "google/gemini-3.8-flash": {
       "$comment": "openrouter's paid twin of the native gemini-3.8-flash free head (docs/models.md: the bare 'openrouter/gemini-3.8-flash' spelling 400s - only this google-scoped spelling ships). vendor price not sourced in this migration (no figure in the old catalogs or docs/models.md); recorded as 0.0, not a real free-tier guarantee - do not use for cost math until priced (registry.py probe / promote, task A2's follow-ups). TORDER 2026-10-01: context_advertised 131072->1048576 per live /v1/models (openrouter/google/gemini-3.8-flash context_length 1048576, max_output 65536); output_max 32768->65536 same source; context_usable 65536->524288 (50% default, matching google/gemini-3.7-flash siblings at 500000/1000000).",
       "context_advertised": 1048576,
@@ -619,6 +664,19 @@
       "tool_calls": "unproven",
       "prompt_cache": "unknown",
       "prompt_cache_source": "probe D-657 2026-10-08 central+workstation"
+    },
+    "kimi-k3.1-pro": {
+      "$comment": "D-2038, 2026-12-15: Authenticated OpenCode 2.2.5 model discovery lists this Go model. Use a conservative 128k window and 16k output cap pending a measured context probe. The subscription is not metered per token.",
+      "id": "kimi-k3.1-pro",
+      "family": "moonshot",
+      "context_advertised": 131072,
+      "context_usable": { "source": "default", "tokens": 100000 },
+      "output_max": 16384,
+      "price_in": 0.0,
+      "price_out": 0.0,
+      "effort_ladder": [],
+      "reasoning": true,
+      "tool_calls": "unproven"
     },
     "kimi-k3": {
       "$comment": "cheaperinference resale leg (own billing, NOT a free tier). OCGO-PREFER 2026-10-18 (operator D-1840/D-1919): the same weights answer the OpenCode Go plan as `opencode-go/kimi-k3` (200 on 3/3 probe calls, median 1.44 s) and the Go /v1/models row reports context 1048576 — wider than this row's 131072, which is cheaperinference's. context_advertised is per model, not per provider (no provider-scoped context field exists yet; the same gap models.'qwen/qwen3.8-27b' documents), so the row keeps 131072 and the Go route declares 128k rather than promising what only one of the two providers was measured answering. Go trains on request data (providers.opencode_go.trains_on_prompts true, operator D-1919), so that leg is never private-safe. vendor price not sourced in this migration (no figure in the old catalogs or docs/models.md); recorded as 0.0, not a real free-tier guarantee - do not use for cost math until priced (registry.py probe / promote, task A2's follow-ups).",

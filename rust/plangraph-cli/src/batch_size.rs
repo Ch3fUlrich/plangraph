@@ -14,7 +14,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Component, Path, PathBuf};
 
 #[path = "batch_spec_facts.rs"]
-mod spec_facts;
+pub(crate) mod spec_facts;
 
 #[cfg(test)]
 #[path = "batch_size_tests.rs"]

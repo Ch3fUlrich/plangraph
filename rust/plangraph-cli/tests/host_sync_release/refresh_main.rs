@@ -38,9 +38,21 @@ pub(super) fn verify_activation(
 
     let registry = home.join(".config/plangraph/hosts.json");
     let valid = fs::read(&registry).unwrap();
-    fs::write(&registry, "invalid registry").unwrap();
+    fs::write(
+        &registry,
+        r#"{"hosts":[{"id":"local","transport":"local"},{"id":"a.b","os":"linux","transport":"ssh","repos":{"plangraph":{"root":"/srv/repo"}}}]}"#,
+    )
+    .unwrap();
     let failed = install(&[]);
     assert!(!failed.status.success(), "{failed:?}");
+    let diagnostic = [failed.stdout, failed.stderr].concat();
+    let diagnostic = String::from_utf8_lossy(&diagnostic);
+    assert!(
+        diagnostic.lines().any(|line| line.contains("FAIL")
+            && line.contains("hosts[1].id")
+            && line.contains("a.b")),
+        "{diagnostic}"
+    );
     assert_eq!(read_revision(), build);
     fs::write(&registry, valid).unwrap();
 
@@ -84,6 +96,14 @@ fi
 exec /usr/bin/git "$@"
 "#,
     );
+    git(&["reset", "--keep", base]);
+    let activation_stamp = home.join(".config/plangraph/hosts.json");
+    let valid = fs::read(&activation_stamp).unwrap();
+    fs::write(&activation_stamp, "{").unwrap();
+    let failed = run_mode("--refresh-main", &[]);
+    assert_eq!(failed.status.code(), Some(1), "{failed:?}");
+    assert_eq!(git(&["rev-parse", "HEAD"]), base);
+    fs::write(&activation_stamp, valid).unwrap();
     let output = run_mode("--refresh-main", &[]);
     assert!(output.status.success(), "{output:?}");
     assert_eq!(git(&["rev-parse", "HEAD"]), tip);

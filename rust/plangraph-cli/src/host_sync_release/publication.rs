@@ -59,7 +59,7 @@ pub(super) fn publish_release(
         );
         println!("RELEASE INSTALLED {}", out.display());
     }
-    projections::refresh(repo, host.home)?;
+    projections::refresh(host.home)?;
     if ReleaseStamp::from_repo(repo)? != *release || !release_inputs_clean(repo)? {
         return Err(io::Error::other(
             "checkout release inputs changed during publication",

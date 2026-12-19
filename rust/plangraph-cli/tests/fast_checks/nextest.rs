@@ -2,7 +2,7 @@ use super::{fast_checks_with_fixture_target, git};
 use pg_worker_core::executable_test_support::write_script;
 use std::fs;
 
-/// The real fast-check loop stops before Cargo tests if a custom harness lists no cases.
+/// Inventory validation uses the admitted Cargo and rejects a harness that lists no cases.
 #[test]
 fn fast_checks_stop_before_tests_when_nextest_cannot_list_the_harness() {
     let repo = tempfile::tempdir().unwrap();
@@ -31,13 +31,16 @@ fn fast_checks_stop_before_tests_when_nextest_cannot_list_the_harness() {
     git(root, &["add", ".github"]);
     let tools = tempfile::tempdir().unwrap();
     let calls = tools.path().join("commands");
+    let cargo_home = tools.path().join("cargo-home");
+    let cargo_bin = cargo_home.join("bin");
+    fs::create_dir_all(&cargo_bin).unwrap();
     write_script(
         tools.path(),
         "python3",
         "#!/bin/sh\ncase \"$1\" in tools/ci_select.py) echo rust=false;; esac\n",
     );
     write_script(
-        tools.path(),
+        &cargo_bin,
         "cargo",
         r#"#!/bin/sh
 printf '%s\n' "$*" >> "$OBSERVED_CARGO"
@@ -46,7 +49,7 @@ if [ "$1:$2:$3" = "nextest:list:--workspace" ]; then
     exit 0
 fi
 if [ "$1" = metadata ]; then
-    printf '{"packages":[{"name":"demo","manifest_path":"%s/demo/Cargo.toml"}]}\n' "$PWD"
+    printf '%s\n' "$FIXTURE_CARGO_METADATA"
     exit 0
 fi
 exit 0
@@ -57,12 +60,17 @@ exit 0
             .chain(std::env::split_paths(&std::env::var_os("PATH").unwrap())),
     )
     .unwrap();
+    let metadata = serde_json::json!({
+        "packages": [{"name": "demo", "manifest_path": root.join("rust/demo/Cargo.toml")}]
+    });
     let run = |cases| {
         fast_checks_with_fixture_target(&tools.path().join("target"))
             .current_dir(root)
             .args(["fast-checks", "--base", "HEAD"])
             .env("PATH", &path)
-            .env("CARGO", tools.path().join("wrong-cargo"))
+            .env("CARGO_HOME", &cargo_home)
+            .env("CARGO", tools.path().join("absent-cargo"))
+            .env("FIXTURE_CARGO_METADATA", metadata.to_string())
             .env("PLANGRAPH_STATE_DIR", tools.path().join("state"))
             .env("OBSERVED_CARGO", &calls)
             .env("NEXT_LISTED_CASE", cases)

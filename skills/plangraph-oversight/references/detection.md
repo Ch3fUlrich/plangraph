@@ -113,16 +113,19 @@ limits live in the oversight schedule and can be set in
 
 Train age uses forge ancestry for ready heads missing locally. Unresolved
 ancestry marks the sample incomplete while confirmed ready heads still count.
-The CI-per-item
-window ends at the latest telemetry sample, up to two hours before the check.
 
 The forge checks read the checkout set by `PG_REPO`, which defaults to the
 stable Plangraph checkout under the user's home. Set `PLANGRAPH_THROUGHPUT_REPO`
 in the oversight environment when that checkout's origin is a fork of the
-landing repository. The CI check joins the main
-push workflow to the existing throughput ledger and reports a blind observation
-if the ledger is stale or the day is incomplete. The close check reads the
-authenticated Keeper snapshot. Native run checks use the spawner's local state
-on each host. Unreadable records make the sample partial while readable runs
-still contribute findings. When the train sample has no proved landing, train
-age uses the checkpoint's first observation time.
+landing repository. The CI-per-item check uses the public Rust library function
+`plangraph_cli::throughput::items_landed` to read the throughput ledger. The
+function returns the latest complete 24-hour window and its distinct Keeper item
+keys. The window includes its start and excludes its end, which can be up to two
+hours before the check. The check counts main push workflow runs in that same
+window and reports a blind observation if the ledger is stale or the day is
+incomplete.
+
+The close check reads the authenticated Keeper snapshot. Native run checks use
+the spawner's local state on each host. Unreadable records make the sample
+partial while readable runs still contribute findings. When the train sample
+has no proved landing, train age uses the checkpoint's first observation time.

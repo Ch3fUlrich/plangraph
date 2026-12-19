@@ -262,13 +262,11 @@ pub(crate) fn execute(
         let [head] = rest.as_slice() else {
             return Err("overflow-placed-base requires the pinned checkout head".into());
         };
-        let reference: Option<String> = serde_json::from_reader(std::io::stdin().lock())
-            .map_err(|_| "invalid overflow base ref")?;
-        let base = reference
-            .as_deref()
-            .filter(|name| !name.is_empty())
-            .unwrap_or(head);
-        return writeln!(out, "{base}").map_err(|error| error.to_string());
+        return pg_worker_core::host_overflow::write_placed_base(
+            head,
+            std::io::stdin().lock(),
+            out,
+        );
     }
     if verb.as_deref() == Some("codex-approval") {
         let [home] = rest.as_slice() else {

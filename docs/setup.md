@@ -58,12 +58,28 @@ Unix also checks filesystem permissions and symlink refusal.
 
 ## Temporal pilot preparation
 
-Build the command with `cargo build --locked -p pg-worker-core --bin pg-pilot-preflight`
+Build the Linux command with `cargo build --locked -p pg-worker-core --bin pg-pilot-preflight`
 from `rust/` and put the binary on the pilot host's PATH. The
-[pilot runbook](plan/rtp1-live-run.md#pilot-step-a) lists the settings and commands.
+[pilot runbook](plan/rtp1-live-run.md#pilot-step-a) lists the required settings and commands.
 
 Setup reports `REFUSE setup-repo publishing the allowlist requires hard links` when the filesystem cannot publish the allowlist.
 The destination parent must also support nonblocking directory locks.
-
 Preflight validates both `PG_DEPLOYMENT` and `PG_BUILD_ID` with the worker's
 Temporal identity rules.
+
+## Keeper oversight timer
+
+On Linux, `plangraph setup apply --component plangraph-oversight-check` installs
+the Keeper service, its timer, and the host oversight service it depends on.
+Setup enables the Keeper timer and starts its service to verify the installed
+release. Every half hour the Keeper service starts
+`pg-oversight.service` and waits for it to finish. The Keeper check then runs
+from the main checkout with `~/.local/share/plangraph/keeper.json` and publishes
+the digest in `~/.local/share/plangraph/oversight`. Host deployment installs
+the independent `pg-oversight.timer`, which runs the due checks every minute.
+
+The `pg define --check` compatibility entry uses the absolute native binary
+from `PLANGRAPH_KEEPER_PARSER` or the local installation, with a 30-second deadline.
+The local installation supervises the preview. Set `PLANGRAPH_BIN` to the absolute
+path to the supervising CLI when it is installed elsewhere. A parser launch failure
+or expired deadline returns a single diagnostic and exit 2.

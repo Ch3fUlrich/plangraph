@@ -1,1 +1,1 @@
-- Publish six general skills with project fit guidance.
+- Publish six general skills with project fit guidance and add `plangraph skill fit` and `plangraph skill check` for versioned project references.

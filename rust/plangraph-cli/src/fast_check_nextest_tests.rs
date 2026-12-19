@@ -18,7 +18,7 @@ fn fast_checks_refuse_unsupported_harness_during_nextest_list() {
     let validate_inventory = |value: serde_json::Value| {
         let mut file = tempfile::tempfile().unwrap();
         write!(file, "{value}").unwrap();
-        validate(fixture.path(), file, OsStr::new("cargo"), None)
+        validate(fixture.path(), file, OsStr::new(env!("CARGO")), None)
     };
     let mut inventory = json!({"rust-suites":{"demo::custom":{"testcases":{}}}});
     assert!(validate_inventory(inventory.clone())
@@ -27,9 +27,12 @@ fn fast_checks_refuse_unsupported_harness_during_nextest_list() {
     inventory["rust-suites"]["demo::custom"]["testcases"]["fixture"] = json!({"ignored":false});
     assert!(validate_inventory(inventory).is_ok());
     let workflow = [".github/workflows/new.yml".to_owned()];
-    assert!(step_for("", &workflow).is_some());
-    assert!(step_for("rust=true\n", &[]).is_some());
-    assert!(step_for("rust=false\n", &["docs/guide.md".into()]).is_none());
+    let foreign = tempfile::tempdir().unwrap();
+    assert!(step_for(foreign.path(), "", &workflow).is_none());
+    assert!(step_for(foreign.path(), "rust=true", &workflow).is_none());
+    assert!(step_for(fixture.path(), "", &workflow).is_some());
+    assert!(step_for(fixture.path(), "rust=true\n", &[]).is_some());
+    assert!(step_for(fixture.path(), "rust=false\n", &["docs/guide.md".into()]).is_none());
 }
 
 /// Resolve Cargo member patterns and honor excluded packages.
@@ -58,7 +61,7 @@ fn fast_checks_list_custom_harnesses_in_glob_members() {
         json!({"rust-suites":{"demo::custom":{"testcases":{"case":{}}}}})
     )
     .unwrap();
-    validate(fixture.path(), inventory, OsStr::new("cargo"), None).unwrap();
+    validate(fixture.path(), inventory, OsStr::new(env!("CARGO")), None).unwrap();
 }
 
 /// The Linux-only parity exemption does not cover other harnesses or the Linux build.

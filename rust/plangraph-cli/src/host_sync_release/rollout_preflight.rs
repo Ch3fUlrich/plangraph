@@ -19,16 +19,7 @@ impl Cycle<'_> {
         if !local_available {
             return defer("another local rollout is running");
         }
-        let mut gh = Gh {
-            repo: config.github_repo.clone(),
-        };
-        self.step = "shared-state";
-        let shared = config.shared()?;
-        let (fleet_available, _fleet) = self.lock(&shared, "rollout")?;
-        if !fleet_available {
-            return defer("another fleet rollout is running");
-        }
-
+        let shared = config.shared_dir();
         self.step = "checkout";
         if git(repo, &["symbolic-ref", "--quiet", "HEAD"]).map_err(|e| e.to_string())?
             != "refs/heads/main"
@@ -38,6 +29,20 @@ impl Cycle<'_> {
         self.trace("OK checkout", format!("{} is on main", repo.display()));
         let pending = state.join("rollout-restore.json");
         self.recover(&pending, &shared)?;
+
+        self.step = "shared-state";
+        let shared = config.shared()?;
+        let (fleet_available, _fleet) = self.lock(&shared, "rollout")?;
+        if !fleet_available {
+            return defer("another fleet rollout is running");
+        }
+        let mut gh = Gh {
+            repo: config.github_repo.clone(),
+        };
+        if !self.dry_run {
+            self.step = "host-profile";
+            crate::host_sync::host_profile::observe_rollout(repo, self.home, &config.host);
+        }
         self.step = "fetch";
         self.sha = if self.dry_run {
             preview::remote_tip(repo)?
@@ -242,7 +247,14 @@ impl Cycle<'_> {
             return Ok(None);
         }
         self.step = "snapshot";
-        let mut snapshot = restore::Snapshot::start(&pending, config, self.home, &base, &self.sha)?;
+        let mut snapshot = restore::Snapshot::start(
+            &pending,
+            config,
+            self.home,
+            &base,
+            &self.sha,
+            &local_receipt,
+        )?;
         let release = self
             .activate(&mut snapshot, &failed_before, &bin, source)
             .inspect_err(|error| {

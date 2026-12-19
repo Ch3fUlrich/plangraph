@@ -268,6 +268,26 @@ mod nextest;
 #[path = "support/fast_check_replay.rs"]
 mod replay;
 
+#[cfg(unix)]
+#[path = "support/fast_check_remap.rs"]
+mod remap;
+
+/// The extracted fixture uses both the relocated binary and the relocated manifest.
+#[cfg(unix)]
+#[test]
+fn relocated_fast_check_uses_the_runner_paths() {
+    remap::check("relocated_fast_check_uses_the_runner_paths", |root| {
+        assert_eq!(
+            runtime_paths::plangraph_binary(),
+            root.join("archive-plangraph")
+        );
+        assert_eq!(
+            test_python::cargo_manifest::manifest_dir(),
+            root.join("rust/plangraph-cli")
+        );
+    });
+}
+
 #[test]
 fn fast_checks_scrubs_affected_tests_and_refuses_a_passing_base_replay() {
     let fixture = replay::Fixture::new();

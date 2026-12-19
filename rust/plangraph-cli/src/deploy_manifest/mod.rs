@@ -10,6 +10,7 @@ use serde::{Deserialize, Serialize};
 use std::collections::BTreeSet;
 use std::path::Path;
 
+pub(crate) mod claude_hooks;
 mod consumers;
 pub mod fleet;
 #[cfg(test)]

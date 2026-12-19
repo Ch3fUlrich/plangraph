@@ -1,0 +1,1 @@
+- Fetch Artificial Analysis models and effort variants into the route catalog, record benchmarks and observed pass rates by leg and effort, and summarize recorded utility rankings with `plangraph route-shadow --log`.

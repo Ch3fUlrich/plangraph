@@ -767,6 +767,7 @@ jobs:
               --test inbox_watermark \
               --test keeper_define_check --test keeper_priority_range --test host_link_bridge --test hand_run \
               --test inbox_watermark --test keeper_events --test keeper_storage_schema --test keeper_placement_report \
+              --test keeper_commit_map --test keeper_commit_remap \
               --archive-file "$RUNNER_TEMP/postgres-fixtures.tar.zst"
       - uses: actions/upload-artifact@v4
         with:

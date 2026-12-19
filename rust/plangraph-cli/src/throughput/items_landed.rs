@@ -7,7 +7,7 @@ use rusqlite::{params, OpenFlags};
 use std::{ops::Range, path::Path};
 
 /// Return the latest complete 24-hour sample and its distinct keeper keys.
-pub(crate) fn items_landed(
+pub fn items_landed(
     home: &Path,
     env: &Env,
     repo: &str,

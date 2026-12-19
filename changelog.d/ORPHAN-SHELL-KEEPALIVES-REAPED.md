@@ -1,0 +1,1 @@
+- The x64 Windows stall watchdog reports old orphaned shell keepalives and their working-set size, and stops idle keepalives when it can verify the command and project ownership. Its journal retains each scheduled count, including zero.

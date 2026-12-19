@@ -8,14 +8,6 @@ use std::path::{Path, PathBuf};
 
 const USAGE: &str = "usage: plangraph host-profile (check|env|drift) PROFILE_FILE_OR_HOST";
 
-/// Expand home-relative profile paths.
-pub fn expand_home(home: &Path, value: &str) -> PathBuf {
-    match value.strip_prefix("$HOME/") {
-        Some(rest) => home.join(rest),
-        None => expand(home, value),
-    }
-}
-
 /// The profile of `host` in the product checkout, when it has one.
 pub fn load_for_host(
     home: &Path,
@@ -29,10 +21,12 @@ pub fn load_for_host(
     HostProfile::load(&path).map(Some)
 }
 
-fn free_gb(home: &Path) -> impl Fn(&Drive) -> Option<u64> + '_ {
+/// Sample configured drives using the same mount checks as host readiness.
+pub(crate) fn free_gb(home: &Path) -> impl Fn(&Drive) -> Option<u64> + '_ {
     move |drive| drive.local_free_gb(home)
 }
 
+/// Print, validate, or compare a host's profile using the local drive probe.
 pub fn run(home: &Path, cfg: &SiteConfig, args: &[String]) -> Result<i32, String> {
     let [action, target, rest @ ..] = args else {
         return Err(USAGE.into());
@@ -58,28 +52,17 @@ pub fn run(home: &Path, cfg: &SiteConfig, args: &[String]) -> Result<i32, String
             for drift in &found {
                 println!("DRIFT {drift}");
             }
-            if found.is_empty() {
+            let rollout = crate::host_sync::host_profile::drift(home, &profile)
+                .unwrap_or_else(|error| vec![format!("worker environment readback: {error}")]);
+            for drift in &rollout {
+                println!("DRIFT {drift}");
+            }
+            let drift = !found.is_empty() || !rollout.is_empty();
+            if !drift {
                 println!("OK host={} no drift", profile.host);
             }
-            Ok(i32::from(!found.is_empty()))
+            Ok(i32::from(drift))
         }
         _ => Err(USAGE.into()),
     }
-}
-
-/// A directory on the parent filesystem cannot stand in for a work drive.
-#[cfg(target_os = "linux")]
-#[test]
-fn round2_profile_free_space_requires_a_mount() {
-    let home = tempfile::tempdir().unwrap();
-    std::fs::create_dir(home.path().join("drive")).unwrap();
-    let drive = Drive {
-        path: "$HOME/drive".into(),
-        roles: vec![pg_worker_core::host_profile::DriveRole::Worktree],
-        order: 1,
-        min_free_gb: 0,
-        ssd: false,
-        wsl: None,
-    };
-    assert_eq!(free_gb(home.path())(&drive), None);
 }

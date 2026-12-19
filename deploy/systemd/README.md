@@ -46,7 +46,9 @@ unverified host.
 | File | Role | Host |
 | --- | --- | --- |
 | pg-snapshot-pull.service | reader-host local plan copy refresh every 5 min | reader host |
+| pg-snapshot-pull-health.service | journal alert when a failed pull leaves a missing or stale local copy | reader host |
 | pg-snapshot-pull.timer | timer driving pg-snapshot-pull.service every 5 min | reader host |
+| og-memory-copy.service + .timer | Refreshes the private Omnigraph outage copy every 15 min. Check age with `og-memory doctor`. | Linux hosts with Omnigraph configured |
 | pg-host-link.service + .timer | Tailscale link to the coordinator | worker host |
 | pg-host-ssh-link@.service + @.timer | SSH link and outage evidence for each configured worker | coordinator |
 | pg-ci-watch.service + .timer | Rust CI failure scan and keeper fix tasks every 5 min; see [CI watch](../../docs/ci-watch.md) | CI watcher host |
@@ -62,10 +64,10 @@ unverified host.
 | plangraph-projector.service | continuous projector run loop (30 s poll): attempts reach the keeper | keeper host |
 | plangraph-projector-reconcile.service | one nightly run: reconcile open Temporal workflows vs keeper state | keeper host |
 | plangraph-projector-reconcile.timer | nightly timer (03:30) starting the reconcile service | keeper host |
-| plangraph-oversight-check.service + .timer | oversight check (digest files + projector_alarms) every 30 min | keeper host |
+| plangraph-oversight-check.service + .timer | Keeper digest and `projector_alarms` every 30 min, after host oversight | keeper host |
 | pg-oversight.service + .timer | Host findings and inbox heartbeat every minute | hosts with the timer installed |
 | plangraph-quota-alarms.service + .timer | quota 50/75/90 % alarms from the gateway quota_snapshots to routing every 15 min (read-only; require `QUOTA_SNAPSHOT_DB` in `~/.config/plangraph/quota-alarms.env` to a read-only mount or copy of the gateway sqlite so no docker group is needed; the service fails if this setting is missing; `systemctl --user enable --now plangraph-quota-alarms.timer` on the gateway host after copying both files) | gateway host |
-| plangraph-review-probe.service + .timer | probe every routed review leg (`REVIEW_ORDER`) with a tiny OK prompt every 15 min (31 min maximum per run), booking down legs that fail and emitting a one-time `missing_manage_key` alert via `pg-spawnd check-manage-key` | spawner host |
+| plangraph-review-probe.service + .timer | probe every routed review leg in catalog rank order with a tiny OK prompt every 15 min (31 min maximum per run), booking down legs that fail and emitting a one-time `missing_manage_key` alert via `pg-spawnd check-manage-key` | spawner host |
 | plangraph-render.service | one tick: follow the gated head, render the static page, check the stamp | render host |
 | plangraph-render.timer | timer driving plangraph-render.service every 5 min | render host |
 | pg-wsl-cache-guard.service + .timer | sample Windows free physical memory every three minutes and reclaim WSL page cache below the configured floor | WSL worker, system units |
@@ -206,8 +208,7 @@ Keeper backup profile before the controller cycle. The controller reads the
 producer's receipt under its shared release lock and verifies the exact
 activated SHA, release inputs and executable checksums. An absent or older
 receipt permits a local build. An unreadable source or corrupt matching
-release stops the cycle. The controller copies artifacts without invoking
-Cargo when the receipt matches.
+release stops the cycle. The controller copies binaries from a matching receipt.
 
 Only the exact main tip with green required checks can roll out. The canary
 publishes a shared receipt after health passes. Each failed binary, Keeper
@@ -227,6 +228,16 @@ A Keeper schema change holds the release
 before activation. The rollout test exercises that hold with an executable Keeper
 migration registry. Read each host’s failures with
 `plangraph oversight inbox --role attended-impl`.
+
+A failed activation restores the previous checkout and captured artifacts.
+Recovery retires a journal with an exact good receipt. When it cannot verify
+publication through the recorded path or legacy policy, it restores the prior release.
+
+Each cycle also applies the matching `configuration/hosts/<host>.toml` to
+the worker service environment. The profile rollout verifies active service
+processes after restarting units with stale values. Profile findings have
+their own oversight entry so a healthy binary activation can proceed while
+an operator investigates a missing drive or an environment mismatch.
 
 #### Clearing a rollout marker
 
@@ -252,9 +263,40 @@ The timer reports a verified cycle as `at <main> installed <release>`. If main
 advances during activation, the cycle exits nonzero and reports the newer tip.
 The host keeps the healthy activation and its receipt for the revision it installed.
 
+The rollout policy can register additional source checkouts in `checkout_mirrors`,
+keyed by the name shown in the timer digest. Each entry needs an absolute `root`
+accessible to the host running the timer. For a Windows-native checkout reached
+from WSL, use its mounted root and set `git` to the absolute path of Windows
+`git.exe`. Other mirrors can omit `git` to use the host's default Git executable.
+Each clean `main` mirror advances to the same approved revision when its
+`origin/main` agrees. `CHECKOUT` lines report the prior number of commits behind.
+A dirty or detached mirror keeps its checkout and reports its distance.
+`host-sync --check-release` on the primary checkout reads the local
+`host-sync.json` policy and fails if a listed mirror differs from the primary
+tracking tip. It reads the existing Git refs without fetching.
+The timer looks for other checkouts of the same origin directly under each
+mirror's parent and any absolute directories listed in `checkout_search_dirs`.
+It logs each unregistered path once using a marker in the host's state.
+A mirror failure is reported in the host-sync inbox and retried on the next cycle.
+The cycle still attempts every other mirror and retains the primary activation.
+The timer verifies the primary checkout's tracking tip after the mirror work
+before reporting the whole cycle current.
+
+Host sync reads the candidate's `.claude/settings.json` and deploy manifest
+before moving main. It copies the hooks when the verified build-host receipt
+covers them all and builds them locally from the pinned candidate otherwise.
+It installs them at their manifest paths before advancing the checkout.
+`--install-release` also installs the hooks for the supplied checkout, and
+`--check-release` checks their executability.
+Declare every command hook's destination in the manifest for all roles.
+Use a literal executable path or the `sh -c '…; exec "$1" MODE' _ "$HOME/…"`
+form in the settings so host sync can resolve the path without executing the hook.
 
 After fast-forwarding the main checkout, run `host-sync --install-release REPO`
-with the host's shared `CARGO_TARGET_DIR` in the environment. On the first
+with the host's shared `CARGO_TARGET_DIR` in the environment. If activation
+fails while refreshing the registry projections, the release install log
+includes the [registry field diagnostic](../../docs/fleet-sync.md).
+On the first
 rollout, build the entry point with
 `cargo build --manifest-path REPO/rust/Cargo.toml --release -p plangraph-cli --bin host-sync`.
 The manual installer publishes
@@ -304,6 +346,8 @@ step when no policy is installed.
 
 An authorized release install also writes a JSON receipt alongside the tree
 stamp with the build commit and the SHA-256 digest of every published binary.
+On Unix, the installer sets executable permissions on the staged file before
+replacing the installed binary.
 Run `plangraph host-sync --check-release REPO FULL_HEAD` on the target host
 to check the pinned checkout and installed files in one read-only invocation. Use
 `--with-keeper-backup` for the optional keeper release. The check reads the
@@ -314,7 +358,7 @@ the authorized installer to build and republish the expected files. For live
 evidence, also record the configured unit and run the deployment smoke check.
 
 
-On disk-hygiene workers, run `host-sync --install-env disk-hygiene` to create
+On disk-hygiene workers, run `plangraph host-sync --install-env disk-hygiene` to create
 `~/.config/plangraph/disk-hygiene-service.env` with the checkout at
 `~/code/plangraph`, its `.claude/worktrees` directory and
 `~/.config/plangraph/pins.json`. The pins producer must publish that file
@@ -328,13 +372,20 @@ disk-specific files. Configure `PLANGRAPH_BUILD_MOUNTS` in the per-worker
 See [disk admission and build mounts](../../docs/operations/spawner-disk-admission.md)
 for filesystem requirements and rollout checks.
 
-On the WSL worker, an operator installs the trusted release artifact at
-`/usr/local/bin/pg-spawnd` with `install -o root -g root -m 0755`, then runs
-`host-sync --install-wsl-guard POLICY HOST` as root. The installer checks
-that executable and writes the system units and the memory floor if the
-floor file is absent. The policy's default floor is 20480 MiB. Include
-retirement of the temporary WSL cache timer after replacement verification
-and check for overlap with existing disk cleanup timers in the deploy ask.
+On the WSL worker, preview the system install with
+`plangraph host-sync --install-wsl-guard POLICY HOST --dry-run`. The plan
+lists the unit and environment paths and reports whether the root executable
+is ready. From the account that installed the release, an operator runs
+`sudo install -o root -g root -m 0755 "$HOME/.local/bin/pg-spawnd" /usr/local/bin/pg-spawnd`,
+then runs
+`sudo "$HOME/.local/bin/plangraph" host-sync --install-wsl-guard POLICY HOST`. The installer
+checks the executable, installs the units and writes the memory floor if its
+file is absent. The policy's default floor is 20480 MiB.
+
+After verifying the new system timer, retire the temporary user timer in the
+same deploy with `systemctl --user disable --now plangraph-ws-cache-guard.timer`
+on the host where it ran. Check `plangraph-disk-clean.timer` for overlapping
+cleanup roots before enabling the disk hygiene timer.
 
 
 On the keeper host, include `--with-keeper-backup` in the release install and
@@ -383,7 +434,8 @@ previous checkout. A schema change requires the protected migration command.
 
 ## Switching a feeder from shadow to live
 
-Use the shadow report to review placements and coverage on the host.
+Scheduled ticks run `plangraph feed --once --dry-run --record-shadow --live-facts` to
+record placement decisions. Use the shadow report to review placements and host coverage.
 After a healthy readback and rollout approval, add this user service drop-in
 to switch the existing timer to live ticks.
 

@@ -122,7 +122,7 @@ setting produces a `disk_low` refusal that names the receiving host.
 `PG_TOKEN_FILE` and `PYTHONPATH` from the profile; a relative `--file` argument is made
 absolute from the caller's directory first. Exit 124 on timeout.
 For `define --check`, the role profile supplies the same URL, token file and
-timeout to the native preview command. The preview resolves definition files
+timeout to the preview command in the running Plangraph binary. The preview resolves definition files
 against the caller's directory, and it supports JSON output and unambiguous
 option abbreviations even when the configured checkout predates previews.
 
@@ -131,6 +131,8 @@ role holds with lease state (`EXPIRED`), `LAPSED` claims the card lists that the
 does not, the project's ready list, open operator tasks for `routing`, and per tree the
 branch, ahead/behind `--base`, dirty count and commits since `--since`. `--job` adds the
 watcher outcomes of `plangraph resume-digest JOB`.
+Each Git tree shows the tracked Python line counts for the committed tip and
+the previous UTC day's closing revision when available.
 
 `doctor site` walks every `site_check.dirs` entry to its depth, skips directories that hold
 a `.git` entry (checkout copies), and reports each executable or script that is not
@@ -193,3 +195,9 @@ the commit hook, and `PG_WRITER_LANGUAGE_REFUSAL`, the path to
 `lab-tmp/language-refusal.json` under the run directory. The file lives in the
 jail's writable scratch directory so the hook can report a Python freeze
 refusal to the supervisor.
+
+When the destination host profile has worktree drives, `host-run` uses
+`plangraph work-root` to select the project's `runs` directory. It uses the
+shared linked checkout lifecycle, reports cleanup failures with the command
+result, and updates the checkout row when the work-copy registry is configured.
+`work_dir` supplies the checkout location for hosts without worktree drives.

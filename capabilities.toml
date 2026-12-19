@@ -16,12 +16,6 @@ documentation = "docs/TESTING.md#postgresql-selection"
 ["plangraph windows-ci-commands"]
 documentation = "docs/ci-gate.md#changed-test-replay-for-the-legacy-python-batch-builder"
 
-["plangraph windows-watchdog-render"]
-documentation = "docs/stall-watchdog.md#orphaned-shell-keepalives-on-windows"
-
-["plangraph windows-watchdog-install"]
-documentation = "docs/stall-watchdog.md#orphaned-shell-keepalives-on-windows"
-
 ["plangraph keeper define --check"]
 documentation = "docs/KEEPER.md#cli-pg"
 
@@ -165,3 +159,63 @@ documentation = "docs/operations/oversight-inbox.md"
 
 ["plangraph oversight baseline --accept"]
 documentation = "docs/operations/oversight-inbox.md"
+
+["plangraph spec start"]
+documentation = "docs/spec-tools.md#start-from-a-plan"
+
+["plangraph spec render"]
+documentation = "docs/spec-tools.md#validate-and-render"
+
+["plangraph launch"]
+documentation = "docs/operations/spawner-writer-launch.md#launch-a-prepared-plan-order-part"
+
+["plangraph spawn-writer"]
+documentation = "docs/operations/spawner-writer-launch.md"
+
+["plangraph windows-watchdog-render"]
+documentation = "docs/stall-watchdog.md#orphaned-shell-keepalives-on-windows"
+
+["plangraph windows-watchdog-install"]
+documentation = "docs/stall-watchdog.md#orphaned-shell-keepalives-on-windows"
+
+["plangraph setup apply --component plangraph-oversight-check"]
+documentation = "docs/setup.md#keeper-oversight-timer"
+
+["plangraph genconfig"]
+documentation = "docs/fleet-sync.md"
+
+["pg-spawnd genconfig"]
+documentation = "docs/fleet-sync.md"
+
+["plangraph bench-fetch"]
+documentation = "docs/routing.md#benchmark-cells-and-the-utility-shadow"
+
+["plangraph work-root"]
+documentation = "docs/host-tools.md#host-work-root"
+
+["plangraph fast-checks"]
+documentation = "docs/TESTING.md#workspace-test-inventory"
+
+["plangraph skill fit"]
+documentation = "docs/general-skills.md"
+
+["plangraph skill check"]
+documentation = "docs/general-skills.md"
+
+["plangraph keeper commit-map"]
+documentation = "docs/KEEPER.md#audit-a-git-history-rewrite"
+
+["pg define --check"]
+documentation = "docs/setup.md#keeper-oversight-timer"
+
+["plangraph keeper commit-remap"]
+documentation = "docs/keeper-postgres.md#rehearse-a-history-rewrite"
+
+["plangraph snapshot-health"]
+documentation = "docs/SNAPSHOT-SERVE-PATH.md"
+
+["plangraph oversight-check"]
+documentation = "docs/setup.md#keeper-oversight-timer"
+
+["plangraph host-sync --install-host-profile"]
+documentation = "docs/host-tools.md#worker-environment-from-host-profiles"

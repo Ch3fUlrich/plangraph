@@ -11,8 +11,14 @@ use std::{
 mod false_alarm;
 #[path = "host_sync_rollout/first_cycle.rs"]
 mod first_cycle;
+#[path = "host_sync_rollout/hooks.rs"]
+mod hooks;
 #[path = "../../test_support/keeper_schema.rs"]
 mod keeper_schema_fixture;
+#[path = "host_sync_rollout/mirror_drift.rs"]
+mod mirror_drift;
+#[path = "host_sync_rollout/recovery.rs"]
+mod recovery;
 #[path = "host_sync_rollout/review.rs"]
 mod review;
 
@@ -202,6 +208,73 @@ fi
         assert!(result.status.success(), "{result:?}");
         String::from_utf8(result.stdout).unwrap().trim().into()
     }
+}
+
+/// A timer cycle advances registered checkouts independently and reports drift in its output.
+#[test]
+fn rollout_advances_registered_checkouts_and_reports_drift() {
+    let fixture = Fixture::new();
+    fixture.checks(Some("success"));
+    let origin = fixture.temp.path().join("origin");
+    let checkout = |name| {
+        Fixture::git_at(
+            fixture.temp.path(),
+            &["clone", "-q", origin.to_str().unwrap(), name],
+        );
+        let root = fixture.temp.path().join(name);
+        Fixture::git_at(&root, &["reset", "--keep", &fixture.base]);
+        root
+    };
+    let dirty = checkout("dirty-mirror");
+    let windows = checkout("windows-mirror");
+    let native_git = fixture.tools.join("native-git");
+    write_executable(
+        &native_git,
+        "#!/bin/sh\n: > \"$HOME/native-git-used\"\nexec /usr/bin/git \"$@\"\n",
+    );
+    fs::write(dirty.join("rust/source"), "local edit").unwrap();
+    let mut config: Value = serde_json::from_slice(&fs::read(&fixture.config).unwrap()).unwrap();
+    config["checkout_mirrors"] = json!({
+        "dirty": {"root": dirty},
+        "windows-native": {"root": windows, "git": native_git}
+    });
+    fs::write(&fixture.config, config.to_string()).unwrap();
+
+    let output = fixture.run();
+    assert_eq!(output.status.code(), Some(1), "{output:?}");
+    assert!(fixture.home.join("native-git-used").is_file());
+    assert_eq!(
+        Fixture::git_at(&fixture.repo, &["rev-parse", "HEAD"]),
+        fixture.tip
+    );
+    assert_eq!(
+        Fixture::git_at(&windows, &["rev-parse", "HEAD"]),
+        fixture.tip
+    );
+    assert_eq!(
+        Fixture::git_at(&dirty, &["rev-parse", "HEAD"]),
+        fixture.base
+    );
+    let digest = String::from_utf8(output.stdout).unwrap();
+    assert!(
+        digest.contains("CHECKOUT windows-native advanced behind=1"),
+        "{digest}"
+    );
+    assert!(String::from_utf8_lossy(&output.stderr).contains("dirty: tracked local changes"));
+
+    Fixture::git_at(&dirty, &["restore", "rust/source"]);
+    let repaired = fixture.run();
+    assert!(repaired.status.success(), "{repaired:?}");
+    assert_eq!(Fixture::git_at(&dirty, &["rev-parse", "HEAD"]), fixture.tip);
+    let digest = String::from_utf8(repaired.stdout).unwrap();
+    assert!(
+        digest.contains("CHECKOUT dirty advanced behind=1"),
+        "{digest}"
+    );
+    assert!(
+        digest.contains("CHECKOUT windows-native current behind=0"),
+        "{digest}"
+    );
 }
 
 /// Reconciliation continues past ten full pages before adopting or retrying the revert.

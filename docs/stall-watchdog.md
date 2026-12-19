@@ -91,6 +91,8 @@ interval. After 300 seconds a proven running job is cancelled through the normal
 spawner cancellation path with reason `stuck_watch_idle_tree`. Log silence alone
 does not authorize this cancellation: a buffered seat with an outbound connection
 is not idle. The legacy log probe remains diagnostic in the production tick.
+The cancellation caller reads the Rust review-cleanup ownership decision
+from stdout before deciding whether to cancel the cleanup task.
 
 The motivating dell reviews on 11-06 (run-713f07d9, run-511c0ebc, run-576c669b,
 run-9aeb4877) wrote 55–80 byte banners and then waited until the 1500-second review
@@ -140,8 +142,6 @@ Completed runs without an item still deliver to the parent Inbox; their
 `keeper.delivered` marker records `not-applicable: no item` because the item-event
 API has no target. This holds whether keeper transport is configured or absent.
 
-### Windows watchdog scope
-
 The scheduled Windows watchdog runs the stall tick. The Windows work-copy
 reaper requires readable working directories for processes in its session.
 When that evidence is incomplete, it retains the checkout and records the reason.
@@ -152,9 +152,10 @@ The x64 Windows task also runs `plangraph orphan-keepalives --apply` after its s
 `plangraph windows-watchdog-install CHECKOUT PYTHON` reads the checkout template,
 registers the UTF-16 task, and pins the installer executable or the path in
 `PLANGRAPH_BIN`. Pass `DESTINATION disabled` to write the task XML in a specific directory
-and leave the task disabled. The Windows bootstrap invokes the installer through the watchdog CLI. A bare
-`PLANGRAPH_BIN` command resolves on PATH. A failed task registration reports
-both diagnostic streams.
+and leave the task disabled. The Windows bootstrap uses the watchdog CLI and
+builds the installer from the checkout if needed. A bare `PLANGRAPH_BIN`
+command resolves on PATH. A failed task registration reports both diagnostic
+streams.
 `windows-watchdog-render CHECKOUT PYTHON OUTPUT` writes the XML for inspection.
 The renderer escapes supplied paths for XML. The two actions share a
 two-minute execution limit. The command checks for exact `tail -f /dev/null`

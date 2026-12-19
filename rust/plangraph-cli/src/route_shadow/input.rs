@@ -11,7 +11,7 @@ use std::{
 const COST_WEIGHT: f64 = 10.0;
 
 #[derive(Debug, Deserialize)]
-pub(super) struct Attempt {
+pub(crate) struct Attempt {
     pub attempt_id: String,
     pub card_key: Option<String>,
     pub role: String,
@@ -28,7 +28,7 @@ pub(super) struct Attempt {
 }
 
 #[derive(Debug, Deserialize)]
-pub(super) struct Route {
+pub(crate) struct Route {
     pub eligible_n: usize,
     pub pin: bool,
     pub top5: Vec<Candidate>,
@@ -36,13 +36,13 @@ pub(super) struct Route {
 }
 
 #[derive(Debug, Deserialize)]
-pub(super) struct Candidate {
+pub(crate) struct Candidate {
     pub leg: String,
     pub effort: Option<String>,
 }
 
 #[derive(Debug, Deserialize)]
-pub(super) struct Baselines {
+pub(crate) struct Baselines {
     pub static_v0: Option<String>,
 }
 
@@ -65,17 +65,28 @@ struct Telemetry {
     rows: Vec<Attempt>,
 }
 
-pub(super) fn attempts(
+/// Read attempts for consumers that do not use evidence verification.
+pub(crate) fn raw_attempts(
     env: &BTreeMap<String, String>,
     file: Option<&Path>,
     since: DateTime<Utc>,
     now: DateTime<Utc>,
-) -> Result<(Vec<Attempt>, usize), String> {
+) -> Result<Vec<Attempt>, String> {
+    load_attempts(env, file, since, now).map(|(rows, _)| rows)
+}
+
+/// Share the telemetry query and retain the client for callers needing evidence.
+fn load_attempts(
+    env: &BTreeMap<String, String>,
+    file: Option<&Path>,
+    since: DateTime<Utc>,
+    now: DateTime<Utc>,
+) -> Result<(Vec<Attempt>, Option<Client>), String> {
     if let Some(file) = file {
         let stream = File::open(file).map_err(|_| "cannot open attempt export")?;
         let rows = serde_json::from_reader(std::io::BufReader::new(stream))
             .map_err(|_| "invalid attempt export")?;
-        return Ok((rows, 0));
+        return Ok((rows, None));
     }
 
     let client = if env.contains_key("PG_TELEMETRY_TOKEN_FILE") {
@@ -85,7 +96,7 @@ pub(super) fn attempts(
     };
     // Keeper accepts durations. Allow for clock differences before applying the UTC cutoff locally.
     let seconds = (now - since).num_seconds() + 60;
-    let Telemetry { mut rows } = client
+    let Telemetry { rows } = client
         .get::<Telemetry>(&format!("v1/attempts?scope=telemetry&since={seconds}"))
         .map_err(|error| {
             if error == "keeper returned HTTP 403" {
@@ -94,6 +105,20 @@ pub(super) fn attempts(
                 error
             }
         })?;
+    Ok((rows, Some(client)))
+}
+
+/// Add Keeper evidence to attempts used by shadow evaluation.
+pub(crate) fn attempts(
+    env: &BTreeMap<String, String>,
+    file: Option<&Path>,
+    since: DateTime<Utc>,
+    now: DateTime<Utc>,
+) -> Result<(Vec<Attempt>, usize), String> {
+    let (mut rows, client) = load_attempts(env, file, since, now)?;
+    let Some(client) = client else {
+        return Ok((rows, 0));
+    };
     let cards: BTreeSet<_> = rows
         .iter()
         .filter(|row| {

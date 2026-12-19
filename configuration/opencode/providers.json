@@ -9,6 +9,7 @@
     "opencode-go": {
       "models": {
         "glm-5.3-flash": {"modelID": "glm-5.3-flash", "disabled": true},
+        "kimi-k3.1-pro": {"modelID": "kimi-k3.1-pro", "limit": {"context": 131072, "output": 16384}},
         "muse-ember-1.1-free": {"modelID": "muse-ember-1.1-free", "settings": {"reasoningEffort": "max"}},
         "subq-savant-1.4-free": {"modelID": "subq-savant-1.4-free", "settings": {"reasoningEffort": "max"}}
       }

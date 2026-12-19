@@ -131,7 +131,9 @@ the review checkout. The review environment drops `PYTHONHOME`,
 ### Standalone agy permissions
 
 Standalone agy uses the client's normal permissions. Models with an explicit
-review profile still use plan mode and its configured tool permissions. Every other
+review profile still use plan mode and its configured tool permissions. The standalone
+client uses the Rust routing policy to select that profile and clears inherited prompt
+environment variables before building the command. Every other
 standalone review leg passes the same session-only read allow list (`--settings`)
 without plan mode, because headless agy denies a tool without an allow rule and answers
 nothing. Standalone implementation and research sessions use workspace edit mode

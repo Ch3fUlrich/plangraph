@@ -46,7 +46,7 @@ fn define_check_normalizes_the_definition_envelope_in_rust() {
                                      "under":"demo:GOAL","review_tier":"high"}]);
     let file = serde_json::json!({"parent":"demo:GOAL",
                                  "items":[{"project":"demo","id":"VALID"}]});
-    for mut cli in [native_cli(), native_json_cli()] {
+    for mut cli in [native_cli(), native_json_cli(), pg_json_cli()] {
         cli.args(["--tier", "high"]);
         let (output, writes) = preview_batch(
             cli,
@@ -80,6 +80,21 @@ fn native_json_define_check_uses_the_guarded_preview() {
     assert_eq!(checked.stdout, b"{\"checked\":[\"demo:VALID\"]}\n");
 }
 
+/// The compatibility entry preserves JSON output and the preview request guard.
+#[test]
+fn pg_define_check_uses_the_guarded_preview() {
+    let (refused, writes) = preview_against(pg_json_cli(), false, "");
+    assert_eq!(writes, 0);
+    assert_eq!(refused.status.code(), Some(2));
+    assert!(
+        String::from_utf8_lossy(&refused.stderr).contains("does not support definition previews")
+    );
+    let (checked, writes) = preview_against(pg_json_cli(), true, r#"{"checked":["demo:VALID"]}"#);
+    assert_eq!(writes, 0);
+    assert!(checked.status.success(), "{:?}", checked.stderr);
+    assert_eq!(checked.stdout, b"{\"checked\":[\"demo:VALID\"]}\n");
+}
+
 /// Without the native preview binary, the compatibility command refuses before sending a write.
 #[test]
 fn pg_define_check_refuses_without_a_native_parser() {
@@ -87,6 +102,7 @@ fn pg_define_check_refuses_without_a_native_parser() {
     let definitions = fixture.path().join("items.json");
     std::fs::write(&definitions, r#"[{"project":"demo","id":"VALID"}]"#).unwrap();
     let output = test_python::command()
+        .env_remove("PLANGRAPH_BIN")
         .env("PLANGRAPH_KEEPER_PARSER", fixture.path().join("missing"))
         .args([
             "-c",
@@ -142,9 +158,98 @@ fn pg_define_check_refuses_bad_definitions_without_a_traceback() {
 fn pg_cli() -> Command {
     let mut command = test_python::command();
     command
+        .env_remove("PLANGRAPH_BIN")
         .args(["-m", "plangraph.keeper.cli", "define"])
         .env("PLANGRAPH_KEEPER_PARSER", env!("CARGO_BIN_EXE_plangraph"));
     command
+}
+
+/// The compatibility entry forwards through the installed native supervisor.
+#[test]
+fn pg_define_check_bypasses_path_wrappers() {
+    let fixture = tempfile::tempdir().unwrap();
+    let source = fixture.path().join("parser.rs");
+    let parser = fixture
+        .path()
+        .join(format!("preview-parser{}", std::env::consts::EXE_SUFFIX));
+    std::fs::write(
+        &source,
+        r#"fn main() {
+    for arg in std::env::args().skip(1) {
+        println!("{arg}");
+    }
+    std::process::exit(2);
+}"#,
+    )
+    .unwrap();
+    let rustc = std::env::var_os("RUSTC").unwrap_or_else(|| "rustc".into());
+    let compiled = Command::new(rustc)
+        .arg(&source)
+        .arg("-o")
+        .arg(&parser)
+        .output()
+        .unwrap();
+    assert!(compiled.status.success(), "{compiled:?}");
+
+    let output = pg_json_cli()
+        .env("PATH", fixture.path())
+        .env("PLANGRAPH_KEEPER_PARSER", parser)
+        .args([
+            "--check",
+            "--file=fixture.json",
+            "--tier=high",
+            "--url=http://127.0.0.1:1",
+        ])
+        .output()
+        .unwrap();
+    assert_eq!(output.status.code(), Some(2), "{output:?}");
+    assert!(output.stderr.is_empty(), "{output:?}");
+    let args: Vec<_> = std::str::from_utf8(&output.stdout)
+        .unwrap()
+        .lines()
+        .collect();
+    assert_eq!(
+        args,
+        [
+            "keeper",
+            "define",
+            "--check",
+            "--file=fixture.json",
+            "--tier=high",
+            "--url=http://127.0.0.1:1",
+            "--json",
+        ]
+    );
+}
+/// A missing or relative parser is a usage refusal at the Python compatibility entry point.
+#[test]
+fn pg_define_check_refuses_unavailable_parser() {
+    let home = tempfile::tempdir().unwrap();
+    let missing = home.path().join("missing-parser");
+    for parser in [
+        None,
+        Some(missing.as_path()),
+        Some(std::path::Path::new("relative-parser")),
+    ] {
+        let mut cli = pg_json_cli();
+        cli.env("HOME", home.path())
+            .env("USERPROFILE", home.path())
+            .env("PATH", "")
+            .env_remove("PG_KEEPER_POLICY_BIN")
+            .args(["--check", "--file", "unused.json"]);
+        match parser {
+            Some(path) => cli.env("PLANGRAPH_KEEPER_PARSER", path),
+            None => cli
+                .env_remove("PLANGRAPH_KEEPER_PARSER")
+                .env_remove("PLANGRAPH_BIN"),
+        };
+        let output = cli.output().unwrap();
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        assert_eq!(output.status.code(), Some(2), "{stderr}");
+        assert_eq!(stderr.lines().count(), 1, "{stderr}");
+        assert!(stderr.contains("keeper preview"), "{stderr}");
+        assert!(output.stdout.is_empty());
+    }
 }
 
 /// Invoke the compiled standalone definition check.
@@ -158,6 +263,15 @@ fn native_cli() -> Command {
 fn native_json_cli() -> Command {
     let mut command = native_cli();
     command.arg("--json");
+    command
+}
+
+/// Invoke the Python entry point with JSON output.
+fn pg_json_cli() -> Command {
+    let mut command = pg_cli();
+    command
+        .env("PLANGRAPH_BIN", env!("CARGO_BIN_EXE_plangraph"))
+        .arg("--json");
     command
 }
 
@@ -267,6 +381,8 @@ fn define_check_reports_batch_errors_without_creating_items_or_events() {
         return;
     };
     assert!(test_python::use_cargo_binary(&mut command, "plangraph"));
+    command.env("PLANGRAPH_BIN", env!("CARGO_BIN_EXE_plangraph"));
+    command.env("PLANGRAPH_KEEPER_PARSER", env!("CARGO_BIN_EXE_plangraph"));
     let output = command
         .args([CASE, env!("CARGO_BIN_EXE_plangraph")])
         .output()

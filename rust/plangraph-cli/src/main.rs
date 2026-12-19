@@ -1,4 +1,9 @@
+mod bootstrap_memory_copy;
 mod router_liveness;
+mod skill_fit;
+mod snapshot_health;
+mod work_root;
+mod writer_launch;
 
 use plangraph_cli::{base_fresh, env, feeder, setup};
 use std::path::PathBuf;
@@ -9,8 +14,36 @@ mod port_commands;
 fn main() {
     std::process::exit(run());
 }
+/// Dispatch the installed CLI and return the selected command's exit status.
 fn run() -> i32 {
+    let mut native_args = std::env::args_os().skip(1);
+    if native_args.next().as_deref() == Some(std::ffi::OsStr::new("genconfig")) {
+        return pg_worker_core::host_projection_cli::run(native_args);
+    }
     let args: Vec<String> = std::env::args().skip(1).collect();
+    if let [keeper, define, compat, flags @ ..] = args.as_slice() {
+        if keeper == "keeper" && define == "define" && compat == "--compat-preview" {
+            return plangraph_cli::keeper_define::run_compat(flags);
+        }
+    }
+    if args.first().is_some_and(|arg| arg == "launch") {
+        return plangraph_cli::plan_order_launch::run(&args[1..]);
+    }
+    if args.first().map(String::as_str) == Some("spawn-writer") {
+        return writer_launch::run(&args[1..]);
+    }
+    if args.first().map(String::as_str) == Some("skill") {
+        return skill_fit::run(&args[1..]);
+    }
+    if args.first().is_some_and(|arg| arg == "work-root") {
+        return plangraph_cli::site::observe_command("work-root", || work_root::run(&args[1..]));
+    }
+    if args
+        .first()
+        .is_some_and(|command| command == "bootstrap-memory-copy")
+    {
+        return bootstrap_memory_copy::run(&args[1..]);
+    }
     if args.first().is_some_and(|arg| arg == "affected-test-run") {
         return plangraph_cli::affected_test_run::run();
     }
@@ -25,6 +58,9 @@ fn run() -> i32 {
     }
     if args.first().map(String::as_str) == Some("flow-snapshot") {
         return plangraph_cli::flow_snapshot::cli(&args[1..]);
+    }
+    if args.first().map(String::as_str) == Some("snapshot-health") {
+        return snapshot_health::run(&args[1..]);
     }
     if args.first().map(String::as_str) == Some("handoff-form") {
         return plangraph_cli::handoff_form::run(&args[1..]);
@@ -61,6 +97,9 @@ fn run() -> i32 {
     }
     if args.first().map(String::as_str) == Some("batch-size") {
         return plangraph_cli::batch_size::run(&args[1..]);
+    }
+    if args.first().map(String::as_str) == Some("bench-fetch") {
+        return plangraph_cli::bench_fetch::cli(&args[1..]);
     }
     if args.first().map(String::as_str) == Some("route-shadow") {
         return plangraph_cli::route_shadow::cli(&args[1..]);
@@ -220,6 +259,37 @@ fn run() -> i32 {
             return 2;
         }
     };
+    #[cfg(unix)]
+    if matches!(args.as_slice(), [keeper, command, ..] if keeper == "keeper" && command == "commit-remap")
+    {
+        return match plangraph_cli::keeper_commit_remap::run(&effective, &args[2..]) {
+            Ok(report) => {
+                println!("{report}");
+                0
+            }
+            Err(error) => {
+                eprintln!("keeper commit-remap: {error}");
+                2
+            }
+        };
+    }
+    #[cfg(unix)]
+    if matches!(args.as_slice(), [keeper, command, ..] if keeper == "keeper" && command == "commit-map")
+    {
+        return match plangraph_cli::keeper_commit_map::cli(&effective, &args[2..]) {
+            Ok(report) => {
+                println!("{report}");
+                0
+            }
+            Err(error) => {
+                eprintln!("{error}");
+                2
+            }
+        };
+    }
+    if args.first().is_some_and(|arg| arg == "spec") {
+        return plangraph_cli::spec::run(&effective, &args[1..]);
+    }
     if matches!(args.as_slice(), [keeper, define, ..] if keeper == "keeper" && define == "define") {
         return plangraph_cli::keeper_define::run(&effective, &args[2..]);
     }
@@ -264,6 +334,9 @@ fn run() -> i32 {
     }
     if args.first().is_some_and(|s| s == "baseline") {
         return plangraph_cli::baseline::run(&effective, &args[1..]);
+    }
+    if matches!(args.as_slice(), [verb] if verb == "oversight-check") {
+        return plangraph_cli::oversight::run(&home, &effective, &["run".into(), "--due".into()]);
     }
     if args.first().is_some_and(|s| s == "oversight") {
         return plangraph_cli::oversight::run(&home, &effective, &args[1..]);
@@ -339,7 +412,7 @@ fn run() -> i32 {
         ["setup", "check", "--component", name] => (setup::Mode::Check, Some(*name)),
         _ => {
             eprintln!(
-                "usage: plangraph setup apply [--component NAME] [--dry-run] | setup check [--component NAME] | env check | base-fresh <repo> | batch audit --manifest FILE | batch-merge-check FACTS.json | ci-watch [--dry-run] [--keeper] | baseline --keeper-only [--since RFC3339] | slices define FILE | keeper events [--since SEQ] [--limit N] | state wait --role ROLE [--once] | land-timeline | land-train | main-state | lane-cleanup | merge-close [--count | --repos] [--project NAME] | review-pack HEAD INDEX_ID COMPONENT PATH... | test-vacuity [--mutation] BASE HEAD TEST_FILE -- COMMAND [ARG...] | review inspect-run STATE RUN_ID | review --repo <path> --head <sha> [--base origin/main] [--item <key>] [--focus <file>] | rust-build env [CARGO_POOL_PRIMARY] | runner plan|install|check | feed --once [--dry-run] | fleet-msg <ack|status|unanswered> | flow-snapshot [--json] [--out PATH] | throughput | five-numbers REPO EVIDENCE_DIR | keeper-restart CHECKOUT KEEPER_CONFIG MIGRATION_DSN_FILE | quota [--db PATH] | wait-pid (--pid PID | --pid-file PATH) [--expect SUBSTR] [--check | --timeout SECS] | host-sync [--data-dir PATH] [--bin-dir PATH] | host-run [--host ID] CHECKOUT CMD... | host-profile (check|env|drift) PROFILE | keeper --as ROLE ARGS... | resume-digest --role ROLE [...] | doctor site [--limit N] | host-link-deliver | install-router-liveness TARGET CONFIG | evidence <check|index> [EVIDENCE_DIR] | handoff-form check <handoff.md> | lessons search <terms...> [--limit N] | lessons seen <key> --note <text> | --version"
+                "usage: plangraph setup apply [--component NAME] [--dry-run] | setup check [--component NAME] | env check | base-fresh <repo> | batch audit --manifest FILE | batch-merge-check FACTS.json | ci-watch [--dry-run] [--keeper] | baseline --keeper-only [--since RFC3339] | slices define FILE | keeper events [--since SEQ] [--limit N] | state wait --role ROLE [--once] | land-timeline | land-train | main-state | lane-cleanup | merge-close [--count | --repos] [--project NAME] | review-pack HEAD INDEX_ID COMPONENT PATH... | test-vacuity [--mutation] BASE HEAD TEST_FILE -- COMMAND [ARG...] | review inspect-run STATE RUN_ID | review --repo <path> --head <sha> [--base origin/main] [--item <key>] [--focus <file>] | rust-build env [CARGO_POOL_PRIMARY] | runner plan|install|check | feed --once [--dry-run] | fleet-msg <ack|status|unanswered> | flow-snapshot [--json] [--out PATH] | throughput | five-numbers REPO EVIDENCE_DIR | keeper-restart CHECKOUT KEEPER_CONFIG MIGRATION_DSN_FILE | quota [--db PATH] | wait-pid (--pid PID | --pid-file PATH) [--expect SUBSTR] [--check | --timeout SECS] | host-sync [--data-dir PATH] [--bin-dir PATH] | host-run [--host ID] CHECKOUT CMD... | host-profile (check|env|drift) PROFILE | keeper --as ROLE ARGS... | resume-digest --role ROLE [...] | doctor site [--limit N] | host-link-deliver | install-router-liveness TARGET CONFIG | evidence <check|index> [EVIDENCE_DIR] | handoff-form check <handoff.md> | lessons search <terms...> [--limit N] | lessons seen <key> --note <text> | skill <fit|check> SOURCE PROJECT NAME | --version"
             );
             return 2;
         }

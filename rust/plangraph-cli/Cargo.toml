@@ -28,6 +28,7 @@ gix = { version = "0.90", default-features = false, features = ["sha1"] }
 
 [target.'cfg(unix)'.dependencies]
 libc = "0.2"
+postgres = "0.19"
 
 [[bin]]
 name = "plangraph"
@@ -44,9 +45,6 @@ windows-sys = { version = "0.61", features = [
 protobuf = "=3.7.2"
 scip = "0.10"
 pg-worker-core = { path = "../worker-core", features = ["test-support"] }
-
-[target.'cfg(unix)'.dev-dependencies]
-postgres = "0.19"
 
 [features]
 systemd-tests = []

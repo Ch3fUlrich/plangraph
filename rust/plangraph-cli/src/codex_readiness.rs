@@ -1,4 +1,6 @@
 //! Model-free host admission. Never starts a thread/turn or changes Codex settings.
+use pg_worker_core::disk_runtime::DiskSpace;
+use pg_worker_core::work_disks::{mounted_space, repository_directory_with_probe, CheckoutKind};
 use serde_json::{json, Value};
 use std::{
     io::{BufRead, BufReader, Read, Write},
@@ -115,14 +117,14 @@ impl Host {
         cmd.current_dir(cwd).args(args);
         cmd
     }
-    fn commit(&self) -> Result<(), String> {
-        // A linked worktree is essential: its gitdir is not inside the checkout.
-        // The scratch lives beside the worktree (same filesystem, never inside it, so a
-        // killed probe cannot leave files a later `git add -A` would commit) and the
-        // sandbox cwd is the scratch root, so both gitdir and checkout are writable roots.
-        let parent = self
-            .repo
-            .parent()
+    /// Verify a sandboxed commit using the supplied work filesystem readings.
+    fn commit(&self, probe: impl Fn(&Path) -> std::io::Result<DiskSpace>) -> Result<(), String> {
+        // Put both the linked checkout and its Git metadata under the sandbox's cwd.
+        let managed = repository_directory_with_probe(&self.repo, CheckoutKind::Runs, probe)
+            .map_err(|e| e.to_string())?;
+        let parent = managed
+            .as_deref()
+            .or_else(|| self.repo.parent())
             .ok_or("worktree has no parent directory")?;
         let scratch = tempfile::Builder::new()
             .prefix(".pg-readiness-")
@@ -378,7 +380,7 @@ impl Probe for Host {
             "sandbox" => output(&mut self.sandbox_command(&self.repo, "true", &[])).map(|_| ()).map_err(|_| "cannot start chosen sandbox (check bwrap/RTM_NEWADDR permissions)".into()),
             // A read-only sandbox cannot commit by design; nothing to probe there.
             "commit" if self.mode == "read-only" => Ok(()),
-            "commit" => self.commit().map_err(|_| "scratch linked-worktree commit failed (check read-only git metadata, identity and hooks)".into()),
+            "commit" => self.commit(mounted_space).map_err(|_| "scratch linked-worktree commit failed (check read-only git metadata, identity and hooks)".into()),
             // A read-only sandbox never commits, so its identity is never used.
             "identity" if self.mode == "read-only" => Ok(()),
             "identity" => self.identity(),

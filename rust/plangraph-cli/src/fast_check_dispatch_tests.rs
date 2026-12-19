@@ -208,6 +208,16 @@ fn host_busy_retries_once_on_another_eligible_host() {
     assert_eq!(verdicts, [Verdict::HostBusy, Verdict::Pass]);
 }
 
+/// A completed loaded-host timeout carries retry evidence in its exit status.
+#[test]
+fn loaded_host_exit_is_busy_without_a_reason_line() {
+    let code = pg_worker_core::fast_check_stamp::HOST_BUSY_EXIT;
+    assert_eq!(
+        classify(&Outcome::from_exit(Some(code), true, String::new())),
+        Verdict::HostBusy
+    );
+}
+
 /// A slot timeout has its own exit status before any check ran, so it can be retried elsewhere.
 #[test]
 fn a_busy_cargo_pool_retries_without_a_red_check() {

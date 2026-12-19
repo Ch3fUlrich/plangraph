@@ -3,7 +3,7 @@ Description=plangraph keeper: oversight check every 30 minutes (RT-OVERSIGHT-CHE
 
 [Timer]
 OnCalendar=*:0/30
-RandomizedDelaySec=1min
+AccuracySec=1s
 Persistent=true
 Unit=plangraph-oversight-check.service
 

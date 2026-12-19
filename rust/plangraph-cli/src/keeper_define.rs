@@ -3,12 +3,55 @@
 use crate::ci_watch::keeper;
 use serde_json::Value;
 use std::collections::BTreeMap;
-use std::path::Path;
+use std::io;
+use std::path::{Path, PathBuf};
+use std::process::Command;
+use std::time::{Duration, Instant};
 
 const USAGE: &str =
     "usage: plangraph keeper define --check --file FILE [--tier standard|high|none] [--url URL] [--json]";
 
 const PREVIEW_FLAGS: &[&str] = &["--file", "--tier", "--url", "--json", "--check", "--edit"];
+const PREVIEW_DEADLINE: Duration = Duration::from_secs(30);
+
+/// Supervise the native preview requested by the legacy pg entry point.
+pub fn run_compat(args: &[String]) -> i32 {
+    let result = (|| {
+        let parser =
+            match std::env::var_os("PLANGRAPH_KEEPER_PARSER").filter(|path| !path.is_empty()) {
+                Some(path) => PathBuf::from(path),
+                None => std::env::current_exe()?,
+            };
+        if !parser.is_absolute() {
+            return Err(io::Error::other("requires an absolute native binary"));
+        }
+        let mut command = Command::new(parser);
+        command
+            .args(["keeper", "define", "--check"])
+            .args(args)
+            .env(
+                "PLANGRAPH_ENV_FILE",
+                if cfg!(windows) { "NUL" } else { "/dev/null" },
+            );
+        run_parser(&mut command, PREVIEW_DEADLINE)
+    })();
+    result.unwrap_or_else(|error| {
+        eprintln!("keeper preview: {error}");
+        2
+    })
+}
+
+/// Preserve the parser's exit and streams, with a refusal on process errors or timeout.
+fn run_parser(command: &mut Command, deadline: Duration) -> io::Result<i32> {
+    pg_worker_core::stall::status_until_with(
+        command,
+        Instant::now() + deadline,
+        Instant::now,
+        std::thread::sleep,
+    )?
+    .code()
+    .ok_or_else(|| io::Error::other("native binary terminated"))
+}
 
 /// Resolve exact and uniquely abbreviated options recognized by the Keeper client.
 pub(crate) fn preview_flag(flag: &str) -> &str {
@@ -183,6 +226,17 @@ pub fn run(env: &BTreeMap<String, String>, args: &[String]) -> i32 {
 mod tests {
     use super::*;
     use serde_json::json;
+
+    /// A parser that outlives its deadline returns a timeout error to the compatibility entry.
+    #[cfg(unix)]
+    #[test]
+    fn compatibility_parser_has_a_deadline() {
+        let mut command = Command::new("sleep");
+        command.arg("30");
+        assert_eq!(PREVIEW_DEADLINE, Duration::from_secs(30));
+        let error = run_parser(&mut command, Duration::from_millis(100)).unwrap_err();
+        assert_eq!(error.kind(), io::ErrorKind::TimedOut);
+    }
 
     /// The compatibility preview keeps the last option values and ignores the optional key.
     #[test]

@@ -95,6 +95,7 @@ fn ci_select_selection_golden() {
                 | "changelog.d/MCP-SPAWNER-PROJECT-SERVER.md"
                 | "deploy/omniroute/clients/litellm/config.yaml"
                 | "deploy/omniroute/combos.json"
+                | "deploy/watchdog/watchdog.xml"
                 | "deploy/omniroute/README.md" // The central gateway cutover test reads this guide.
                 | "docs/specs/TRAIN-SELECTION-MODEL.tree.tsv"
                 | "docs/ci-gate.md"

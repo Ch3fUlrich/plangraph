@@ -1,1 +1,1 @@
-deploy/systemd/pg-oversight.* -> docs/operations/oversight-inbox.md
+deploy/systemd/pg-oversight.* -> docs/operations/oversight-inbox.md, docs/setup.md

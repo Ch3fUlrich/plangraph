@@ -45,6 +45,7 @@ pub(super) fn readback(
     }
     let receipt = ReleaseReceipt::load(&stamp, &release)?;
     verify_installed(&binary_dir(home), &receipt)?;
+    super::claude_hooks::verify(repo, expected, home)?;
     if git(repo, &["rev-parse", "HEAD"])? != *head {
         return Err(io::Error::other(
             "checkout HEAD moved during release readback",
@@ -88,17 +89,20 @@ pub(in crate::host_sync) fn check(args: &[OsString]) -> i32 {
         }
     };
     let check_reader = !std::env::var_os(ARTIFACT_RECEIPT_ENV).is_some_and(|value| value == "1");
-    let result = Env::from_process()
+    let env = Env::from_process();
+    let result = env
         .home
         .zip(head.to_str())
         .ok_or_else(|| io::Error::other("HOME and a full checkout commit ID are required"))
         .and_then(|(home, head)| {
             let repo = Path::new(repo);
-            if head == "--current" {
+            let receipt = if head == "--current" {
                 current_readback(repo, &home, keeper, check_reader)
             } else {
                 readback(repo, head, &home, keeper, check_reader)
-            }
+            }?;
+            super::rollout::check_mirrors(repo, &home, env.xdg_config_home.as_deref())?;
+            Ok(receipt)
         });
     match result {
         Ok(receipt) => {

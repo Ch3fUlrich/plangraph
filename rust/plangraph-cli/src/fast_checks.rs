@@ -18,7 +18,7 @@ const WALL_BUDGET: Duration = Duration::from_secs(300);
 #[path = "fast_check_compile_baseline.rs"]
 mod compile_baseline;
 #[path = "fast_check_fleet.rs"]
-pub(crate) mod fleet;
+pub mod fleet;
 #[path = "fast_check_full.rs"]
 mod full;
 #[path = "fast_check_gate.rs"]
@@ -177,6 +177,7 @@ fn exit_code(result: &Result<()>) -> i32 {
     }
 }
 
+/// Run the requested fast-check mode and record its outcome.
 fn execute(args: &[String]) -> Result<()> {
     if args
         .first()
@@ -530,6 +531,10 @@ fn execute(args: &[String]) -> Result<()> {
             }
         }
     }
+    let admission = cargo
+        .as_ref()
+        .filter(|_| !candidate)
+        .map_or(Duration::ZERO, |_| lease_started.elapsed());
     let replay_policy = if matches!(gate, gate::Gate::Selector)
         && previous
             .iter()
@@ -715,7 +720,19 @@ fn execute(args: &[String]) -> Result<()> {
     if base_replay_failed {
         failures.push("base-replay".into());
     }
-    let result = finish(start.elapsed(), &checks, &failures, results.as_deref());
+    let result = finish(
+        start.elapsed().saturating_sub(admission),
+        &checks,
+        &failures,
+        results.as_deref(),
+    );
+    if !red_tests.is_empty() {
+        println!("fast-checks red tests:");
+        let mut printed = std::collections::HashSet::new();
+        for test in red_tests.iter().filter(|test| printed.insert(*test)) {
+            println!("{test}");
+        }
+    }
     if failures == ["affected-tests"]
         && !red_tests.is_empty()
         && red_tests
@@ -724,13 +741,6 @@ fn execute(args: &[String]) -> Result<()> {
     {
         if let Some(busy) = crate::fast_check_dispatch::host_busy_timeout("affected-tests") {
             return Err(busy);
-        }
-    }
-    if !red_tests.is_empty() {
-        println!("fast-checks red tests:");
-        let mut printed = std::collections::HashSet::new();
-        for test in red_tests.iter().filter(|test| printed.insert(*test)) {
-            println!("{test}");
         }
     }
     result

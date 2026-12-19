@@ -59,8 +59,8 @@ fn release_install_publishes_only_selected_artifact_records() {
     fs::write(&stamp, before).unwrap();
     let cargo = tools.join("cargo");
     fs::create_dir_all(&tools).unwrap();
-    // The test waits for this fake Cargo to exit. Its private release directory is build
-    // input for the real atomic installer, and the fixture never executes these copies.
+    // Use small artifacts so the fleet readback's production deadline measures its own work.
+    // The installed CLI wrapper still executes the real check-chain command below.
     pg_worker_core::executable_test_support::write_executable(
         &cargo,
         r#"#!/bin/sh
@@ -73,7 +73,13 @@ mkdir -p "$CARGO_TARGET_DIR/release"
 while [ "$#" -gt 0 ]; do
   if [ "$1" = --bin ]; then
     shift
-    cp "$FIXTURE_BINARY" "$CARGO_TARGET_DIR/release/$1"
+    artifact="$CARGO_TARGET_DIR/release/$1"
+    if [ "$1" = plangraph ]; then
+      printf '#!/bin/sh\nexec "$FIXTURE_RELEASE_CLI" "$@"\n' > "$artifact"
+    else
+      printf '#!/bin/sh\nexit 0\n# %s\n' "$1" > "$artifact"
+    fi
+    chmod +x "$artifact"
   fi
   shift
 done
@@ -120,7 +126,6 @@ done
             .env("PATH", &path)
             .env("PLANGRAPH_CARGO_TARGET_DIR", &target)
             .env("CARGO_TARGET_DIR", &target)
-            .env("FIXTURE_BINARY", env!("CARGO_BIN_EXE_plangraph"))
             .env("FIXTURE_METADATA", &metadata)
             .arg(mode)
             .arg(&repo)
@@ -152,7 +157,25 @@ done
         repo.join("src"),
     )
     .unwrap();
-    fs::write(config.join("hosts.json"), r#"{"hosts":[{"id":"guest","os":"linux","transport":"ssh","ssh_target":"windows-hop","wsl_distro":"Ubuntu","caps":{"mem_floor_mb":4096},"repos":{"plangraph":{"root":"/srv/repo"}}}]}"#).unwrap();
+    let host = |id, transport| {
+        serde_json::json!({
+            "id": id, "aliases": [], "transport": transport, "os": "linux",
+            "state_dir": home.join("state"),
+            "caps": {"max_runs": 1, "max_writers": 1, "max_seats": 1,
+                     "max_sessions": 1, "mem_floor_mb": 1},
+            "warmup": {"warmup_s": 1, "ramp_mb": {}}, "session_mb": 1, "roles": ["orchestrate"],
+            "repos": {"plangraph": {"root": repo, "worktrees_root": home.join("lanes"),
+                                  "remote": "origin", "import_roots": [], "cache_env": {}}}
+        })
+    };
+    let mut guest = host("guest", "ssh");
+    guest["ssh_target"] = "windows-hop".into();
+    guest["wsl_distro"] = "Ubuntu".into();
+    guest["caps"]["mem_floor_mb"] = 4096.into();
+    fs::write(
+        config.join("hosts.json"),
+        serde_json::json!({"version":1,"self":"fixture-current","hosts":[host("fixture-current", "local"), guest]}).to_string(),
+    ).unwrap();
     let stale = || {
         fs::write(
             config.join("ps-hosts.json"),
@@ -175,7 +198,10 @@ done
     };
     stale();
     let output = run(&[]);
-    assert!(output.status.success(), "{output:?}");
+    assert!(
+        output.status.success(),
+        "Disk quota exceeded indicates a host scratch quota fault: {output:?}"
+    );
     assert_projections();
     assert!(bin.join("pg-spawnd").is_file());
     assert!(bin.join("pg-disk-hygiene").is_file());
@@ -207,17 +233,6 @@ done
     let current: serde_json::Value = serde_json::from_slice(&current.stdout).unwrap();
     assert_eq!(current["build_head"], head);
     assert_eq!(current["binaries"], receipt["binaries"]);
-    let host = |id, transport| {
-        serde_json::json!({
-            "id": id, "aliases": [], "transport": transport, "os": "linux",
-            "state_dir": home.join("state"),
-            "caps": {"max_runs": 1, "max_writers": 1, "max_seats": 1,
-                     "max_sessions": 1, "mem_floor_mb": 1},
-            "warmup": {"warmup_s": 1, "ramp_mb": {}}, "session_mb": 1, "roles": ["orchestrate"],
-            "repos": {"plangraph": {"root": repo, "worktrees_root": home.join("lanes"),
-                                  "remote": "origin", "import_roots": [], "cache_env": {}}}
-        })
-    };
     let roster = config.join("release-hosts.json");
     fs::write(
         &roster,
@@ -306,7 +321,7 @@ done
         receipt["binaries"]["pg-keeper-backup"]
     );
 
-    let heads = home.join("heads");
+    let heads = repo.join(".git/plangraph/train-manifests/land/train-fixture.heads");
     let part = git(&["rev-parse", "HEAD"]);
     let tree = git(&["rev-parse", "HEAD^{tree}"]);
     let tip = git(&[
@@ -323,9 +338,12 @@ done
         "-m",
         "Integrate Rust change",
     ]);
+    fs::create_dir_all(heads.parent().unwrap()).unwrap();
     fs::write(&heads, format!("{part}\n")).unwrap();
+    git(&["update-ref", "refs/heads/land/train-fixture", &tip]);
     let check = Command::new("/bin/sh")
         .env("PATH", &path)
+        .env("FIXTURE_RELEASE_CLI", env!("CARGO_BIN_EXE_plangraph"))
         .args([
             "-c",
             "exec plangraph land-train check-chain --repo \"$1\" --head \"$2\" --heads \"$3\"",

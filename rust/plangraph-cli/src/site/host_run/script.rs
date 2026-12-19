@@ -2,6 +2,8 @@
 
 use super::super::config::HostRun;
 use super::CLIENT_STREAM_FD;
+use pg_worker_core::{host_profile::WORKTREE_POLICY, work_disks::WORKTREE_MOUNTS};
+use std::collections::BTreeMap;
 
 /// Single-quoted for a POSIX shell.
 pub fn sh_quote(value: &str) -> String {
@@ -49,8 +51,35 @@ pub struct Plan<'a> {
     pub full_output: bool,
 }
 
+/// A profile's worktree configuration passed to the checkout resolver on the destination host.
+pub(super) struct ManagedRoot<'a> {
+    project: &'a str,
+    mounts: &'a str,
+    policy: &'a str,
+}
+
+impl<'a> ManagedRoot<'a> {
+    /// Extract the same ordered mount list and policy used by the host units.
+    pub(super) fn from_env(project: &'a str, env: &'a BTreeMap<String, String>) -> Option<Self> {
+        Some(Self {
+            project,
+            mounts: env.get(WORKTREE_MOUNTS)?,
+            policy: env.get(WORKTREE_POLICY)?,
+        })
+    }
+}
+
 /// The script the host's shell reads on stdin.
 pub fn script(cfg: &HostRun, plan: &Plan) -> Result<String, String> {
+    script_with_work_root(cfg, plan, None)
+}
+
+/// Render remote checkout creation using the host resolver when a worktree profile is available.
+pub(super) fn script_with_work_root(
+    cfg: &HostRun,
+    plan: &Plan,
+    managed: Option<ManagedRoot<'_>>,
+) -> Result<String, String> {
     let (remote, branch) = cfg
         .base
         .split_once('/')
@@ -86,20 +115,33 @@ pub fn script(cfg: &HostRun, plan: &Plan) -> Result<String, String> {
             sh_quote(plan.git_ref)
         );
     }
-    s += &format!("W={work}\n");
-    s += &format!(
-        "git worktree add -q --detach \"$W\" {}\n",
-        sh_quote(plan.git_ref)
-    );
     // The SSH output can vanish before the shell prints the cancelled step's status.
-    s += "cleanup_host_run() {\nset +e\nif [ -n \"$L\" ]; then rm -f \"$L\"; fi\ncd \"$HOME\"\n";
-    s += &format!("git -C {root} worktree remove --force \"$W\"\n");
+    s += "cleanup_host_run() {\nset +e\ncleanup_rc=0\nif [ -n \"$L\" ]; then rm -f \"$L\"; fi\ncd \"$HOME\"\n";
+    s += &format!(
+        "if [ \"$created\" = 1 ]; then PATH=\"{path}$PATH\" plangraph work-root --detach {root} \"$W\" || cleanup_rc=$?; fi\n"
+    );
     if let Some(bundle) = plan.bundle {
         s += &format!("git -C {root} update-ref -d {}\n", sh_quote(plan.git_ref));
         s += &format!("rm -f {}\n", sh_quote(bundle));
     }
-    s += "}\nL=\ntrap cleanup_host_run EXIT\ntrap 'exit 1' PIPE\ncd \"$W\"\nset +e\n";
+    s += "return \"$cleanup_rc\"\n}\nL=\ncreated=0\ntrap cleanup_host_run EXIT\ntrap 'exit 1' PIPE\n";
+    if let Some(managed) = managed {
+        let mounts = remote_value("profile worktree mounts", managed.mounts)?;
+        let policy = sh_quote(managed.policy);
+        let project = sh_quote(managed.project);
+        let name = sh_quote(&format!("host-run-{}", plan.name));
+        s += &format!(
+            "W=$(PATH=\"{path}$PATH\" {WORKTREE_MOUNTS}={mounts} {WORKTREE_POLICY}={policy} plangraph work-root --project {project} --kind runs)/{name}\n"
+        );
+    } else {
+        s += &format!("W={work}\n");
+    }
+    s += &format!(
+        "PATH=\"{path}$PATH\" plangraph work-root --attach {root} \"$W\" {}\ncreated=1\ncd \"$W\"\nset +e\n",
+        sh_quote(plan.git_ref)
+    );
     s += &format!("export CARGO_TARGET_DIR={target} PATH=\"{path}$PATH\"\n");
+    s += "export PLANGRAPH_CARGO_TARGET_DIR=\"$CARGO_TARGET_DIR\"\n";
     s += "echo \"host-run HEAD $(git log --oneline -1)\"\nfails=0\nL=$(mktemp)\n";
     let read_output = if plan.full_output {
         "cat".into()
@@ -114,7 +156,7 @@ pub fn script(cfg: &HostRun, plan: &Plan) -> Result<String, String> {
             sh_quote(command),
         );
     }
-    s += "cleanup_host_run\ntrap - EXIT\n";
+    s += "cleanup_host_run || fails=$((fails+1))\ntrap - EXIT\n";
     s += &format!(
         "echo \"host-run done commands={} failed=$fails\"\n[ \"$fails\" = 0 ]\n",
         plan.commands.len()

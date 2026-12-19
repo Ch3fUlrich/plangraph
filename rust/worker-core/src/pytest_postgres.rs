@@ -50,6 +50,13 @@ pub fn supports_postgres(source: &str) -> bool {
     !source.contains("sqlite3")
 }
 
+/// Read a source already selected by the caller and apply the backend predicate.
+pub fn read_postgres_support(mut input: impl Read) -> io::Result<bool> {
+    let mut source = String::new();
+    input.read_to_string(&mut source)?;
+    Ok(supports_postgres(&source))
+}
+
 /// Partition the local selector's explicit files without spawning a second CLI.
 pub fn selected_files(root: &Path, selected: &[String]) -> io::Result<Vec<String>> {
     let mut keeper = BTreeSet::new();

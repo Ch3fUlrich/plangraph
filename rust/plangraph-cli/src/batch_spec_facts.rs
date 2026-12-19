@@ -7,19 +7,9 @@ use std::path::Path;
 const FORMAT: &str = "- spec format. typed-facts";
 
 /// Render typed facts from the digest-bound card beside a migrated spec.
-pub(super) fn render(root: &Path, spec: &Path, mut prose: String) -> Result<String, String> {
-    if !prose.lines().any(|line| line == FORMAT) {
+pub(super) fn render(root: &Path, spec: &Path, prose: String) -> Result<String, String> {
+    if !check_prose(&prose)? {
         return Ok(prose);
-    }
-    if prose.lines().any(|line| {
-        matches!(
-            line,
-            "## Scope" | "## Checks" | "## Open points for design approval"
-        ) || ["- Scope.", "- Checks.", "- Checks and evidence."]
-            .iter()
-            .any(|prefix| line.starts_with(prefix))
-    }) {
-        return Err("move the prose Scope, Checks and approvals to typed card fields".into());
     }
 
     let card_path = spec.with_extension("card.yaml");
@@ -40,6 +30,29 @@ pub(super) fn render(root: &Path, spec: &Path, mut prose: String) -> Result<Stri
     let [card] = yaml.as_slice() else {
         return Err("spec card must contain one YAML document".into());
     };
+    render_validated_card(prose, card)
+}
+
+/// Identify typed prose and require its scope, checks and approvals to live in the card.
+pub(crate) fn check_prose(prose: &str) -> Result<bool, String> {
+    if !prose.lines().any(|line| line == FORMAT) {
+        return Ok(false);
+    }
+    if prose.lines().any(|line| {
+        matches!(
+            line,
+            "## Scope" | "## Checks" | "## Open points for design approval"
+        ) || ["- Scope.", "- Checks.", "- Checks and evidence."]
+            .iter()
+            .any(|prefix| line.starts_with(prefix))
+    }) {
+        return Err("move the prose Scope, Checks and approvals to typed card fields".into());
+    }
+    Ok(true)
+}
+
+/// Render typed design facts from an already digest-checked card.
+pub(crate) fn render_validated_card(mut prose: String, card: &Yaml<'_>) -> Result<String, String> {
     let facts = card
         .as_mapping_get("spec_facts")
         .ok_or("missing spec_facts in spec card")?;

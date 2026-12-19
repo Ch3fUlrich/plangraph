@@ -679,7 +679,6 @@
   "rust/plangraph-cli/src/land/deploy_timer_block_tests.rs",
   "rust/plangraph-cli/src/land/deploy_train.rs",
   "rust/plangraph-cli/src/land/docs_fold.rs",
-  "rust/plangraph-cli/src/land/docs_fold_git.rs",
   "rust/plangraph-cli/src/land/experiment.rs",
   "rust/plangraph-cli/src/land/experiment_tests.rs",
   "rust/plangraph-cli/src/land/finish.rs",

@@ -1,5 +1,6 @@
+use pg_worker_core::{host_profile::HostProfile, work_disks::WORKTREE_MOUNTS};
 use plangraph_cli::site::config::SiteConfig;
-use plangraph_cli::site::host_profile::{expand_home, run};
+use plangraph_cli::site::host_profile::run;
 use std::fs;
 use std::path::Path;
 
@@ -37,8 +38,18 @@ fn a_missing_drive_is_a_drift_finding_and_a_present_one_is_not() {
 
 #[test]
 fn home_prefixes_expand_for_the_local_host() {
-    let home = Path::new("/srv/synthetic");
-    assert_eq!(expand_home(home, "$HOME/a"), Path::new("/srv/synthetic/a"));
-    assert_eq!(expand_home(home, "~/a"), Path::new("/srv/synthetic/a"));
-    assert_eq!(expand_home(home, "/mnt/a"), Path::new("/mnt/a"));
+    for (drive, expected) in [
+        ("$HOME/a", "/srv/synthetic/a"),
+        ("~/a", "/srv/synthetic/a"),
+        ("/mnt/a", "/mnt/a"),
+    ] {
+        let profile = HostProfile::parse(&format!(
+            "host = \"box\"\n[[drives]]\npath = \"{drive}\"\nroles = [\"worktree\"]\norder = 1\n"
+        ))
+        .unwrap();
+        assert_eq!(
+            profile.env("/srv/synthetic", 0, &|_| None)[WORKTREE_MOUNTS],
+            expected
+        );
+    }
 }

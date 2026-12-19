@@ -160,11 +160,34 @@ pub fn write_keeping_permissions(path: &Path, bytes: &[u8]) -> io::Result<()> {
 }
 
 #[cfg(unix)]
+/// Replace a regular file with executable bytes.
 pub fn write_executable(path: &Path, bytes: &[u8]) -> io::Result<()> {
-    use std::os::unix::fs::PermissionsExt;
-    write_with(path, bytes, |file| {
-        file.set_permissions(fs::Permissions::from_mode(0o755))
+    publish_executable_with(path, |file| file.write_all(bytes))
+}
+
+/// Stream an executable into a staging file, then replace the destination directory entry.
+pub(crate) fn publish_executable_with(
+    path: &Path,
+    write: impl FnOnce(&mut File) -> io::Result<()>,
+) -> io::Result<()> {
+    replace_with(path, |file| {
+        write(file)?;
+        #[cfg(unix)]
+        {
+            set_executable(file)
+        }
+        #[cfg(not(unix))]
+        {
+            Ok(())
+        }
     })
+}
+
+/// Set the executable mode on a staged file before publication.
+#[cfg(unix)]
+fn set_executable(file: &File) -> io::Result<()> {
+    use std::os::unix::fs::PermissionsExt;
+    file.set_permissions(fs::Permissions::from_mode(0o755))
 }
 
 fn write_with(
@@ -319,4 +342,17 @@ mod tests {
         assert_eq!(error.kind(), io::ErrorKind::WouldBlock);
         assert!(started.elapsed() >= std::time::Duration::from_millis(150));
     }
+}
+
+#[cfg(all(test, unix))]
+#[test]
+fn round_two_executable_publication_refuses_a_link() {
+    let dir = tempfile::tempdir().unwrap();
+    let source = dir.path().join("original");
+    let dest = dir.path().join("link");
+    fs::write(&source, "original").unwrap();
+    std::os::unix::fs::symlink(&source, &dest).unwrap();
+    assert!(publish_executable_with(&dest, |file| file.write_all(b"replacement")).is_err());
+    assert!(fs::symlink_metadata(&dest).unwrap().is_symlink());
+    assert_eq!(fs::read(source).unwrap(), b"original");
 }

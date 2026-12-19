@@ -2,10 +2,13 @@
 
 use crate::test_python;
 
+/// Place a registry-backed review using the projection from the checkout under test.
 #[test]
 fn registry_places_a_review_without_cwd_and_records_the_memory_reason() {
     let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
-    let output = test_python::command()
+    let mut command = test_python::command();
+    assert!(test_python::use_cargo_binary(&mut command, "pg-spawnd"));
+    let output = command
         .current_dir(&root)
         .env("PYTHONPATH", root.join("src"))
         .args(["-c", r#"

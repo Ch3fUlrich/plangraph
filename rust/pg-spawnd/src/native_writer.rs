@@ -205,15 +205,23 @@ fn fast_checks_through_infra(
             return Err((10, STOPPED.into()));
         }
         let wait_reason = if failure.starts_with(FAST_CHECKS_BUSY) {
-            // Older workers can still return a busy outcome. Retry the same head
-            // on the writer's host, where checks can allocate an isolated target.
+            // The writer's host is the fallback when the remote cannot complete these checks.
+            let host_busy = failure.starts_with(&format!(
+                "{FAST_CHECKS_BUSY}: {}:",
+                pg_worker_core::fast_check_stamp::HOST_BUSY,
+            ));
             let no_slot = failure.contains("none is reserved for checks; nothing to wait for");
             let waited = failure.contains(&format!("nothing checked; no receipt for {head}"));
-            if let Some(remote) = placement["remote"].as_str().filter(|_| no_slot || waited) {
+            if let Some(remote) = placement["remote"]
+                .as_str()
+                .filter(|_| host_busy || no_slot || waited)
+            {
                 placement = json!({
                     "host": record["host"].as_str().unwrap_or("local"),
                     "remote": null,
-                    "reason": if no_slot {
+                    "reason": if host_busy {
+                        "remote check timed out under load"
+                    } else if no_slot {
                         "remote pool has no dedicated check slot"
                     } else {
                         "remote check slot wait expired"

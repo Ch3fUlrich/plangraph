@@ -11,12 +11,13 @@ mod script;
 use pg_worker_core::host_profile::{
     home_form, reserve_drive_cursor, Drive,
     DriveRole::{Build, Worktree},
-    Selection,
+    HostProfile, Selection,
 };
 use pg_worker_core::hosts::{HostEntry, HostRegistry, Transport};
 use pg_worker_core::run::record::new_run_id;
 use pg_worker_core::{cargo_cache, cargo_pool, host_command};
 pub use script::{script, sh_quote, Plan};
+use script::{script_with_work_root, ManagedRoot};
 use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
@@ -220,8 +221,7 @@ fn remote_free_gb(prefix: &[String], path: &str) -> Option<u64> {
     Some(kib >> 20)
 }
 
-/// The running pick count of a host's role, kept in the state directory so round-robin rotates
-/// across runs; it is advanced by this call.
+/// Reserve the next round-robin index for a drive role on this host.
 fn next_cursor(home: &Path, host: &str, role: &str) -> Result<u64, String> {
     let dir = crate::paths::state(home).join("host-profile-cursor");
     let file = dir.join(format!("{host}-{role}"));
@@ -273,6 +273,16 @@ pub fn run(home: &Path, cfg: &SiteConfig, req: &Request) -> Result<Outcome, Stri
     };
     let prefix = route(host)?;
     let root = home_form(&root);
+    let env = profile
+        .as_ref()
+        .map(|profile| profile.env("$HOME", 0, &|_| None));
+    let project = origin
+        .as_deref()
+        .and_then(HostProfile::repo_of_origin)
+        .unwrap_or(&cfg.host_run.repo);
+    let managed = env
+        .as_ref()
+        .and_then(|env| ManagedRoot::from_env(project, env));
     let mut effective = cfg.host_run.clone();
     if let Some(profile) = &profile {
         if let Some(bin) = profile.python_bin() {
@@ -281,7 +291,7 @@ pub fn run(home: &Path, cfg: &SiteConfig, req: &Request) -> Result<Outcome, Stri
         // Each role takes the profile's rule over the drives as they measure on that host now.
         let free = |drive: &Drive| remote_free_gb(&prefix, &drive.path);
         for (role, tail) in [(Build, "plangraph/cargo-target"), (Worktree, "plangraph")] {
-            if profile.drives_for(role).is_empty() {
+            if (role == Worktree && managed.is_some()) || profile.drives_for(role).is_empty() {
                 continue;
             }
             let cursor = if profile.rule(role) == Selection::RoundRobin {
@@ -356,7 +366,7 @@ pub fn run(home: &Path, cfg: &SiteConfig, req: &Request) -> Result<Outcome, Stri
             text += &format!("export {key}={}\n", sh_quote(&value));
         }
     }
-    text += &script(
+    text += &script_with_work_root(
         &effective,
         &Plan {
             root: &root,
@@ -366,6 +376,7 @@ pub fn run(home: &Path, cfg: &SiteConfig, req: &Request) -> Result<Outcome, Stri
             commands: &req.commands,
             full_output: req.full_output,
         },
+        managed,
     )?;
     if text.contains('\0') {
         return Err("host-run script contains a NUL byte".into());

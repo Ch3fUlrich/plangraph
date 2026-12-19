@@ -96,7 +96,7 @@ pub fn rise(
     Ok((after > before).then_some(after))
 }
 
-/// `land-train keeper-schema --repo DIR --base SHA --head SHA [--go-statement TEXT --pr N --slug OWNER/NAME]`:
+/// `land-train keeper-schema --repo DIR --base SHA --head SHA [--project PROJECT] [--go-statement TEXT --pr N --slug OWNER/NAME]`:
 /// the two evidence fields of a train as one JSON line, `{"keeper_schema": {"base": N, "head": M},
 /// "migration": K|null}`. The versions come from the pinned revisions; `migration` is the field of the GO
 /// statement, which must name this exact pull request and head or the command refuses.
@@ -107,16 +107,27 @@ pub(super) fn run_cli(
     let need = |k: &str| flags.get(k).ok_or_else(|| format!("missing --{k}"));
     let repo = Path::new(need("repo")?);
     let head_rev = need("head")?;
+    let aliases = flags
+        .get("project")
+        .map(|project| crate::keeper_commit_map::Aliases::configured(project))
+        .transpose()?
+        .unwrap_or_default();
+    let exact_head = aliases.required(head_rev)?;
     let (base, head) = (
-        at(repo, need("base")?, python)?,
-        at(repo, head_rev, python)?,
+        at(repo, aliases.required(need("base")?)?, python)?,
+        at(repo, exact_head, python)?,
     );
     let migration = match flags.get("go-statement") {
         Some(text) => {
             let pr = need("pr")?
                 .parse::<u64>()
                 .map_err(|e| format!("--pr: {e}"))?;
-            let full = git::out(repo, &["rev-parse", &format!("{head_rev}^{{commit}}")])?;
+            let full = if exact_head != head_rev && pg_worker_core::lane_delete::valid_sha(head_rev)
+            {
+                head_rev.to_owned()
+            } else {
+                git::out(repo, &["rev-parse", &format!("{exact_head}^{{commit}}")])?
+            };
             super::go_statement::migration_for(text, need("slug")?, pr, &full)?
         }
         None => None,

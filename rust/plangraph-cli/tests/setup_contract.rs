@@ -292,3 +292,56 @@ fn ordinary_keys_containing_pat_or_key_substrings_remain_valid() {
         );
     }
 }
+
+/// The installed CLI stages and activates the oversight units without a checkout.
+#[cfg(target_os = "linux")]
+#[test]
+fn setup_oversight_enables_and_starts_installed_units() {
+    use pg_worker_core::executable_test_support::write_private_executable;
+
+    let home = tempfile::tempdir().unwrap();
+    let bin = home.path().join("bin");
+    fs::create_dir(&bin).unwrap();
+    let systemctl = bin.join("systemctl");
+    let log = home.path().join("calls");
+    write_private_executable(
+        systemctl,
+        "#!/bin/sh\nprintf '%s\\n' \"$*\" >> \"$FIXTURE_CALLS\"\n",
+    );
+    let setup = |options: &[&str]| {
+        Command::new(env!("CARGO_BIN_EXE_plangraph"))
+            .args(["setup", "apply", "--component", "plangraph-oversight-check"])
+            .args(options)
+            .env("HOME", home.path())
+            .env("XDG_CONFIG_HOME", home.path().join(".config"))
+            .env("PATH", &bin)
+            .env("FIXTURE_CALLS", &log)
+            .current_dir(home.path())
+            .output()
+            .unwrap()
+    };
+    let dry_run = setup(&["--dry-run"]);
+    assert!(dry_run.status.success(), "{dry_run:?}");
+    assert!(!log.exists());
+    let applied = setup(&[]);
+    assert!(applied.status.success(), "{applied:?}");
+    for (unit, source) in [
+        (
+            "plangraph-oversight-check.timer",
+            include_str!("../../../deploy/systemd/plangraph-oversight-check.timer"),
+        ),
+        (
+            "plangraph-oversight-check.service",
+            include_str!("../../../deploy/systemd/plangraph-oversight-check.service"),
+        ),
+        (
+            "pg-oversight.service",
+            include_str!("../../../deploy/systemd/pg-oversight.service"),
+        ),
+    ] {
+        let path = home.path().join(".config/systemd/user").join(unit);
+        assert_eq!(fs::read_to_string(path).unwrap(), source);
+    }
+    assert_eq!(fs::read_to_string(log).unwrap(),
+        "--user daemon-reload\n--user enable --now plangraph-oversight-check.timer\n--user start plangraph-oversight-check.service\n");
+}

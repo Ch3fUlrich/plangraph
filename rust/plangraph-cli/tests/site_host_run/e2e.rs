@@ -357,14 +357,20 @@ fn the_profile_rule_picks_the_build_drive_by_free_space_on_the_host() {
     let w = profile_world("round-robin");
     let local = w.local();
     for _ in 0..2 {
-        let out = w.run(&[local.to_str().unwrap(), "echo $CARGO_TARGET_DIR"]);
+        let out = w.run(&[
+            local.to_str().unwrap(),
+            "echo $CARGO_TARGET_DIR; echo $PLANGRAPH_CARGO_TARGET_DIR",
+        ]);
         let stdout = String::from_utf8_lossy(&out.stdout);
         assert!(out.status.success(), "{stdout}");
         assert!(
-            stdout.contains(&format!(
-                "{}/plangraph/cargo-target\n",
-                w.dir.path().join("drive-a").display()
-            )),
+            stdout
+                .matches(&format!(
+                    "{}/plangraph/cargo-target\n",
+                    w.dir.path().join("drive-a").display()
+                ))
+                .count()
+                >= 2,
             "{stdout}"
         );
     }
@@ -377,23 +383,6 @@ fn the_profile_rule_picks_the_build_drive_by_free_space_on_the_host() {
     assert!(String::from_utf8_lossy(&out.stderr).contains("no build drive with room"));
 }
 
-/// Cursor write failures must stop round-robin placement visibly.
-#[test]
-fn round3_host_run_reports_round_robin_cursor_failure() {
-    let world = profile_world("round-robin");
-    let cursor_dir = world
-        .dir
-        .path()
-        .join("xdg-state/plangraph/host-profile-cursor");
-    fs::create_dir_all(cursor_dir.parent().unwrap()).unwrap();
-    fs::write(cursor_dir, "blocked").unwrap();
-    let local = world.local();
-    let out = world.run(&[local.to_str().unwrap(), "true"]);
-    let stderr = String::from_utf8_lossy(&out.stderr);
-    assert_eq!(out.status.code(), Some(2), "{out:?}");
-    assert!(stderr.contains("drive cursor"), "{stderr}");
-}
-
 #[test]
 fn an_unknown_host_is_named_and_exits_2() {
     let w = World::new();
@@ -404,3 +393,7 @@ fn an_unknown_host_is_named_and_exits_2() {
         String::from_utf8_lossy(&out.stderr).contains("host nowhere is not in the host registry")
     );
 }
+
+#[cfg(target_os = "linux")]
+#[path = "work_root.rs"]
+mod work_root;

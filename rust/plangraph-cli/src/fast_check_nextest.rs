@@ -11,7 +11,10 @@ use std::{
 pub(super) const LABEL: &str = "workspace-nextest-list/test";
 
 /// Include workspace inventory when CI selects the main Rust job or a workflow changes.
-pub(super) fn step_for(selection: &str, paths: &[String]) -> Option<super::Step> {
+pub(super) fn step_for(root: &Path, selection: &str, paths: &[String]) -> Option<super::Step> {
+    if !root.join("rust/Cargo.toml").is_file() {
+        return None;
+    }
     (selection.lines().any(|line| line.trim() == "rust=true")
         || paths
             .iter()

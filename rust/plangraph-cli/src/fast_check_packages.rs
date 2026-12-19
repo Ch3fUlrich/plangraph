@@ -28,13 +28,6 @@ pub(crate) fn manifests(root: &Path, owners: &mut Vec<PathBuf>) {
     }
 }
 
-fn read_manifest(path: &Path) -> Result<toml::Value> {
-    std::fs::read_to_string(path)
-        .map_err(|e| format!("{}: {e}", path.display()))?
-        .parse()
-        .map_err(|e| format!("{}: {e}", path.display()))
-}
-
 /// Inputs every crate compiles or lints with: a change tests and lints the whole workspace.
 fn workspace_wide(path: &str) -> bool {
     matches!(
@@ -57,7 +50,39 @@ pub(super) fn packages(
     test_all: bool,
     lint_all: bool,
 ) -> Result<Vec<Package>> {
-    let workspace = read_manifest(&root.join("rust/Cargo.toml"))?;
+    let mut discovered = Vec::new();
+    manifests(&root.join("rust"), &mut discovered);
+    let discovered = discovered
+        .iter()
+        .map(|path| {
+            path.strip_prefix(root)
+                .unwrap()
+                .to_string_lossy()
+                .replace('\\', "/")
+        })
+        .collect();
+    packages_from(discovered, paths, test_all, lint_all, |path| {
+        std::fs::read_to_string(root.join(path)).map_err(|error| error.to_string())
+    })
+}
+
+/// Select packages using manifests supplied by one checkout or one pinned tree.
+pub(crate) fn packages_from(
+    mut discovered: Vec<String>,
+    paths: &[String],
+    test_all: bool,
+    lint_all: bool,
+    read: impl Fn(&str) -> Result<String>,
+) -> Result<Vec<Package>> {
+    let read_manifest = |path: &str| -> Result<toml::Value> {
+        read(path)
+            .and_then(|text| {
+                text.parse()
+                    .map_err(|error: toml::de::Error| error.to_string())
+            })
+            .map_err(|error| format!("{path}: {error}"))
+    };
+    let workspace = read_manifest("rust/Cargo.toml")?;
     let members: Vec<String> = workspace
         .get("workspace")
         .and_then(|ws| ws.get("members"))
@@ -66,10 +91,8 @@ pub(super) fn packages(
         .flatten()
         .map(|m| format!("rust/{}/Cargo.toml", m.as_str().unwrap_or_default()))
         .collect();
-    let mut discovered = Vec::new();
-    manifests(&root.join("rust"), &mut discovered);
     discovered.sort_by_key(|path| {
-        let rank = match path
+        let rank = match Path::new(path)
             .parent()
             .and_then(Path::file_name)
             .and_then(|name| name.to_str())
@@ -81,14 +104,7 @@ pub(super) fn packages(
         (rank, path.clone())
     });
     let standalone = discovered
-        .iter()
-        .map(|manifest| {
-            manifest
-                .strip_prefix(root)
-                .unwrap()
-                .to_string_lossy()
-                .replace('\\', "/")
-        })
+        .into_iter()
         .filter(|manifest| manifest != "rust/Cargo.toml" && !members.contains(manifest));
     let inventory = members
         .iter()
@@ -102,7 +118,7 @@ pub(super) fn packages(
         );
     let mut crates = Vec::new();
     for (manifest, standalone) in inventory {
-        let doc = read_manifest(&root.join(&manifest))?;
+        let doc = read_manifest(&manifest)?;
         let Some(package) = doc.get("package") else {
             continue;
         };

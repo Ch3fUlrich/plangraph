@@ -155,6 +155,7 @@ fn beta_regression_feeder_reason_keys() {
         assert!(rows.iter().any(|row| row.key.ends_with(reason)));
     }
 }
+
 /// Every distinct profile drift survives inbox deduplication across observations.
 #[test]
 fn profile_drift_keeps_distinct_messages() {

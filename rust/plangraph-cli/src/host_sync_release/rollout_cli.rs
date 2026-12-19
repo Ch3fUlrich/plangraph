@@ -8,6 +8,14 @@ use std::{
     path::{Path, PathBuf},
 };
 
+/// Resolve the host-local policy shared by the timer and readback.
+pub(super) fn policy_path(home: &Path, xdg_config: Option<&Path>) -> PathBuf {
+    xdg_config
+        .map(Path::to_path_buf)
+        .unwrap_or_else(|| home.join(".config"))
+        .join("plangraph/host-sync.json")
+}
+
 /// Dispatch release cycles and operator overrides.
 pub(in crate::host_sync) fn run(args: &[OsString]) -> i32 {
     match args {
@@ -20,14 +28,6 @@ pub(in crate::host_sync) fn run(args: &[OsString]) -> i32 {
 /// Read the configured rollout policy, including the store shared with the fleet.
 fn read_config(path: &Path) -> io::Result<Config> {
     File::open(path).and_then(|file| serde_json::from_reader(file).map_err(io::Error::other))
-}
-
-/// Resolve the configuration that the scheduled cycle uses by default.
-fn default_config(env: &Env, home: &Path) -> PathBuf {
-    env.xdg_config_home
-        .clone()
-        .unwrap_or_else(|| home.join(".config"))
-        .join("plangraph/host-sync.json")
 }
 
 /// Validate the override arguments before opening any rollout state.
@@ -57,7 +57,10 @@ fn clear_bad(args: &[OsString]) -> i32 {
         eprintln!("FAIL host-sync configuration: HOME is not set");
         return 2;
     };
-    let path = config_path.map_or_else(|| default_config(&env, home), PathBuf::from);
+    let path = config_path.map_or_else(
+        || policy_path(home, env.xdg_config_home.as_deref()),
+        PathBuf::from,
+    );
     let result = read_config(&path)
         .map_err(|error| format!("configuration: {error}"))
         .and_then(|config| markers::clear(&config, repo, head, reason));
@@ -95,7 +98,10 @@ fn run_cycle(args: &[OsString]) -> i32 {
             return 2;
         }
     };
-    let path = path.map_or_else(|| default_config(&env, home), PathBuf::from);
+    let path = path.map_or_else(
+        || policy_path(home, env.xdg_config_home.as_deref()),
+        PathBuf::from,
+    );
     if dry_run {
         println!("DRY-RUN configuration {}", path.display());
     }

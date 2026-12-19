@@ -152,7 +152,7 @@ impl Gate {
         let (selection, steps, scratch) = match self {
             Self::Selector => {
                 let (selection, mut steps) = selector::plan(root, base, paths, train)?;
-                steps.splice(0..0, super::nextest::step_for(&selection, paths));
+                steps.splice(0..0, super::nextest::step_for(root, &selection, paths));
                 (selection, steps, None)
             }
             Self::Declared(oid) => {

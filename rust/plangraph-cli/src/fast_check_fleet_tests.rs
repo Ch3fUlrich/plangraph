@@ -286,3 +286,22 @@ fn a_prompt_remote_probe_is_read_and_a_failing_or_garbled_one_is_not() {
 fn the_probe_deadline_is_short_of_a_minute() {
     assert!(PROBE_TIMEOUT.as_secs() <= 10);
 }
+
+#[test]
+fn capacity_reports_workers_without_the_dispatch_repository() {
+    let host_row = |id, class, max_runs| {
+        serde_json::json!({
+            "id": id, "class": class, "aliases": [], "transport": "local",
+            "os":"linux", "state_dir":"/fixture/state",
+            "caps":{"max_runs":max_runs,"max_writers":0,"max_seats":0,"max_sessions":0,"mem_floor_mb":0},
+            "warmup":{"warmup_s":0,"ramp_mb":{}}, "session_mb":1, "roles":[], "repos":{}
+        })
+    };
+    let registry: HostRegistry = serde_json::from_value(serde_json::json!({
+        "version":1, "self":"inventory", "hosts":[host_row("inventory","server",0), host_row("worker-a","worker",1)]
+    })).unwrap();
+    let readings = registry_capacity(&registry).unwrap();
+    assert_eq!(readings.len(), 1);
+    assert_eq!(readings[0].0, "worker-a");
+    assert!(readings[0].1.is_none());
+}

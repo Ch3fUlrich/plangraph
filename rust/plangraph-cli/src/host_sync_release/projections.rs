@@ -1,40 +1,23 @@
-//! Refresh the generated routes with the checkout's existing registry generator.
-use std::{
-    env,
-    io::{self, Write},
-    path::{Path, PathBuf},
-    process::Command,
-    time::Duration,
-};
+//! Refresh both registry projections during release installation.
 
-pub(super) fn refresh(repo: &Path, home: &Path) -> io::Result<()> {
-    let config = env::var_os("XDG_CONFIG_HOME")
-        .filter(|root| !root.is_empty())
-        .map(PathBuf::from)
-        .unwrap_or_else(|| home.join(".config"));
-    let registry = config.join("plangraph/hosts.json");
+use pg_worker_core::host_projection;
+use std::{io, path::Path};
+
+/// Use the same projection generator and diagnostics as the fleet-sync command.
+pub(super) fn refresh(home: &Path) -> io::Result<()> {
+    let directory = host_projection::config_dir(home);
+    let registry = directory.join("hosts.json");
     if !registry.try_exists()? {
         return Ok(());
     }
-    let mut command = Command::new(if cfg!(windows) { "python" } else { "python3" });
-    command
-        .current_dir(repo)
-        .env("XDG_CONFIG_HOME", config)
-        .env("PYTHONPATH", repo.join("src"))
-        .args([
-            "-P",
-            "-m",
-            "plangraph.fleet_sync",
-            "genconfig",
-            "write",
-            "--registry",
-        ])
-        .arg(registry);
-    let result = pg_worker_core::host_command::capture(&mut command, Duration::from_secs(30))?;
-    if !result.status.success() {
-        return Err(io::Error::other(
-            "host registry projection generation failed",
-        ));
-    }
-    io::stdout().lock().write_all(&result.stdout)
+    let project = || {
+        let data = host_projection::read_file(&registry)?;
+        host_projection::sync(&data, &directory, true)
+    };
+    let changed = project().map_err(|error| {
+        io::Error::other(format!(
+            "host registry projection generation failed: {error}"
+        ))
+    })?;
+    host_projection::report(&changed, io::stdout().lock())
 }

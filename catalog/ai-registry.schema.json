@@ -260,8 +260,8 @@
           "description": "Additive field, not in spec 3.1 (T1-CREDIT-FIX-7 R2, D-220, 2026-10-01): the date (YYYY-MM-DD) the grant started billing, so the spend guard measures the WHOLE grant instead of month-to-date. Optional; absent keeps the month-to-date window, loudly. Must be a real calendar date, not in the future; tools/registry.py's check_registry() enforces both."
         },
         "tier": {
-          "enum": ["free", "paid", "subscription", "credit"],
-          "description": "`credit` (brief FREEKEYS-1, D-132/D-141) is a metered API the operator funded with a one-off vendor grant rather than a standing plan: the spend is real, so it is not `free` (a free tier is never private-safe and is what the probes may spend), and it is not `paid` either, because the money is a finite balance the guard must track — see `credit_usd` and `monthly_cap_usd`. tools/registry.py's private_safe() admits `paid`, `subscription` and (L1-CLEAN, 2026-10-01) `credit` when the provider proves no-training with a cited `privacy` block, and rejects any tier that is not one of those (a `free` tier stays unsafe). tools/probe_common.py probes only tier free, so a credit leg is never probed by the standing probes."
+          "enum": ["trial", "free", "paid", "subscription", "credit"],
+          "description": "`trial` (D-7215) is a provider's trial-credit allocation. `credit` (brief FREEKEYS-1, D-132/D-141) is a metered API the operator funded with a one-off vendor grant rather than a standing plan: the spend is real, so it is not `free` (a free tier is never private-safe and is what the probes may spend), and it is not `paid` either, because the money is a finite balance the guard must track — see `credit_usd` and `monthly_cap_usd`. tools/registry.py's private_safe() admits `paid`, `subscription` and (L1-CLEAN, 2026-10-01) `credit` when the provider proves no-training with a cited `privacy` block, and rejects any tier that is not one of those (a `free` tier stays unsafe). tools/probe_common.py probes only tier free, so a credit leg is never probed by the standing probes."
         },
         "windows": { "type": "array", "items": { "$ref": "#/$defs/window" } },
         "limits": {
@@ -391,7 +391,7 @@
           "description": "Additive field, not in spec 3.1: an optional model-level override of providers.<id>.trains_on_prompts (PRIV brief, 2026-09-26), for a provider that hosts both a training and a non-training model (e.g. mistral-code-latest: true, on the otherwise non-training paid 'mistral' provider). Missing means inherit the provider's own value - see tools/registry.py's private_safe()."
         },
         "tier": {
-          "enum": ["free", "paid", "subscription", "credit"],
+          "enum": ["trial", "free", "paid", "subscription", "credit"],
           "description": "Additive field, not in spec 3.1: an optional model-level override of providers.<id>.tier (PRIV2 brief, 2026-09-26), for a provider that hosts both a free/training pool and a paid, direct-key model under the same provider tier (e.g. the zen provider's own tier is 'free', but its opencode-zen/deepseek-v4.1-flash leg bills past the pool on the same key - the model-level override marks that leg 'paid'). Missing means inherit the provider's own value - see tools/registry.py's private_safe()."
         },
         "direct": { "$ref": "#/$defs/direct" },

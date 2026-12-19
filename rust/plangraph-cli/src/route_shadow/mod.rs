@@ -1,6 +1,7 @@
 //! Read-only comparison of recorded static routing and benchmark choices.
 mod groups;
-mod input;
+pub(crate) mod input;
+mod log;
 mod text;
 
 use chrono::{NaiveDate, Utc};
@@ -12,7 +13,7 @@ use std::{
     path::{Path, PathBuf},
 };
 
-const USAGE: &str = "usage: plangraph route-shadow (--since YYYY-MM-DD | --days N) [--catalog PATH] [--attempts FILE] [--sample-floor N] [--json | --text | --out-dir DIR]";
+const USAGE: &str = "usage: plangraph route-shadow (--since YYYY-MM-DD | --days N) [--catalog PATH] [--attempts FILE] [--sample-floor N] [--json | --text | --out-dir DIR] | route-shadow --log FILE [--json]";
 const SAMPLE_FLOOR: usize = 10;
 
 #[derive(Serialize)]
@@ -215,6 +216,18 @@ pub fn cli(args: &[String]) -> i32 {
     if args == ["--help"] || args == ["-h"] {
         println!("{USAGE}");
         return 0;
+    }
+    if let [flag, path, rest @ ..] = args {
+        if flag == "--log" && (rest.is_empty() || rest == ["--json"]) {
+            let out = &mut std::io::stdout().lock();
+            return match log::report(Path::new(path), !rest.is_empty(), out) {
+                Ok(()) => 0,
+                Err(error) => {
+                    eprintln!("route-shadow: {error}");
+                    2
+                }
+            };
+        }
     }
     let result = (|| {
         let home = std::env::home_dir().ok_or("home unavailable")?;

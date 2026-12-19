@@ -1,13 +1,10 @@
 //! Gate and activate the exact landed release on one host.
-use super::refresh_main::verify_current;
 use super::{
-    binary_dir, git, install_with, plan, readback,
-    rollout_artifacts::{BuildHost, BuildRelease},
-    stamp_path, state_path, InstallHost,
+    binary_dir, git, install_with, plan, readback, rollout_artifacts::BuildRelease, stamp_path,
+    state_path, InstallHost,
 };
 use crate::{atomic, ci_watch::github::Gh, oversight};
 use pg_worker_core::redact;
-use serde::Deserialize;
 use std::{
     collections::BTreeSet,
     fs::{self, File},
@@ -17,8 +14,10 @@ use std::{
 
 #[path = "rollout_health.rs"]
 mod health_checks;
+#[path = "rollout_mirrors.rs"]
+mod mirrors;
 #[path = "rollout_restore.rs"]
-mod restore;
+pub(super) mod restore;
 use health_checks::{binary_health, failed_units, health, retry, spawn_health};
 #[path = "rollout_cli.rs"]
 mod cli;
@@ -32,74 +31,18 @@ mod preview;
 mod revert;
 pub(in crate::host_sync) use cli::run;
 
-#[derive(Deserialize)]
-#[serde(deny_unknown_fields)]
-struct Config {
-    repo: PathBuf,
-    shared_state: PathBuf,
-    github_repo: String,
-    host: String,
-    canary: String,
-    whoami: Vec<String>,
-    spawn: Vec<String>,
-    #[serde(default)]
-    units: Vec<String>,
-    #[serde(default)]
-    with_keeper_backup: bool,
-    build_host: Option<BuildHost>,
-}
+#[path = "rollout_config.rs"]
+mod config;
+pub(super) use config::check_mirrors;
+use config::Config;
 
 impl Config {
-    /// Require explicit fleet identity, a mounted receipt store, and safe health probes.
-    fn validate(&self) -> Result<(), String> {
-        if !self.repo.is_absolute() || !self.shared_state.is_absolute() {
-            return Err("repo and shared_state must be absolute paths".into());
-        }
-        if self
-            .build_host
-            .as_ref()
-            .is_some_and(|host| !host.state_dir.is_absolute() || !host.bin_dir.is_absolute())
-        {
-            return Err("build_host state_dir and bin_dir must be absolute paths".into());
-        }
-        let slug_words = self.github_repo.split('/').collect::<Vec<_>>();
-        let safe = |word: &str| {
-            !word.is_empty()
-                && !word.starts_with(['.', '-'])
-                && word
-                    .bytes()
-                    .all(|b| b.is_ascii_alphanumeric() || b"_.-".contains(&b))
-        };
-        if !safe(&self.host)
-            || !safe(&self.canary)
-            || slug_words.len() != 2
-            || !slug_words.iter().all(|word| safe(word))
-        {
-            return Err("invalid host, canary or GitHub repository identifier".into());
-        }
-        if self.whoami.first().is_none_or(String::is_empty)
-            || !self.whoami.iter().any(|arg| arg == "whoami")
-            || self.spawn.first().is_none_or(String::is_empty)
-            || !self.spawn.iter().any(|arg| arg == "--dry-run")
-        {
-            return Err("health argv must include keeper whoami and spawn --dry-run".into());
-        }
-        if self.units.iter().any(|unit| {
-            !safe(unit)
-                || unit.contains("keeper")
-                || !unit.ends_with(".service") && !unit.ends_with(".timer")
-        }) {
-            return Err("rollout units must be release services or timers outside Keeper".into());
-        }
-        Ok(())
-    }
-
-    /// Locate the repository's namespace in the mounted fleet state.
+    /// Locate the repository namespace after verifying the shared store is available.
     fn shared(&self) -> Result<PathBuf, String> {
         if !self.shared_state.is_dir() {
             return Err("the configured shared_state directory is unavailable".into());
         }
-        Ok(self.shared_state.join(self.github_repo.replace('/', "~")))
+        Ok(self.shared_dir())
     }
 }
 
@@ -112,18 +55,14 @@ struct Cycle<'a> {
 }
 
 impl Cycle<'_> {
-    /// Check freshness after publishing the healthy activation receipt.
+    /// Advance mirrors and check freshness after publishing the healthy activation receipt.
     fn finish_cycle(&mut self, receipt: &serde_json::Value) -> Result<Option<String>, String> {
         self.step = "freshness";
         if self.dry_run {
-            self.trace(
-                "PLAN freshness",
-                format!("verify HEAD and refreshed origin/main match {}", self.sha),
-            );
-            self.trace("PLAN clear-findings", &self.config.host);
+            self.preview_finish();
             return Ok(None);
         }
-        verify_current(&self.config.repo, &self.sha).map_err(|e| e.to_string())?;
+        mirrors::sync(self)?;
         let reader_current = receipt["process_reader_current"] == true;
         if let Err(error) =
             oversight::release_recovered(self.home, &self.config.host, reader_current)
@@ -143,6 +82,11 @@ impl Cycle<'_> {
     ) -> Result<serde_json::Value, String> {
         let config = self.config;
         let repo = &config.repo;
+        self.step = "install-hooks";
+        super::claude_hooks::install(repo, &self.sha, self.home, source.as_ref(), |paths| {
+            snapshot.capture_paths(paths).map_err(io::Error::other)
+        })
+        .map_err(|e| e.to_string())?;
         self.step = "advance";
         git(repo, &["merge", "--ff-only", &self.sha]).map_err(|e| e.to_string())?;
         if git(repo, &["rev-parse", "HEAD"]).map_err(|e| e.to_string())? != self.sha {
@@ -190,7 +134,7 @@ impl Cycle<'_> {
         Ok(release)
     }
 
-    /// Restore a cycle that never published its receipt before evaluating another release.
+    /// Resolve a pending journal before evaluating another release.
     fn recover(&mut self, pending: &Path, shared: &Path) -> Result<(), String> {
         self.step = "recovery";
         let Some(snapshot) = restore::Snapshot::load(pending)? else {
@@ -201,7 +145,9 @@ impl Cycle<'_> {
             return Ok(());
         };
         self.sha = snapshot.sha().into();
-        if receipt(shared, &self.sha, &self.config.host)? {
+        if snapshot.published(&self.config.repo, |sha| {
+            recovery_receipt(&receipt_path(shared, sha, &self.config.host), sha)
+        })? {
             return if self.dry_run {
                 self.trace(
                     "PLAN recovery",
@@ -212,7 +158,7 @@ impl Cycle<'_> {
                 snapshot.finish()
             };
         }
-        let error = "previous rollout stopped before publishing a receipt";
+        let error = "previous rollout has no verifiable receipt";
         if self.dry_run {
             self.trace(
                 "PLAN recovery",
@@ -324,7 +270,37 @@ fn receipt_path(shared: &Path, sha: &str, host: &str) -> PathBuf {
 
 /// Verify the canary or local host published a receipt for this exact revision.
 fn receipt(shared: &Path, sha: &str, host: &str) -> Result<bool, String> {
-    match fs::read_to_string(receipt_path(shared, sha, host)) {
+    receipt_matches(&receipt_path(shared, sha, host), sha)
+}
+
+/// Use an applicable local policy to verify publication of a journal without a recorded origin.
+pub(super) fn legacy_receipt(
+    repo: &Path,
+    home: &Path,
+    xdg_config: Option<&Path>,
+    sha: &str,
+) -> bool {
+    let Ok(config) = File::open(cli::policy_path(home, xdg_config))
+        .and_then(|file| serde_json::from_reader::<_, Config>(file).map_err(io::Error::other))
+    else {
+        return false;
+    };
+    let Ok(repo) = repo.canonicalize() else {
+        return false;
+    };
+    config.validate().is_ok()
+        && config.repo.canonicalize().is_ok_and(|path| path == repo)
+        && recovery_receipt(&receipt_path(&config.shared_dir(), sha, &config.host), sha)
+}
+
+/// Confirm publication when the shared receipt is readable and matches the journal's revision.
+fn recovery_receipt(path: &Path, sha: &str) -> bool {
+    path.is_absolute() && receipt_matches(path, sha).unwrap_or(false)
+}
+
+/// Compare the publication record to the exact revision in the journal or policy.
+fn receipt_matches(path: &Path, sha: &str) -> Result<bool, String> {
+    match fs::read_to_string(path) {
         Ok(value) => Ok(value == sha),
         Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(false),
         Err(error) => Err(error.to_string()),

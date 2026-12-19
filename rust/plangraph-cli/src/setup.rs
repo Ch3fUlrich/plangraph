@@ -6,6 +6,9 @@ use std::{
     process::Command,
 };
 
+#[path = "setup_oversight.rs"]
+mod oversight;
+
 #[path = "setup_artifact.rs"]
 mod artifact;
 #[cfg(target_os = "linux")]
@@ -51,6 +54,9 @@ pub fn run_selected(
     mode: Mode,
     component: Option<&str>,
 ) -> (i32, Vec<String>) {
+    if component == Some(oversight::COMPONENT) && cfg!(target_os = "linux") {
+        return oversight::run(home, mode);
+    }
     if component == Some("ci-dependencies") {
         return ci_dependencies(mode);
     }

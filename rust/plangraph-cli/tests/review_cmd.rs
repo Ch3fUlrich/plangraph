@@ -54,14 +54,15 @@ fn explicit_family_exclusion_preserves_the_writer_exclusion() {
     );
 }
 
+/// Review admits a stale head only if it merges cleanly with the fetched main tip.
 #[test]
 fn stale_head_is_refused() {
     let (tmp, work, bare, base_sha) = init_repo_with_origin();
 
-    // Create a feature branch commit from base_sha.
+    // Change the same line that main will change independently.
     git(&work, &["checkout", "-b", "feat"]);
-    fs::write(work.join("src_a.rs"), "pub fn a() -> i32 { 1 }\n").unwrap();
-    git(&work, &["add", "src_a.rs"]);
+    fs::write(work.join("fixture-seed.txt"), "feature\n").unwrap();
+    git(&work, &["add", "fixture-seed.txt"]);
     git(&work, &["commit", "-m", "feat\n\nWriter: gemini run-1"]);
     let feat_head = git(&work, &["rev-parse", "HEAD"]);
 
@@ -85,27 +86,48 @@ fn stale_head_is_refused() {
     let log = tmp.path().join("spawner.jsonl");
     let mock = write_mock_spawner(tmp.path(), &state, &log, "pass");
 
-    let out = Command::new(plangraph_bin())
-        .args([
-            "review",
-            "--repo",
-            work.to_str().unwrap(),
-            "--base",
-            &base_sha,
-            "--head",
-            &feat_head,
-            "--state",
-            state.to_str().unwrap(),
-        ])
-        .env("PLANGRAPH_SPAWNER_CMD", &mock)
-        .env("PYTHONPATH", repo_root().join("src"))
-        .output()
-        .unwrap();
+    let review = |head: &str| {
+        Command::new(plangraph_bin())
+            .args([
+                "review",
+                "--repo",
+                work.to_str().unwrap(),
+                "--base",
+                &base_sha,
+                "--head",
+                head,
+                "--state",
+                state.to_str().unwrap(),
+                "--dry-run",
+            ])
+            .env("PLANGRAPH_SPAWNER_CMD", &mock)
+            .env("PYTHONPATH", repo_root().join("src"))
+            .env("XDG_STATE_HOME", tmp.path().join("site-state"))
+            .output()
+            .unwrap()
+    };
 
+    let out = review(&feat_head);
     assert_eq!(out.status.code(), Some(2));
     let stderr = String::from_utf8_lossy(&out.stderr);
-    assert!(stderr.contains("base_stale"), "stderr={stderr}");
+    assert!(stderr.contains("base_stale: behind=1"), "stderr={stderr}");
     assert!(!log.exists(), "spawner should not be called on stale head");
+
+    git(&work, &["checkout", "-b", "clean", &base_sha]);
+    fs::write(work.join("src_a.rs"), "pub fn a() -> i32 { 1 }\n").unwrap();
+    git(&work, &["add", "src_a.rs"]);
+    git(&work, &["commit", "-m", "clean\n\nWriter: gemini run-1"]);
+    let clean_head = git(&work, &["rev-parse", "HEAD"]);
+    let out = review(&clean_head);
+    assert!(
+        out.status.success(),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    assert!(
+        log.exists(),
+        "the merge-clean stale head should reach routing"
+    );
 }
 
 #[test]

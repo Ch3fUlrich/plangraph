@@ -5,6 +5,24 @@ mod transport_config;
 use transport_config::configured_transport;
 
 const MAX_INPUT: u64 = 1024 * 1024;
+/// Give the bounded baseline export time to stream a full copy over a slow link.
+fn transport_timeout(args: &[String]) -> std::time::Duration {
+    std::time::Duration::from_secs(if args == ["snapshot-pull"] { 180 } else { 10 })
+}
+
+#[test]
+fn snapshots_have_a_streaming_budget_without_increasing_interactive_deadlines() {
+    for args in [["snapshot-pull"], ["recall"], ["probe-access"]] {
+        let args = args.map(str::to_owned);
+        let seconds = transport_timeout(&args).as_secs();
+        if args == ["snapshot-pull"] {
+            assert!((120..900).contains(&seconds));
+        } else {
+            assert_eq!(seconds, 10);
+        }
+    }
+}
+
 /// Dispatch host commands, central operations, and CLI-only outage reads.
 fn main() {
     let args: Vec<_> = std::env::args().skip(1).collect();
@@ -17,6 +35,7 @@ fn main() {
         }
         return;
     }
+    let timeout = transport_timeout(&args);
     let env = commands::Env::from_process();
     let state = env.default_state();
     if args == ["snapshot-pull", "--dry-run"] {
@@ -42,7 +61,7 @@ fn main() {
         let caps = og_memory::http::capabilities();
         let output = if needs_transport {
             let writer = matches!(args.first().map(String::as_str), Some("brief" | "submit"));
-            let transport = configured_transport(writer).unwrap_or_else(|reason| {
+            let transport = configured_transport(writer, timeout).unwrap_or_else(|reason| {
                 eprintln!("{reason}");
                 std::process::exit(1);
             });
@@ -66,7 +85,7 @@ fn main() {
         }
         std::process::exit(output.code);
     }
-    let transport = configured_transport(false).unwrap_or_else(|reason| {
+    let transport = configured_transport(false, timeout).unwrap_or_else(|reason| {
         eprintln!("{reason}");
         std::process::exit(1);
     });

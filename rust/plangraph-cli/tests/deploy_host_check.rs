@@ -299,3 +299,76 @@ exit 2
         ]
     );
 }
+
+/// Deploy readback works on release hosts that install only the bundled host-sync command.
+#[test]
+fn readback_uses_bundled_host_sync_when_the_standalone_binary_is_absent() {
+    let (repo, home) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+    manifest(repo.path(), BINARY);
+    let tools = home.path().join("tools");
+    fs::create_dir(&tools).unwrap();
+    write_executable(
+        tools.join("git"),
+        "#!/bin/sh\nif [ \"$3\" = rev-parse ]; then printf 'aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\\n'; fi\n",
+    );
+    write_executable(tools.join("cargo"), "#!/bin/sh\nexit 99\n");
+    let artifacts = home.path().join("artifacts/release");
+    fs::create_dir_all(&artifacts).unwrap();
+    fs::create_dir_all(home.path().join(".local/bin")).unwrap();
+    write_executable(artifacts.join("fixture"), "#!/bin/sh\nexit 99\n");
+
+    let dry = check(repo.path(), home.path(), "bin:fixture");
+    assert!(dry.status.success(), "{dry:?}");
+    assert!(dry.stdout.is_empty(), "{dry:?}");
+    let output = deploy_host(repo.path(), home.path(), "read", "bin:fixture");
+    assert!(output.status.success(), "{output:?}");
+    let readback: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
+    assert_eq!(readback["is_active"], "stale");
+}
+
+/// Generated disk hygiene settings satisfy the landed unit's dry run on a fixture home.
+#[cfg(target_os = "linux")]
+#[test]
+fn disk_hygiene_defaults_match_the_release_binary_and_systemd_units() {
+    let (repo, home) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+    manifest(repo.path(), include_str!("../../../deploy/manifest.toml"));
+    let home = home.path();
+    let units = repo.path().join("deploy/systemd");
+    let service = include_str!("../../../deploy/systemd/pg-disk-hygiene.service");
+    let timer = include_str!("../../../deploy/systemd/pg-disk-hygiene.timer");
+    fs::write(units.join("pg-disk-hygiene.service"), service).unwrap();
+    fs::write(units.join("pg-disk-hygiene.timer"), timer).unwrap();
+
+    let install = Command::new(env!("CARGO_BIN_EXE_plangraph"))
+        .env_clear()
+        .env("HOME", home)
+        .args(["host-sync", "--install-env", "disk-hygiene"])
+        .output()
+        .unwrap();
+    assert!(install.status.success(), "{install:?}");
+    assert!(home
+        .join(".config/plangraph/disk-hygiene-service.env")
+        .is_file());
+    fs::write(home.join(".config/plangraph/pins.json"), "[]").unwrap();
+    fs::create_dir_all(home.join("code/plangraph/.claude/worktrees")).unwrap();
+    fs::create_dir_all(home.join(".local/bin")).unwrap();
+    let bin = home.join(".local/bin/pg-disk-hygiene");
+    write_executable(bin, "#!/bin/sh\nexit 99\n");
+
+    let dry = check(repo.path(), home, "pg-disk-hygiene.timer");
+    assert!(dry.status.success(), "{dry:?}");
+    assert!(dry.stdout.is_empty(), "{dry:?}");
+
+    let analyze = Path::new("/usr/bin/systemd-analyze");
+    if analyze.is_file() {
+        let service_path = units.join("pg-disk-hygiene.service");
+        fs::write(&service_path, service.replace("%h", home.to_str().unwrap())).unwrap();
+        let verify = Command::new(analyze)
+            .args(["verify", "--man=no"])
+            .arg(service_path)
+            .arg(units.join("pg-disk-hygiene.timer"))
+            .output()
+            .unwrap();
+        assert!(verify.status.success(), "{verify:?}");
+    }
+}

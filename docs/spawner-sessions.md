@@ -164,8 +164,10 @@ a dedicated worker ref. The worker must resolve that ref to the pinned commit
 before it starts the session.
 
 The overflow caller passes the pinned commit and optional transferred ref to
-`plangraph overflow-placed-base` before launching the worker. It uses
-`PLANGRAPH_BIN` when configured and resolves `plangraph` on PATH otherwise.
+`overflow-placed-base` before launching the worker. It uses `PLANGRAPH_BIN`
+when configured, then `plangraph` or `pg-spawnd` on PATH. Both commands use the
+same Rust handler for the ref and pinned commit. When neither executable is
+available, admission reports a refusal for that host before trying another.
 
 Host bootstrap checks cover both Linux systemd scheduling and Windows task
 registration. The Windows watchdog bridge uses the CLI selected by bootstrap,

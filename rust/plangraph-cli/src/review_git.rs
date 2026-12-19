@@ -1,5 +1,5 @@
 //! Git freshness, writer-family trailer extraction, and per-file diff helpers for `plangraph review`.
-use crate::base_fresh::{check_ref, python_command};
+use crate::base_fresh::{check_ref_with_lag, python_command};
 use pg_worker_core::review_split::valid_diff_path;
 use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
@@ -71,11 +71,12 @@ pub fn resolve_and_check_fresh(
     let base_sha = resolve_commit(repo, base)?;
 
     // The one D-5661 gate (plangraph.spawner.base_fresh) decides; it refuses when no origin ref resolves.
-    check_ref(
+    check_ref_with_lag(
         &repo_root.to_string_lossy(),
         &head_sha,
         fetch_origin,
         Some(&repo_root),
+        |origin| review_merges_cleanly(&repo_root, origin, &head_sha),
     )
     .map_err(|reason| format!("refused: {reason}"))?;
 
@@ -94,6 +95,17 @@ pub fn resolve_and_check_fresh(
         base_sha,
         head_sha,
     })
+}
+
+/// Prove the same pinned main/head pair can merge without changing refs or the checkout.
+fn review_merges_cleanly(repo: &Path, origin: &str, head: &str) -> bool {
+    let mut command = Command::new("git");
+    command
+        .current_dir(repo)
+        .args(["merge-tree", "--write-tree", "--no-messages", origin, head]);
+    pg_worker_core::host_command::isolate_git(&mut command);
+    pg_worker_core::host_command::capture(&mut command, std::time::Duration::from_secs(60))
+        .is_ok_and(|output| output.status.success())
 }
 
 /// The commits of one writer-family set: the review seat for them comes from outside `families`.
@@ -230,4 +242,32 @@ mod tests {
             1
         );
     }
+}
+
+/// Review lag can be accepted for the pinned main tip only when the two histories merge.
+#[test]
+fn review_lag_requires_a_clean_merge_of_the_exact_commits() {
+    let dir = tempfile::tempdir().unwrap();
+    let git = |args: &[&str]| {
+        let output = pg_worker_core::git_test_support::command(dir.path())
+            .args(args)
+            .output()
+            .unwrap();
+        assert!(output.status.success(), "{args:?}: {output:?}");
+        String::from_utf8(output.stdout).unwrap().trim().to_owned()
+    };
+    git(&["init", "-q", "-b", "main"]);
+    let change = |content| {
+        std::fs::write(dir.path().join("shared"), content).unwrap();
+        git(&["add", "shared"]);
+        git(&["commit", "-qm", "fixture"]);
+        git(&["rev-parse", "HEAD"])
+    };
+    let base = change("base\n");
+    let head = change("landed\n");
+    let advanced = change("after landing\n");
+    assert!(review_merges_cleanly(dir.path(), &advanced, &head));
+    git(&["checkout", "--detach", &base]);
+    let conflicting = change("independent edit\n");
+    assert!(!review_merges_cleanly(dir.path(), &conflicting, &head));
 }

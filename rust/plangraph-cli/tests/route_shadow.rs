@@ -375,3 +375,60 @@ fn reports_pinned_share_and_group_failure_rates_into_a_dated_file() {
         assert_eq!(refused.status.code(), Some(2), "{args:?}");
     }
 }
+
+#[test]
+fn shadow_log_report_counts_first_leg_agreement_per_role_and_unmeasured_legs() {
+    let tmp = tempfile::tempdir().unwrap();
+    let log = tmp.path().join("route-utility-shadow.jsonl");
+    let line = |role: &str, live: &[&str], utility: &[&str], unmeasured: &[&str]| {
+        json!({"ts": 1.0, "role": role, "live": live, "utility": utility, "u_core": {},
+               "unmeasured": unmeasured,
+               "top_agrees": live.first().map(|l| utility.first() == Some(l))})
+        .to_string()
+    };
+    std::fs::write(
+        &log,
+        [
+            line("implement", &["a", "b"], &["a", "b"], &[]),
+            line("implement", &["a", "b"], &["b", "a"], &[]),
+            line("review", &["c", "d"], &["c", "d"], &["d"]),
+            line("review", &[], &[], &[]),
+            "not json".into(),
+        ]
+        .join("\n"),
+    )
+    .unwrap();
+    let run = |extra: &[&str]| {
+        Command::new(env!("CARGO_BIN_EXE_plangraph"))
+            .args(["route-shadow", "--log"])
+            .arg(&log)
+            .args(extra)
+            .output()
+            .unwrap()
+    };
+    let output = run(&["--json"]);
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let report: Value = serde_json::from_slice(&output.stdout).unwrap();
+    assert_eq!(report["routes"], 4);
+    assert_eq!(report["compared"], 3);
+    assert_eq!(report["top_agrees"], 2);
+    assert_eq!(report["reordered"], 1);
+    assert_eq!(report["invalid_lines"], 1);
+    assert_eq!(report["by_role"]["implement"]["top_agree_rate"], 0.5);
+    assert_eq!(report["by_role"]["review"]["top_agree_rate"], 1.0);
+    assert_eq!(report["unmeasured"], json!({"d": 1}));
+    assert_eq!(report["disagreements"], json!({"a -> b": 1}));
+    let text = run(&[]);
+    assert!(text.status.success());
+    let text = String::from_utf8(text.stdout).unwrap();
+    assert!(
+        text.starts_with("all\troutes 4\tsame first leg 2 of 3 (66.7%)\treordered 1\n"),
+        "{text}"
+    );
+    assert!(text.contains("differs\ta -> b\t1\n"), "{text}");
+    assert!(text.contains("unmeasured\td\t1\n"), "{text}");
+}

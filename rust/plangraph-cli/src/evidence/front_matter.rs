@@ -58,7 +58,8 @@ impl Article<'_> {
     }
 }
 
-pub(super) fn parse(text: &str) -> Result<Article<'_>, String> {
+/// Read one YAML mapping bounded by the document's front matter markers.
+pub fn mapping(text: &str) -> Result<(Yaml<'_>, &str), String> {
     let mut lines = text.split_inclusive('\n');
     let opening = lines
         .next()
@@ -76,8 +77,15 @@ pub(super) fn parse(text: &str) -> Result<Article<'_>, String> {
     };
     let documents = Yaml::load_from_str(header)
         .map_err(|error| format!("invalid YAML front matter: {error}"))?;
-    let [Yaml::Mapping(metadata)] = documents.as_slice() else {
-        return Err("front matter must contain one YAML mapping".into());
+    match documents.as_slice() {
+        [Yaml::Mapping(_)] => Ok((documents.into_iter().next().unwrap(), body)),
+        _ => Err("front matter must contain one YAML mapping".into()),
+    }
+}
+
+pub(super) fn parse(text: &str) -> Result<Article<'_>, String> {
+    let (Yaml::Mapping(ref metadata), body) = mapping(text)? else {
+        unreachable!("mapping validates its result");
     };
     let article = project(metadata, ARTICLE_FIELDS)?;
     for field in ["title", "date", "status"] {

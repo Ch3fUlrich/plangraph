@@ -343,3 +343,6 @@ fn state_shadow_generates_role_config_from_seed_and_launch_record_once() {
         "{\"kept\":true}"
     );
 }
+
+#[path = "host_sync_env/profile.rs"]
+mod profile;

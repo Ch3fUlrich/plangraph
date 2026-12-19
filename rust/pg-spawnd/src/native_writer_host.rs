@@ -12,7 +12,7 @@ use std::{
     fs,
     io::{Read, Seek, SeekFrom},
     path::PathBuf,
-    process::{Command, ExitStatus},
+    process::Command,
 };
 
 /// Native Codex writer model (operator D-7223).
@@ -114,24 +114,6 @@ fn output(command: &mut Command) -> Result<String, String> {
     }
     Ok(String::from_utf8_lossy(&result.stdout).trim().into())
 }
-fn shared_check_error(status: &ExitStatus, output: &str) -> Option<String> {
-    if retryable_check_exit(status.code()) {
-        Some(format!("{}: {output}", native_writer::FAST_CHECKS_BUSY))
-    } else if status.success() {
-        None
-    } else {
-        Some(format!(
-            "plangraph fast-checks failed ({status}):\n{output}"
-        ))
-    }
-}
-
-/// Both a busy pool and a loaded test host permit retrying the same head.
-fn retryable_check_exit(code: Option<i32>) -> bool {
-    use pg_worker_core::fast_check_stamp::{BUSY_EXIT, HOST_BUSY_EXIT};
-    matches!(code, Some(BUSY_EXIT | HOST_BUSY_EXIT))
-}
-
 impl Host {
     fn cargo_build(&self) -> Result<Placement, String> {
         if let Ok(record) = fs::read(&self.record_path) {
@@ -426,6 +408,7 @@ impl Host {
         self.fast_checks_with_scrub_at(head, scrub, &Value::Null)
     }
 
+    /// Run the owned gates and the selected host's checks for an exact head.
     #[rustfmt::skip]
     fn fast_checks_with_scrub_at(&mut self, head: &str, scrub: Option<&Path>, placement: &Value) -> Result<(), Box<dyn std::error::Error>> {
         let _guard = crate::writer_control::mutation_guard(&self.record_path)?;
@@ -468,13 +451,7 @@ impl Host {
             shared.status, if stdout.ends_with('\n') { "" } else { "\n" });
         log.push_str(&block);
         pg_worker_core::run::record_io::atomic_write_private(&stamp.with_extension("log"), log.as_bytes())?;
-        if remote.is_some() && !shared.status.success()
-            && retryable_check_exit(stdout.lines().filter_map(|line| line.strip_prefix("== rc=")).next_back()
-                .and_then(|code| code.parse::<i32>().ok()))
-        {
-            return Err(format!("{}: {block}", native_writer::FAST_CHECKS_BUSY).into());
-        }
-        if let Some(error) = shared_check_error(&shared.status, &block) {
+        if let Some(error) = check_host::shared_check_error(&shared.status, remote.map(|_| stdout.as_ref()), &block) {
             return Err(error.into());
         }
         let receipt = pg_worker_core::worktree::fast_check_stamp(&self.cwd, head)?;

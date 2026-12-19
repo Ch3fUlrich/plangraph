@@ -5,6 +5,7 @@ pub mod baseline;
 pub mod batch_audit;
 pub mod batch_merge;
 pub mod batch_size;
+pub mod bench_fetch;
 pub mod brief_tests;
 pub mod ci_select;
 pub mod ci_watch;
@@ -22,6 +23,9 @@ pub mod gate_alert;
 pub mod handoff_form;
 pub mod host_link_bridge;
 pub mod host_sync;
+pub mod keeper_commit_map;
+#[cfg(unix)]
+pub mod keeper_commit_remap;
 pub mod keeper_define;
 pub mod keeper_deploy;
 pub mod keeper_events;
@@ -40,6 +44,7 @@ pub mod omniroute_go;
 pub mod operator_turns;
 pub mod oversight;
 pub mod paths;
+pub mod plan_order_launch;
 pub mod probe_ledger;
 pub mod review;
 mod review_git;
@@ -54,6 +59,7 @@ pub mod runner;
 pub mod setup;
 pub mod site;
 pub mod slices;
+pub mod spec;
 pub mod state_shadow;
 /// The one copy of the shared Python test launcher for this crate's unit tests.
 #[cfg(test)]

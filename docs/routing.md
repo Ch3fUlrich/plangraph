@@ -149,6 +149,44 @@ are descriptive estimates. Paired replay will compare both policies on the
 same work. The sample flag marks rows below ten attempts by default.
 Use `--sample-floor N` to show a different threshold.
 
+## Benchmark cells and the utility shadow
+
+`plangraph bench-fetch` uses the Artificial Analysis V2 language models API
+with the `x-api-key` header. The key comes from `ARTIFICIALANALYSIS_API_KEY` or the
+mode-0600 file `~/.config/plangraph/artificialanalysis.key`. It tries the Pro
+endpoint, switches to the free endpoint on an initial HTTP 403, and follows
+`pagination.has_more` until the last page. It records the reported tier and
+index version and stores each model's full JSON record, including nulls, in
+`benchmark_source_models`. It also stores queryable index, pricing and
+performance columns. Performance V3 means take precedence over older medians.
+
+`rust/plangraph-cli/benchmark_legs.toml` names one cell per route leg model, harness
+and effort; its source slug is the model id's last segment (lowercase, dots as
+dashes, effort appended) unless an alias `slug` is given. Give efforts separate
+cells when their source aliases differ, as with default and xhigh Muse Spark.
+Each matched cell
+with a score becomes a `catalog_benchmark_measurements` row with origin `aa-index`. The
+score uses the intelligence index, the task cost uses the published
+Intelligence Index cost per task, and `source_record` includes price and output
+speed when available. The report lists matched slugs with null scores in
+`unscored` and their existing route measurements remain available.
+`--cells` prints the cells with
+their slugs. `--source FILE` reads a saved response instead. Finished runs of the last 30
+days (`--days N`; Keeper telemetry, or `--attempts FILE`, or `--no-own`) add an
+`own` row per cell once it has 20 runs: the share of `ok` exits as score. The
+catalog (`--catalog`, else `PLANGRAPH_CATALOG_DB`, else the default path) must
+already hold the route tables. The JSON summary counts models with an
+intelligence score and models with an input or output token price. The command
+exits 1 when a configured slug is missing from the source. Matched rows are
+stored and missing slugs are listed in `unmatched`.
+`rust/plangraph-cli/tests/bench_fetch.rs` checks benchmark coverage for the
+route candidates. `plangraph route-shadow --log FILE [--json]` summarises
+recorded live and utility-ranked leg orders per role.
+
+Standalone Antigravity launches use role-specific headless permissions. A
+review can use the plan-mode model's read tools, while an implementation
+receives the write permission needed for its workspace.
+
 ## DeepSeek review identity (D-5641, D-5643)
 
 The `omniroute-deepseek-flash` subscription leg requests

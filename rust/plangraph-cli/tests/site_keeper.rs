@@ -104,6 +104,10 @@ fn a_profile_sets_url_token_file_pythonpath_and_timeout() {
 #[test]
 fn role_scoped_preview_routes_abbreviations_and_global_options() {
     let (dir, cfg) = world(true);
+    assert!(dir
+        .path()
+        .join("checkout/src/plangraph/keeper/cli.py")
+        .is_file());
     let cwd = dir.path().join("caller");
     let args = strings(&[
         "--conf=fixture",
@@ -227,5 +231,35 @@ fn the_cli_runs_the_client_in_the_checkout_and_passes_its_exit_code() {
     assert!(
         log.contains("\"role\":\"plan-order\"") && log.contains("\"exit\":7"),
         "{log}"
+    );
+}
+
+// A missing pg global-option argument must reach argparse, not the preview router.
+#[test]
+fn a_missing_config_value_does_not_dispatch_to_the_native_preview() {
+    let (dir, cfg) = world(true);
+    let options = strings(&[
+        "--config",
+        "--json",
+        "define",
+        "--check",
+        "--file",
+        "fixture.json",
+    ]);
+    let invocation = plan(
+        dir.path(),
+        &cfg,
+        "plan-order",
+        &options,
+        Path::new("/caller"),
+    )
+    .unwrap();
+    assert!(invocation
+        .args
+        .windows(2)
+        .any(|pair| pair == ["--config", "--json"]));
+    assert_ne!(
+        invocation.program,
+        std::env::current_exe().unwrap().to_string_lossy()
     );
 }

@@ -19,6 +19,23 @@ use std::{
 
 const RUN: &str = "run-resumed";
 
+/// Python fleet callers resolve pg-spawnd, which serves the shared registry projection.
+#[test]
+fn spawnd_genconfig_serves_remote_checkout_sources() {
+    let root = tempfile::tempdir().unwrap();
+    let registry = root.path().join("hosts.json");
+    fs::write(&registry, r#"{"hosts":[{"id":"fixture","aliases":["worker"],"os":"linux","transport":"ssh","repos":{"plangraph":{"root":"/srv/fixture"}},"caps":{"mem_floor_mb":1}}]}"#).unwrap();
+    let output = Command::new(env!("CARGO_BIN_EXE_pg-spawnd"))
+        .args(["genconfig", "sources", "--registry"])
+        .arg(registry)
+        .output()
+        .unwrap();
+    assert!(output.status.success(), "{output:?}");
+    let sources: Value = serde_json::from_slice(&output.stdout).unwrap();
+    assert_eq!(sources["names"]["worker"]["src"], "/srv/fixture/src");
+    assert_eq!(sources["targets"]["fixture"][0], sources["names"]["worker"]);
+}
+
 struct Fleet {
     root: common::TempDir,
     response: PathBuf,

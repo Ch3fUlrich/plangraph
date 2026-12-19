@@ -131,7 +131,12 @@ mod writer_ledger;
 
 use pg_worker_core::host_probe::probe;
 
+/// Dispatch the native spawner, its local tools, or the installed compatibility launcher.
 fn main() {
+    let mut native_args = std::env::args_os().skip(1);
+    if native_args.next().as_deref() == Some(std::ffi::OsStr::new("genconfig")) {
+        std::process::exit(pg_worker_core::host_projection_cli::run(native_args));
+    }
     if std::env::var_os("PG_SPAWND_INSTALLED_LAUNCHER").is_some() {
         // The launcher selects compatibility routing once. Its Python adapter invokes
         // pg-spawnd in daemon mode for owner journals and record publication.

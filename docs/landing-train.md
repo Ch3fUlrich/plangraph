@@ -443,8 +443,9 @@ the selection for the landing owner to diagnose.
 
 The landing owner can install the user units `pg-land-train-tick.service` and
 `pg-land-train-tick.timer`. Set `PG_LAND_TICK_REPO` and `PG_LAND_TICK_CONFIG` in
-`~/.config/plangraph/land-train-tick.env`. The timer checks each minute, and the
-JSON mode controls whether each tick reports or applies its plan.
+`~/.config/plangraph/land-train-tick.env`. The timer checks each minute. Its
+service requires the environment file, starts after `network-online.target`
+and has a 30-minute start timeout. JSON mode controls whether each tick reports or applies its plan.
 
 ### Drive observed parallel trains
 

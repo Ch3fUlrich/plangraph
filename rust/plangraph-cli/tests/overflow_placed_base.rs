@@ -5,6 +5,7 @@ mod test_python;
 #[test]
 fn fallback_helper_errors_are_checkout_refusals() {
     let output = test_python::command()
+        .env_remove("PLANGRAPH_BIN")
         .args([
             "-c",
             r#"
@@ -49,9 +50,39 @@ fn remote_spawn_pins_the_checkout_head_without_a_placement_ref() {
     let mut python = test_python::command();
     assert!(test_python::use_cargo_binary(&mut python, "plangraph"));
     let output = python
-        .args([
-            "-c",
-            r#"
+        .args(["-c", PINNED_CHECKOUT])
+        .env("PLANGRAPH_BIN", env!("CARGO_BIN_EXE_plangraph"))
+        .output()
+        .unwrap();
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+}
+
+/// A missing launch binary is an OS error, handled as a per-host refusal by the caller.
+#[test]
+fn missing_placed_base_binary_is_a_host_refusal() {
+    let fixture = tempfile::tempdir().unwrap();
+    let mut python = test_python::command();
+    pg_worker_core::git_test_support::configure(&mut python, fixture.path());
+    let result = python
+        .env("PATH", fixture.path())
+        .env_remove("PLANGRAPH_BIN")
+        .args(["-c", PINNED_CHECKOUT])
+        .output()
+        .unwrap();
+    let stderr = String::from_utf8_lossy(&result.stderr);
+    assert!(!result.status.success(), "{result:?}");
+    assert!(
+        stderr.contains("FileNotFoundError:") && stderr.contains("pg-spawnd"),
+        "{stderr}"
+    );
+    assert!(!stderr.contains("RuntimeError:"), "{stderr}");
+}
+
+const PINNED_CHECKOUT: &str = r#"
 import json
 import shlex
 import subprocess
@@ -84,7 +115,7 @@ for diff, placement, expected in [
         return subprocess.CompletedProcess(argv, 0, head)
 
     card = {'repo': '/fixture/source', **({'diff_ref': diff} if diff else {})}
-    with patch('plangraph.fleet_snapshot._projection_binary', side_effect=RuntimeError('helper absent')), \
+    with patch('shutil.which', return_value=None), \
          patch.object(overflow, 'native_placement', return_value=placement), \
          patch.object(prompt_input, 'review_transfer_steps', return_value=([], [])), \
          patch.object(prompt_input, 'placement_transfer_steps', return_value=([], [])), \
@@ -92,17 +123,7 @@ for diff, placement, expected in [
         result = overflow.remote_spawn('fixture-host', host, card, 'fixture', [],
                                        automatic=True, checkout_head=head)
         assert result['status'] == 'running', result
-"#,
-        ])
-        .env("PLANGRAPH_BIN", env!("CARGO_BIN_EXE_plangraph"))
-        .output()
-        .unwrap();
-    assert!(
-        output.status.success(),
-        "{}",
-        String::from_utf8_lossy(&output.stderr)
-    );
-}
+"#;
 
 /// Ship and recover an exact writer checkout through a disposable worker repository.
 #[cfg(unix)]
@@ -162,6 +183,10 @@ fn registered_writer_checkout_round_trips_the_pinned_commit() {
 
         let mut python = test_python::command();
         assert!(test_python::use_cargo_binary(&mut python, "plangraph"));
+        python.env(
+            "PLANGRAPH_BIN",
+            test_python::cargo_binary("plangraph").unwrap(),
+        );
         pg_worker_core::git_test_support::configure(&mut python, fixture.path());
         let result = python
             .args(["-c", REGISTERED_CHECKOUT, case])
@@ -320,3 +345,32 @@ with ExitStack() as patches:
         assert refreshed['head_sha'] == head
         assert shlex.split(refreshed['fetch_cmd'])[-1] == head
 "#;
+
+/// A registered placement without a transfer bundle still needs a worker ref.
+#[test]
+fn fallback_worker_ref_is_generated_only_for_registered_checkouts() {
+    let run = |registry| {
+        let output = std::process::Command::new(test_python::cargo_binary("plangraph").unwrap())
+            .args([
+                "overflow-fallback-placement",
+                &"a".repeat(40),
+                "refs/heads/placement/",
+                registry,
+            ])
+            .output()
+            .unwrap();
+        assert!(output.status.success(), "{output:?}");
+        serde_json::from_slice::<serde_json::Value>(&output.stdout).unwrap()
+    };
+    assert!(run("False").is_null());
+    let placement = run("True");
+    assert_eq!(placement["sha"], "a".repeat(40));
+    assert!(placement["staged"].is_null());
+    let suffix = placement["ref"]
+        .as_str()
+        .unwrap()
+        .strip_prefix("refs/heads/placement/")
+        .unwrap();
+    assert_eq!(suffix.len(), 32);
+    assert!(suffix.bytes().all(|byte| byte.is_ascii_hexdigit()));
+}

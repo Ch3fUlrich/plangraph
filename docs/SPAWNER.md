@@ -73,7 +73,7 @@ before booking, and a failed seat in the initial group prevents approval.
 
 A native writer places its fast checks on the least-loaded eligible fleet host (see [native writer run contract](native-codex-writer.md#fast-check-placement)); `plangraph-spawn resume RUN_ID --prompt-file PATH` resumes a fix round on the owning host ([resume](native-codex-writer.md#resume-a-fix-round)).
 The placement probe receives the writer's Cargo target reservation. The check runner configures Cargo on the host that executes the check.
-The writer also passes its previous named fast-check failures to that host so the tests can replay before the affected suite.
+The writer passes named failures to that host for replay before the affected suite and retries on its own host when the remote check times out under load.
 
 Python spawn identity removes repeated copies of the same project prefix before launching (for example, `demo:demo:KEY` becomes `demo:KEY`); other colon-qualified IDs remain intact. Record-derived completion SHAs must be exactly 40 hex characters, without trailing newlines; malformed heads refuse immediately rather than entering the persistence retry budget.
 The `evidence.json` manual path also refuses any supplied `item_key` or `key` that differs from `--key`, including null or conflicting aliases, before reading reviewer tokens or posting. Missing-seat events are deduplicated against launch events and remain persisted on dry runs and queue refusals.
@@ -114,8 +114,8 @@ from the worker-core hosts registry (`$XDG_CONFIG_HOME/plangraph/hosts.json`,
 or `~/.config/plangraph/hosts.json`), the same location used by fleet-sync.
 Local identity is `PLANGRAPH_HOST_NAME` when set, otherwise registry `self`;
 IDs and aliases resolve case-insensitively. The registry also supplies SSH
-routes, eligible roles, and the `public_repos` list of approved repository
-IDs (default `plangraph`). A public repository is matched by its Git common
+routes, eligible roles, and the `public_repos` list of approved repository IDs (default `plangraph`).
+The spawner derives routes through the Rust registry projection. A public repository is matched by its Git common
 directory, so a linked worktree at any depth counts as the registered
 checkout it belongs to. A host takes remote work only with `remote_placement: true`. Missing registry caps exclude a host from overflow. Local admission uses
 conservative defaults of floor 3000 MB and role 2048 MB when the registry is

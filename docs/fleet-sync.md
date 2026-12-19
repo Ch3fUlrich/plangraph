@@ -75,10 +75,23 @@ on main are eligible, not their second-parent commits.
 Check results are selected by completed/started (or status updated/created)
 timestamp, not API response order; equal-time conflicting results fail closed.
 
-`genconfig write --registry PATH` derives ps-hosts.json and overflow-hosts.json
+`plangraph genconfig write --registry PATH` derives ps-hosts.json and overflow-hosts.json
 under `$XDG_CONFIG_HOME/plangraph` (default `~/.config/plangraph`). Each file is
-atomically replaced; the pair is not a transaction. `genconfig check` exits 1
-on semantic drift, including hand edits. Both print a one-line summary.
+atomically replaced; the pair is not a transaction. `plangraph genconfig check` exits 1
+on semantic drift, including hand edits. Both print a one-line summary. In-memory callers
+can pass `--registry - --status-json` to read a JSON exit code on standard output.
+The native command generates both projections. For a rejected
+registry field, the command prints its path and bounded value on one error
+line before writing either projection. Release installation uses the same
+generator and includes the diagnostic in its failure log.
+`plangraph genconfig sources --registry PATH` emits checkout routes by host
+name, alias, and SSH target. The Python fleet-sync and spawner callers share
+the Rust projection through `pg-spawnd genconfig`. An unavailable or rejected
+projection leaves the configured remote query paths in use and disables
+registry-derived overflow placement.
+Overflow uses the transferred checkout ref when one exists. For a registered
+writer checkout that needs no bundle, it creates a worker placement ref at
+the pinned commit. Other launches can keep the original checkout commit.
 The default registry is that directory's `hosts.json`. The projections use
 the current main checkout at `repos.plangraph.root` and route to `ssh_target`
 or the host ID. Add a Linux registry entry with `wsl_distro` for a WSL host
@@ -95,7 +108,7 @@ sets `remote_placement: true`; the default is off and the host refuses with
 "remote placement closed". The generated overflow
 projection retains `floor_mb` from the registry for status consumers.
 `host-sync --install-release` regenerates both projections from `hosts.json`,
-including when its binaries are already current. Use `genconfig write` to
+including when its binaries are already current. Use `plangraph genconfig write` to
 apply a registry edit between installs. See
 [post-merge verification](host-tools.md#three-host-writer-and-review-rollout).
 
@@ -200,6 +213,10 @@ It re-verifies resolution on `PATH` and prints `LINKED <tool>: ...` on success
 or a named `FAIL <tool>: ...` line (exiting `1`) when the tool cannot be linked
 or still does not resolve on `PATH`.
 
+The Rust host-sync command and release installer look for Muse Code in the
+service PATH and then the user's `~/.local/bin`, including `muse.cmd` on Windows.
+A missing installation prints `WARN muse`.
+
 ## Keeper lazy-import review disposition
 
 The admin import LOW does not apply: `src/plangraph/keeper/cli.py:308`
@@ -224,8 +241,3 @@ requiring `pgrep`. Positive keeper detection takes precedence over a prior unit
 error in the HELD diagnostic. Headless user-bus failures and unavailable process
 tools remain inconclusive and HELD; no-process alone does not prove an unreadable
 user unit absent. See the state contract for the verified launch inventory.
-
-The Rust registry projection validates field types before generating the
-overflow and process-list views. A rejected field is identified by its
-registry path. The bridge can accept a registry on stdin when the caller
-already holds a snapshot.

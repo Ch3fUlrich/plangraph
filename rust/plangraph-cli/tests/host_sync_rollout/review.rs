@@ -127,11 +127,57 @@ exec /usr/bin/git "$@"
 fn tracking_ref_advance_after_health_is_a_successful_activation() {
     let fixture = Fixture::new();
     fixture.checks(Some("success"));
+    let next = next_release(&fixture);
+    fs::write(fixture.home.join("newer-ref"), &next).unwrap();
+    write_executable(
+        fixture.tools.join("fixture-spawn"),
+        r#"#!/bin/sh
+set -eu
+git update-ref refs/remotes/origin/main "$(cat "$HOME/newer-ref")"
+"#,
+    );
+    assert_activation_detects_drift(&fixture, &next);
+}
+
+/// Track the approved revision through the entire mirror sync before reporting the host current.
+#[test]
+fn tracking_ref_advance_during_mirror_sync_is_reported() {
+    let fixture = Fixture::new();
+    fixture.checks(Some("success"));
+    let next = next_release(&fixture);
+    fs::write(fixture.home.join("newer-ref"), &next).unwrap();
+    Fixture::git_at(fixture.temp.path(), &["clone", "-q", "origin", "mirror"]);
+    let mirror = fixture.temp.path().join("mirror");
+    Fixture::git_at(&mirror, &["reset", "--keep", &fixture.base]);
+    let mirror_git = fixture.tools.join("mirror-git");
+    write_executable(
+        &mirror_git,
+        r#"#!/bin/sh
+set -eu
+/usr/bin/git "$@"
+if [ "$1" = merge ]; then
+  /usr/bin/git -C "$HOME/../repo" update-ref refs/remotes/origin/main "$(cat "$HOME/newer-ref")"
+fi
+"#,
+    );
+    let mut config: Value = serde_json::from_slice(&fs::read(&fixture.config).unwrap()).unwrap();
+    config["checkout_mirrors"] = json!({"windows-native": {"root": mirror, "git": mirror_git}});
+    fs::write(&fixture.config, config.to_string()).unwrap();
+
+    assert_activation_detects_drift(&fixture, &next);
+    assert_eq!(
+        Fixture::git_at(&mirror, &["rev-parse", "HEAD"]),
+        fixture.tip
+    );
+}
+
+/// Create a newer release object without changing the test origin's approved tip.
+fn next_release(fixture: &Fixture) -> String {
     let tree = Fixture::git_at(
         &fixture.repo,
         &["rev-parse", &format!("{}^{{tree}}", fixture.tip)],
     );
-    let next = Fixture::git_at(
+    Fixture::git_at(
         &fixture.repo,
         &[
             "-c",
@@ -145,15 +191,11 @@ fn tracking_ref_advance_after_health_is_a_successful_activation() {
             "-m",
             "next release",
         ],
-    );
-    fs::write(fixture.home.join("newer-ref"), &next).unwrap();
-    write_executable(
-        fixture.tools.join("fixture-spawn"),
-        r#"#!/bin/sh
-set -eu
-git update-ref refs/remotes/origin/main "$(cat "$HOME/newer-ref")"
-"#,
-    );
+    )
+}
+
+/// A changed tracking ref leaves the verified release receipt while surfacing stale readback.
+fn assert_activation_detects_drift(fixture: &Fixture, next: &str) {
     let advanced = fixture.run();
     assert_eq!(advanced.status.code(), Some(1), "{advanced:?}");
     let stderr = String::from_utf8_lossy(&advanced.stderr);
@@ -165,7 +207,7 @@ git update-ref refs/remotes/origin/main "$(cat "$HOME/newer-ref")"
     assert_eq!(fs::read_to_string(receipt).unwrap(), fixture.tip);
     assert!(!shared.join(format!("{}.bad", fixture.tip)).exists());
     assert!(!fixture.home.join("requests").exists());
-    let findings = open_findings(&fixture);
+    let findings = open_findings(fixture);
     assert_eq!(findings.len(), 1, "{findings:?}");
     assert_eq!(findings[0]["evidence"]["step"], "freshness");
 }

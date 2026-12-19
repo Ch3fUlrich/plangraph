@@ -263,3 +263,17 @@ fn remote_check_exhausting_its_slot_wait_uses_the_writers_lease() {
     assert_eq!(driver.stamped, ["head-1"]);
     assert!(driver.waits.is_empty());
 }
+
+/// A loaded remote host retries on the writer's host with the same head.
+#[test]
+fn remote_check_timing_out_under_load_retries_on_the_writer() {
+    let mut driver = fake(vec![
+        "fast_checks_busy: host_busy: affected-tests timed out",
+    ]);
+    let result = run(&mut driver, json!({"host":"writer"}), "brief");
+    assert_eq!(result["exit_code"], 0, "{result}");
+    assert_eq!(driver.selected_hosts, ["idle", "writer"]);
+    assert_eq!(driver.checked, ["head-1", "head-1"]);
+    assert_eq!(driver.stamped, ["head-1"]);
+    assert!(driver.waits.is_empty());
+}

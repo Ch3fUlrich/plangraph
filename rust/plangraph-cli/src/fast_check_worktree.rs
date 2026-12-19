@@ -267,23 +267,34 @@ pub(super) fn run_at(
         fs::rename(&compiled, stamp.with_extension("compile.json"))
             .map_err(|error| error.to_string())?;
     }
-    if status.code() == Some(receipt::HOST_BUSY_EXIT) {
-        let _ = fs::remove_file(&results);
-        return Err(format!("{}: no receipt for {head}", receipt::HOST_BUSY));
-    }
+    settle_at(root, head, &tree, &results, status, candidate, lane_base)
+}
+
+/// Publish the check result under the scope and inputs used by the child.
+pub(super) fn settle_at(
+    root: &Path,
+    head: &str,
+    tree: &str,
+    results: &Path,
+    status: ExitStatus,
+    candidate: Option<Candidate>,
+    lane_base: Option<&str>,
+) -> Result<()> {
     if status.code() != Some(receipt::BUSY_EXIT) {
         if let Some(candidate) = candidate {
-            let (checks, budget) = read_checks(&results)?;
+            let (mut checks, budget) = read_checks(results)?;
+            record_failed_exit(&mut checks, status);
             return super::lane_gate::settle_candidate(
-                root, head, candidate, &tree, &checks, budget, status,
+                root, head, candidate, tree, &checks, budget, status,
             );
         }
         if let Some(base) = lane_base {
-            let (checks, budget) = read_checks(&results)?;
-            return super::lane_gate::settle_lane(root, head, base, &tree, &checks, budget, status);
+            let (mut checks, budget) = read_checks(results)?;
+            record_failed_exit(&mut checks, status);
+            return super::lane_gate::settle_lane(root, head, base, tree, &checks, budget, status);
         }
     }
-    settle(root, head, Some(&tree), &results, status)
+    settle(root, head, Some(tree), results, status)
 }
 
 /// Publish checks with their verified checkout tree, when the caller ran in a reservation.
@@ -300,23 +311,42 @@ pub(super) fn settle(
             "{POOL_BUSY}: nothing checked; no receipt for {head}"
         ));
     }
+    record_failed_exit(&mut checks, status);
+    // Publish the outcome of completed or failed checks so push and review can read it.
+    match tree {
+        Some(tree) => receipt::publish_owned(root, head, tree, &checks, budget)?,
+        None => receipt::publish_with_budget(root, head, &checks, budget)?,
+    };
+    check_status(head, status, || {
+        format!("owned worktree checks failed ({status})")
+    })
+}
+
+/// Keep a receipt red if the child failed before reporting a failing check.
+fn record_failed_exit(checks: &mut Vec<receipt::Check>, status: ExitStatus) {
     if !status.success() && checks.iter().all(|check| check.rc == 0) {
-        // A child that died before it listed a failure still leaves a red receipt.
         checks.push(receipt::Check {
             label: "fast-checks".into(),
             rc: status.code().unwrap_or(-1),
             seconds: 0.0,
         });
     }
-    // Publish the outcome of completed or failed checks so push and review can read it.
-    match tree {
-        Some(tree) => receipt::publish_owned(root, head, tree, &checks, budget)?,
-        None => receipt::publish_with_budget(root, head, &checks, budget)?,
-    };
-    if !status.success() {
-        return Err(format!("owned worktree checks failed ({status})"));
+}
+
+/// Preserve a loaded-host retry exit after the appropriate receipt is published.
+pub(super) fn check_status(
+    head: &str,
+    status: ExitStatus,
+    failure: impl FnOnce() -> String,
+) -> Result<()> {
+    match status.code() {
+        Some(0) => Ok(()),
+        Some(receipt::HOST_BUSY_EXIT) => Err(format!(
+            "{}: affected tests timed out for {head}",
+            receipt::HOST_BUSY
+        )),
+        _ => Err(failure()),
     }
-    Ok(())
 }
 
 #[cfg(test)]

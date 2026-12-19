@@ -37,20 +37,20 @@ fn floor(policy: &[u8], name: &str) -> io::Result<Option<u64>> {
 
 const ROOT_BINARY: &str = "/usr/local/bin/pg-spawnd";
 const UNIT: &str = "pg-wsl-cache-guard";
+const UNIT_DIR: &str = "systemd/system";
+const ENV_FILE: &str = "plangraph/wsl-cache-guard.env";
 const SERVICE: &[u8] = include_bytes!("../../../deploy/systemd/pg-wsl-cache-guard.service");
 const TIMER: &[u8] = include_bytes!("../../../deploy/systemd/pg-wsl-cache-guard.timer");
+const UNITS: [(&str, &[u8]); 2] = [("service", SERVICE), ("timer", TIMER)];
 
 fn install(floor: u64, etc: &Path) -> io::Result<()> {
     use std::io::Write;
 
-    let units = etc.join("systemd/system");
+    let units = etc.join(UNIT_DIR);
     fs::create_dir_all(&units)?;
     let settings = format!("PG_WSL_FREE_MB={floor}\n");
-    super::unit_env::create(
-        &etc.join("plangraph/wsl-cache-guard.env"),
-        settings.as_bytes(),
-    )?;
-    for (suffix, contents) in [("service", SERVICE), ("timer", TIMER)] {
+    super::unit_env::create(&etc.join(ENV_FILE), settings.as_bytes())?;
+    for (suffix, contents) in UNITS {
         let mut unit = tempfile::NamedTempFile::new_in(&units)?;
         unit.write_all(contents)?;
         #[cfg(unix)]
@@ -85,10 +85,15 @@ fn check_root_binary(path: &Path) -> io::Result<()> {
     )))
 }
 
+/// Apply the guard for a Windows-memory worker, or report the root installation plan.
 pub(super) fn run(args: &[OsString]) -> i32 {
-    let [path, host] = args else {
-        eprintln!("usage: host-sync --install-wsl-guard POLICY HOST");
-        return 2;
+    let (path, host, dry_run) = match args {
+        [path, host] => (path, host, false),
+        [path, host, flag] if flag == "--dry-run" => (path, host, true),
+        _ => {
+            eprintln!("usage: host-sync --install-wsl-guard POLICY HOST [--dry-run]");
+            return 2;
+        }
     };
     let result = (|| {
         let host = host
@@ -102,8 +107,29 @@ pub(super) fn run(args: &[OsString]) -> i32 {
                 "WSL cache guard installation requires Linux",
             ));
         }
-        check_root_binary(Path::new(ROOT_BINARY))?;
-        install(floor, Path::new("/etc"))?;
+        let etc = Path::new("/etc");
+        let binary = check_root_binary(Path::new(ROOT_BINARY));
+        if dry_run {
+            match binary {
+                Ok(()) => println!("OK root executable {ROOT_BINARY}"),
+                Err(error) => println!("REQUIRED {error}"),
+            }
+            for (suffix, _) in UNITS {
+                println!(
+                    "PLAN install {}",
+                    etc.join(UNIT_DIR)
+                        .join(format!("{UNIT}.{suffix}"))
+                        .display()
+                );
+            }
+            println!(
+                "PLAN create {} if absent with PG_WSL_FREE_MB={floor}",
+                etc.join(ENV_FILE).display()
+            );
+            return Ok("OK WSL cache guard: dry-run plan");
+        }
+        binary?;
+        install(floor, etc)?;
         Ok("OK WSL cache guard: installed system units and memory setting")
     })();
     match result {
@@ -145,6 +171,7 @@ mod tests {
         let verify = std::process::Command::new("/usr/bin/systemd-analyze")
             .arg("verify")
             .arg(service)
+            .arg(units.join(format!("{UNIT}.timer")))
             .output()
             .unwrap();
         assert!(verify.status.success(), "{verify:?}");

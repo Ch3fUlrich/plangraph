@@ -1,7 +1,35 @@
 //! Dispatch the writer's shared checks and transport their exact-head receipt.
 use super::{output, Host, Path, Value, PIN_ENV};
+use crate::native_writer::FAST_CHECKS_BUSY;
+use pg_worker_core::fast_check_stamp::{BUSY_EXIT, HOST_BUSY, HOST_BUSY_EXIT};
 use serde_json::json;
-use std::process::Output;
+use std::process::{ExitStatus, Output};
+
+/// Interpret the check exit code reported by host-run when it wraps a remote failure.
+pub(super) fn shared_check_error(
+    status: &ExitStatus,
+    remote_stdout: Option<&str>,
+    output: &str,
+) -> Option<String> {
+    if status.success() {
+        return None;
+    }
+    let remote_code = remote_stdout
+        .and_then(|stdout| {
+            stdout
+                .lines()
+                .filter_map(|line| line.strip_prefix("== rc="))
+                .next_back()
+        })
+        .and_then(|code| code.parse().ok());
+    Some(match (status.code(), remote_code) {
+        (Some(HOST_BUSY_EXIT), _) | (_, Some(HOST_BUSY_EXIT)) => {
+            format!("{FAST_CHECKS_BUSY}: {HOST_BUSY}: {output}")
+        }
+        (Some(BUSY_EXIT), _) | (_, Some(BUSY_EXIT)) => format!("{FAST_CHECKS_BUSY}: {output}"),
+        _ => format!("plangraph fast-checks failed ({status}):\n{output}"),
+    })
+}
 
 impl Host {
     /// Resolve the registered repository before querying the shared placement policy.
@@ -137,5 +165,60 @@ mod tests {
         );
         assert_eq!(transported_receipt(&output, &head).unwrap(), receipt);
         assert!(transported_receipt(&output, &other).is_err());
+    }
+
+    /// Both retryable exit statuses keep their retry disposition.
+    #[cfg(unix)]
+    #[test]
+    fn busy_exit_maps_to_fast_checks_busy_and_other_exits_to_failed() {
+        use std::{os::unix::process::ExitStatusExt, process::ExitStatus};
+
+        let error =
+            |code| shared_check_error(&ExitStatus::from_raw(code << 8), None, "fixture stderr");
+        assert_eq!(
+            error(75).as_deref(),
+            Some("fast_checks_busy: fixture stderr")
+        );
+        assert_eq!(
+            error(pg_worker_core::fast_check_stamp::HOST_BUSY_EXIT).as_deref(),
+            Some("fast_checks_busy: host_busy: fixture stderr")
+        );
+        let failed = error(1).unwrap();
+        assert!(
+            failed.starts_with("plangraph fast-checks failed ("),
+            "{failed}"
+        );
+        assert!(failed.ends_with("fixture stderr"), "{failed}");
+        assert_eq!(error(0), None);
+    }
+
+    /// The remote host-run wrapper reports a loaded-host timeout through its status line.
+    #[cfg(unix)]
+    #[test]
+    fn remote_host_busy_uses_the_reported_check_exit() {
+        let directory = tempfile::tempdir().unwrap();
+        let (mut host, _, _) = super::super::sandbox_tests::fixture_host(&directory);
+        let head = host.git(&["rev-parse", "HEAD"]).unwrap();
+        host.git(&["update-ref", "refs/remotes/origin/main", &head])
+            .unwrap();
+        host.git(&["update-ref", &host.base_pin(), &head]).unwrap();
+        std::fs::create_dir_all(host.record_path.parent().unwrap()).unwrap();
+        pg_worker_core::executable_test_support::write_script(
+            directory.path(),
+            "plangraph",
+            "#!/bin/sh\nprintf '== rc=76\\n'\nexit 1\n",
+        );
+        host.tool_path = std::env::join_paths(
+            std::iter::once(directory.path().to_path_buf())
+                .chain(std::env::split_paths(&host.tool_path)),
+        )
+        .unwrap()
+        .into_string()
+        .unwrap();
+        let error = host
+            .fast_checks_with_scrub_at(&head, None, &json!({"remote":"fixture"}))
+            .unwrap_err()
+            .to_string();
+        assert!(error.starts_with("fast_checks_busy: host_busy:"), "{error}");
     }
 }

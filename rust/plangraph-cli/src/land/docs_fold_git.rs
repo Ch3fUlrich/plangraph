@@ -113,7 +113,12 @@ pub(super) fn prepare(
         return Ok(lines);
     }
 
-    let temp = tempfile::tempdir().map_err(|e| e.to_string())?;
+    let temp = pg_worker_core::work_disks::checkout_tempdir(
+        root,
+        pg_worker_core::work_disks::CheckoutKind::Trains,
+        "train-docs-fold-",
+    )
+    .map_err(|e| e.to_string())?;
     let tree = temp.path().join("fold");
     let tree_arg = tree.to_str().ok_or("fold-docs: non-UTF-8 worktree path")?;
     read(root, &["worktree", "add", "--detach", tree_arg, &merge])?;

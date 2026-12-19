@@ -9,3 +9,9 @@ command's path is operator step OS-SNAPSHOT-PULL-PATH only. Helpers:
 forced command to install; `python3 -m plangraph.keeper.snapshot_serve_path check
 --authorized-keys FILE` flags snapshot-serve lines whose PYTHONPATH dir is missing or under
 `.claude/worktrees/` (exit 1 on problems, 0 clean).
+
+The reader's `pg-snapshot-pull.service` starts `pg-snapshot-pull-health.service` on
+failure. The health service runs `plangraph snapshot-health READER_CONFIG` and
+logs an alert when the local copy is missing, its age cannot be determined, or
+it was last installed more than 30 minutes ago. A successful pull refreshes the
+file's modification time even when Keeper's event sequence has stayed the same.

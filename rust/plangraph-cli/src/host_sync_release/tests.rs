@@ -1,6 +1,27 @@
 use super::*;
 use serde_json::json;
 
+/// Publishing replaces the destination with executable bytes and reports their digest.
+#[cfg(unix)]
+#[test]
+fn publishing_a_release_binary_sets_the_mode_and_returns_the_installed_digest() {
+    use std::os::unix::fs::PermissionsExt;
+
+    let root = tempfile::tempdir().unwrap();
+    let source = root.path().join("source");
+    let destination = root.path().join("installed");
+    fs::write(&source, b"new release").unwrap();
+    fs::write(&destination, b"previous release").unwrap();
+
+    let digest = build::publish(&source, &destination, None).unwrap();
+    assert_eq!(fs::read(&destination).unwrap(), b"new release");
+    assert_eq!(
+        fs::metadata(&destination).unwrap().permissions().mode() & 0o777,
+        0o755
+    );
+    assert_eq!(digest, sha256_file(&destination).unwrap());
+}
+
 fn metadata() -> serde_json::Value {
     let package = |name: &str, mark: &[&str]| {
         json!({"name": name, "targets": [{"name": name, "kind": ["bin"]}],

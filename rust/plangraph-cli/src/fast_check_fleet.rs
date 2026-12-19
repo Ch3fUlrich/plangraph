@@ -80,7 +80,7 @@ fn read_probe(mut command: Command, timeout: Duration, cutoff: Instant) -> Optio
     serde_json::from_slice(&bytes).ok()
 }
 
-/// Use the same capacity probe for placement and oversight.
+/// Use the same local or routed capacity probe for placement and fleet findings.
 fn probe_capacity(host: &Candidate, cutoff: Instant) -> Option<HostProbe> {
     let probe = match &host.route {
         None => host_probe::probe(&host.name).ok()?,
@@ -365,7 +365,7 @@ fn verdict_error(verdict: Verdict, code: i32) -> String {
 mod tests;
 
 /// Read the capacity of configured fleet hosts with one shared deadline.
-pub(crate) fn registry_capacity(
+pub fn registry_capacity(
     registry: &HostRegistry,
 ) -> Result<Vec<(String, Option<HostProbe>)>, String> {
     let local = registry.self_host();
