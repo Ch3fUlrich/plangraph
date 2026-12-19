@@ -1,49 +1,19 @@
-//! Activate verified user release binaries and refresh the enrolled process reader.
+//! Activate verified user release binaries.
 use super::{binary_dir, projections, publish, release_inputs_clean, ReleaseReceipt, ReleaseStamp};
 use crate::deploy_manifest::stamp::ArtifactRecord;
-#[cfg(target_os = "linux")]
-use crate::land::deploy_host::{RealSys, Sys};
 use std::{collections::BTreeMap, fs, io, io::Write, path::Path};
-
-pub(super) struct InstallHost<'a> {
-    pub(super) home: &'a Path,
-    #[cfg(target_os = "linux")]
-    pub(super) name: &'a str,
-    #[cfg(target_os = "linux")]
-    pub(super) sys: &'a dyn Sys,
-}
-
-impl<'a> InstallHost<'a> {
-    /// Use the local host's commands with the caller's rollout identity.
-    pub(super) fn local(home: &'a Path, _name: &'a str) -> Self {
-        Self {
-            home,
-            #[cfg(target_os = "linux")]
-            name: _name,
-            #[cfg(target_os = "linux")]
-            sys: &RealSys,
-        }
-    }
-
-    /// Refresh the enrolled Linux reader from a verified release receipt.
-    pub(super) fn refresh_reader(&self, _repo: &Path, _receipt: &ReleaseReceipt) -> io::Result<()> {
-        #[cfg(target_os = "linux")]
-        super::process_reader::refresh(_repo, self, _receipt, &mut io::stdout().lock())?;
-        Ok(())
-    }
-}
 
 /// Publish both newly compiled and transferred binaries under the same receipt contract.
 pub(super) fn publish_release(
     repo: &Path,
-    host: &InstallHost<'_>,
+    home: &Path,
     stamp: &Path,
     release: &ReleaseStamp,
     artifacts: &Path,
     names: &[String],
     producer: Option<&ReleaseReceipt>,
 ) -> io::Result<()> {
-    let bin = binary_dir(host.home);
+    let bin = binary_dir(home);
     fs::create_dir_all(&bin)?;
     let mut digests = BTreeMap::new();
     for name in names {
@@ -59,7 +29,7 @@ pub(super) fn publish_release(
         );
         println!("RELEASE INSTALLED {}", out.display());
     }
-    projections::refresh(repo, host.home)?;
+    projections::refresh(repo, home)?;
     if ReleaseStamp::from_repo(repo)? != *release || !release_inputs_clean(repo)? {
         return Err(io::Error::other(
             "checkout release inputs changed during publication",
@@ -83,5 +53,5 @@ pub(super) fn publish_release(
     writeln!(staged, "{}", release.rust_tree)?;
     staged.as_file().sync_all()?;
     staged.persist(stamp).map_err(|err| err.error)?;
-    host.refresh_reader(repo, &receipt)
+    Ok(())
 }

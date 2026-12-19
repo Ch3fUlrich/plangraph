@@ -52,8 +52,6 @@ mod deploy_post_cleanup_tests;
 #[cfg(test)]
 mod deploy_post_tests;
 mod deploy_probe;
-#[cfg(target_os = "linux")]
-pub(crate) mod deploy_process_reader;
 pub mod deploy_run;
 pub(crate) mod deploy_telemetry;
 #[cfg(test)]

@@ -10,6 +10,9 @@ use std::{
 mod support;
 use support::{fixture, git};
 
+#[path = "disk_hygiene/process_inventory.rs"]
+mod process_inventory;
+
 #[test]
 fn active_build_in_a_keeps_only_a() {
     use std::io::Read;
@@ -41,7 +44,7 @@ fn active_build_in_a_keeps_only_a() {
     let fd = fs::read_link(proc.join("fd/2")).unwrap();
     let inventory = serde_json::json!({"version": 1, "cwds": [cwd.as_os_str().as_encoded_bytes()],
         "open_paths": [fd.as_os_str().as_encoded_bytes()],
-        "cargo_targets": [deep.as_os_str().as_encoded_bytes()]});
+        "cargo_targets": [deep.as_os_str().as_encoded_bytes()], "vanished_processes": 1});
     let legacy = serde_json::json!([[cwd], true]);
     let reader = pg_worker_core::executable_test_support::write_script(tmp.path(), "reader", &format!(
         "#!/bin/sh\nif [ \"$1\" = --hygiene-references ]; then echo '{inventory}'; else echo '{legacy}'; fi\n"));

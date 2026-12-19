@@ -38,8 +38,6 @@ const CHECK_TIMEOUT: Duration = Duration::from_secs(30);
 pub(crate) use checks::ready::observe as landing_waiting;
 pub(crate) use checks::ready::release_gate;
 pub use release::host_profile_observation;
-#[cfg(target_os = "linux")]
-pub(crate) use release::process_reader_observation;
 pub(crate) use release::{release_failure, release_recovered};
 
 const USAGE: &str = "usage: plangraph oversight run --due | run --check ID | inbox --role ROLE [--hosts all] [--json] [--open] [--actionable] | ack ID --item KEY [--lesson LE] [--fix SHA] | collect | baseline --accept | handoff-check";

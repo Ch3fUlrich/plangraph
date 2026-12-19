@@ -103,10 +103,6 @@ pub fn run_cli(args: &[OsString]) -> i32 {
     if matches!(args.first(), Some(flag) if flag == "--check-release") {
         return release::check(&args[1..]);
     }
-    #[cfg(target_os = "linux")]
-    if matches!(args.first(), Some(flag) if flag == "--promote-process-reader") {
-        return release::process_reader::run(&args[1..]);
-    }
     if matches!(args.first(), Some(flag) if flag == "--release-receipts") {
         return release::fleet::run(&args[1..]);
     }

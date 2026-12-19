@@ -124,6 +124,12 @@ documentation = "docs/fleet-sync.md#scheduled-rust-rollout"
 ["plangraph host-sync --install-release REPO"]
 documentation = "docs/host-tools.md#rust-host-tools-disk-hygiene"
 
+["pg-process-cwds --references"]
+documentation = "docs/host-tools.md#process-inventory"
+
+["pg-process-cwds --hygiene-references"]
+documentation = "docs/host-tools.md#process-inventory"
+
 ["plangraph host-sync --clear-bad"]
 documentation = "deploy/systemd/README.md#clearing-a-rollout-marker"
 

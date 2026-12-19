@@ -197,7 +197,8 @@ pub fn reclaim_with_final_protection(
     let now = budget.clock;
     let ranking_end = budget.start + budget.rank_for;
     let begin = now();
-    let initial = (checks.inventory)(ranking_end);
+    let initial =
+        (checks.inventory)(ranking_end).and_then(super::HygieneInventory::require_readable);
     report
         .stage_durations
         .insert("inventory", now().duration_since(begin).as_secs_f64());
@@ -387,7 +388,9 @@ pub fn reclaim_with_final_protection(
                     if now() >= end {
                         return Ok(false);
                     }
-                    let Ok(inventory) = (checks.inventory)(end) else {
+                    let Ok(inventory) =
+                        (checks.inventory)(end).and_then(super::HygieneInventory::require_readable)
+                    else {
                         usable = false;
                         return Ok(false);
                     };

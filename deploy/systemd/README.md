@@ -269,14 +269,10 @@ The binary install precheck looks for Cargo on PATH and in the host rustup bin
 directory. Readback invokes `host-sync --check-release` and requires both a
 successful exit and a matching release receipt.
 
-On Linux, initial privileged process reader promotion is an operator step.
-From the installed checkout on the landed release, run
-`host-sync --promote-process-reader "$PWD"` with the host's authorized sudo
-commands available. Later landed installs refresh the privileged reader from
-the release receipt. If a privileged staging step fails, the release can
-activate with the existing root reader and an oversight finding for the owner.
-`host-sync --check-release` includes the privileged reader's protocol readback
-in `process_reader_current`.
+On Linux, `host-sync --install-release` installs the unprivileged process reader
+at `~/.local/bin/pg-process-cwds` with the other user binaries.
+`host-sync --check-release` checks that reader's inventory protocol and reports
+the result in `process_reader_current`.
 The controller's `host-sync --release-receipts` verifies the installed release
 artifacts concurrently within the fleet deadline.
 

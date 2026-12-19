@@ -199,8 +199,12 @@ fn execute_with(
     };
     // Report incomplete process evidence once per run.
     let reader_fault = std::cell::RefCell::new(None);
+    let fatal_inventory = std::cell::RefCell::new(None::<String>);
     let unreadable_own_processes = std::cell::Cell::new(0);
     let inventory = |end| {
+        if let Some(fault) = fatal_inventory.borrow().as_ref() {
+            return Err(io::Error::other(fault.clone()));
+        }
         inventory(end)
             .inspect(|rows| {
                 unreadable_own_processes.set(
@@ -214,8 +218,9 @@ fn execute_with(
                         .get_or_insert_with(|| fault.clone());
                 }
             })
+            .and_then(HygieneInventory::require_readable)
             .inspect_err(|error| {
-                *reader_fault.borrow_mut() = Some(error.to_string());
+                *fatal_inventory.borrow_mut() = Some(error.to_string());
             })
     };
     let tick = (budget.clock)();
@@ -412,7 +417,7 @@ fn execute_with(
             "{unreadable_own_processes} unreadable processes owned by the hygiene user"
         ));
     }
-    if let Some(fault) = reader_fault.take() {
+    if let Some(fault) = fatal_inventory.take().or_else(|| reader_fault.take()) {
         report.summary.alarm = true;
         if apply {
             report.summary.error.get_or_insert_with(|| fault.clone());

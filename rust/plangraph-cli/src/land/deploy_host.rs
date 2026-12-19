@@ -20,36 +20,18 @@ pub trait Sys {
     /// Runs `argv`; returns whether it exited 0 and its stdout.
     fn run(&self, argv: &[&str]) -> Result<(bool, String), String>;
     fn home(&self) -> PathBuf;
-
-    /// Check for the existing root-owned reader enrolled by the operator.
-    #[cfg(target_os = "linux")]
-    fn process_reader_enrolled(&self) -> std::io::Result<bool> {
-        use std::io::ErrorKind;
-        use std::os::unix::fs::MetadataExt;
-        match std::fs::metadata(super::deploy_process_reader::READER) {
-            Ok(metadata) => Ok(metadata.is_file() && metadata.uid() == 0),
-            Err(error) if error.kind() == ErrorKind::NotFound => Ok(false),
-            Err(error) => Err(error),
-        }
-    }
 }
 
 pub struct RealSys;
 
 impl Sys for RealSys {
+    /// Run a host deployment command and capture its stdout.
     fn run(&self, argv: &[&str]) -> Result<(bool, String), String> {
         let (cmd, args) = argv.split_first().ok_or("empty command")?;
-        let mut command = std::process::Command::new(cmd);
-        command.args(args);
-        #[cfg(target_os = "linux")]
-        let output = if args == ["--hygiene-references"] {
-            pg_worker_core::host_command::capture(&mut command, std::time::Duration::from_secs(30))
-        } else {
-            command.output()
-        };
-        #[cfg(not(target_os = "linux"))]
-        let output = command.output();
-        let out = output.map_err(|e| format!("{cmd}: {e}"))?;
+        let out = std::process::Command::new(cmd)
+            .args(args)
+            .output()
+            .map_err(|e| format!("{cmd}: {e}"))?;
         Ok((
             out.status.success(),
             String::from_utf8_lossy(&out.stdout).into_owned(),

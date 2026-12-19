@@ -1,4 +1,8 @@
-use super::hygiene::{place, resolve_hygiene, scan_degraded_processes, scan_hygiene_processes};
+use super::hygiene::{
+    place, resolve_hygiene, scan_degraded_processes, scan_hygiene_processes, scan_hygiene_rows,
+    scan_reader_processes,
+};
+use super::process_paths::scan_process_paths;
 use crate::{disk_hygiene::HygieneInventory, proc_mounts::Mount};
 use std::{
     fs, io,
@@ -27,6 +31,44 @@ fn process(proc: &Path, pid: u32, uid: u32, comm: &str, cwd: &Path, denied: bool
     if denied {
         fs::set_permissions(dir.join("fd"), fs::Permissions::from_mode(0o000)).unwrap();
     }
+}
+
+/// Reader output includes the readable rows and counts denied and vanished PIDs.
+#[test]
+fn unprivileged_inventory_skips_denied_and_vanished_processes() {
+    let tmp = tempfile::tempdir().unwrap();
+    let proc = tmp.path().join("proc");
+    let busy = tmp.path().join("busy");
+    let denied = tmp.path().join("denied");
+    fs::create_dir(&busy).unwrap();
+    fs::create_dir(&denied).unwrap();
+    process(&proc, 100, 1000, "idle", &busy, false);
+    process(&proc, 200, 1000, "idle", &denied, true);
+    fs::create_dir(proc.join("300")).unwrap();
+
+    let fd = proc.join("200/fd");
+    let fd_denied = fs::read_dir(&fd).is_err();
+    let legacy = scan_process_paths(&proc, true);
+    let deadline = Instant::now() + Duration::from_secs(10);
+    let hygiene = scan_reader_processes(&proc, deadline);
+    fs::set_permissions(&fd, fs::Permissions::from_mode(0o700)).unwrap();
+    if fd_denied {
+        assert_eq!(legacy.unwrap_err().kind(), io::ErrorKind::PermissionDenied);
+    } else {
+        assert!(legacy.unwrap().0.contains(&busy));
+    }
+    let hygiene = serde_json::to_vec(&hygiene.unwrap()).unwrap();
+    let decoded = HygieneInventory::decode(&hygiene).unwrap();
+    assert!(decoded.blocks(&busy));
+    assert!(decoded.cwds.contains(denied.as_os_str().as_bytes()));
+    assert_eq!(decoded.skipped_processes, usize::from(fd_denied));
+    assert_eq!(decoded.vanished_processes, 1);
+    assert_eq!(decoded.require_complete().is_err(), fd_denied);
+    let exited = scan_hygiene_rows(&proc, deadline, |_| {
+        Err(io::Error::from_raw_os_error(libc::ESRCH))
+    })
+    .unwrap();
+    assert_eq!(exited.require_complete().unwrap().vanished_processes, 3);
 }
 
 /// An exited build can retain its PID and stat entry while losing its references.
@@ -84,7 +126,11 @@ fn reader_fault_retains_readable_foreign_paths_and_names_the_fault() {
     let denied = || Err(io::Error::from(io::ErrorKind::PermissionDenied));
     let rows = resolve_hygiene(denied(), old_helper, fallback).unwrap();
     assert!(rows.blocks(&busy));
-    assert!(!rows.blocks(&idle), "the idle tree is owner-private");
+    assert_eq!(
+        rows.blocks(&idle),
+        uid != 0,
+        "a denied process may hold a private path"
+    );
     assert!(
         rows.cwds.contains(foreign_tree.as_os_str().as_bytes()),
         "readable foreign cwd still protects the tree"
@@ -195,7 +241,7 @@ fn round2_degraded_inventory_keeps_exposed_candidates_and_allows_private_idle_on
 
 #[test]
 fn round2_reader_timeout_has_a_distinct_kind_and_the_next_call_can_succeed() {
-    use super::hygiene::read_cached_hygiene_processes;
+    use super::process_paths::read_cached_hygiene_processes;
     use std::sync::OnceLock;
     let tmp = tempfile::tempdir().unwrap();
     let reader = tmp.path().join("reader");
@@ -271,7 +317,7 @@ fn round2_stacked_container_mounts_follow_the_visible_device() {
 
 #[test]
 fn reader_that_rejects_the_hygiene_flag_is_named_incompatible() {
-    use super::hygiene::read_hygiene_processes;
+    use super::read_hygiene_processes;
     let tmp = tempfile::tempdir().unwrap();
     let reader = tmp.path().join("reader");
     crate::executable_test_support::write_private_executable(
@@ -335,7 +381,7 @@ fn degraded_scan_skips_and_counts_denied_own_process() {
     rows.degraded = Some("reader unavailable".into());
     assert!(rows.blocks(&busy));
     assert!(
-        !rows.blocks(&private),
-        "the count alone must not keep an idle private tree"
+        rows.blocks(&private),
+        "the same UID can access private paths"
     );
 }

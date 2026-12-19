@@ -3,7 +3,7 @@ use super::refresh_main::verify_current;
 use super::{
     binary_dir, git, install_with, plan, readback,
     rollout_artifacts::{BuildHost, BuildRelease},
-    stamp_path, state_path, InstallHost,
+    stamp_path, state_path,
 };
 use crate::{atomic, ci_watch::github::Gh, oversight};
 use pg_worker_core::redact;
@@ -124,10 +124,7 @@ impl Cycle<'_> {
             return Ok(None);
         }
         verify_current(&self.config.repo, &self.sha).map_err(|e| e.to_string())?;
-        let reader_current = receipt["process_reader_current"] == true;
-        if let Err(error) =
-            oversight::release_recovered(self.home, &self.config.host, reader_current)
-        {
+        if let Err(error) = oversight::release_recovered(self.home, &self.config.host) {
             eprintln!("FAIL host-sync inbox: {error}");
         }
         tree(receipt).map(Some)
@@ -152,7 +149,7 @@ impl Cycle<'_> {
         let mut names = Vec::new();
         install_with(
             repo,
-            &InstallHost::local(self.home, &config.host),
+            self.home,
             config.with_keeper_backup,
             plan::plan,
             source.as_ref(),

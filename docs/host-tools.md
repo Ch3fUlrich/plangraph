@@ -113,43 +113,29 @@ Discovery checks marked `preflight-cargo-*` targets beside the configured
 shared target and marked `pg-affected-*` directories under scratch. Selector
 scratch uses the run's in-directory `.lease`. An active Cargo allocation can
 appear in the keep report even when it sits beyond the shallow cache scan.
-Linux may hide cwds of non-dumpable user services even from their owner. Install
-`pg-process-cwds` root-owned at `/usr/local/libexec/pg-process-cwds` with only
-`cap_sys_ptrace=ep` (operator installation: `install -o root -g root -m 0755`
-then `setcap cap_sys_ptrace=ep`). This read-only helper accepts no arguments for
-cwd discovery and `--references` for reaper process paths. On Linux,
-`--hygiene-references` reports a version-1 JSON object with `cwds`, `open_paths`
-and `cargo_targets`. Each field contains absolute paths as byte arrays. The
-helper selects only the two Cargo target settings from process environments and
-emits only the resolved paths. It never starts children.
-`PG_PROCESS_CWD_READER` can select an absolute path to an equivalent authoritative
-reader. The legacy modes return `[absolute_cwd_paths, build_running_boolean]`.
-Host release installs stage the same build of `pg-process-cwds` and
-`pg-disk-hygiene` in the user binary directory, with both artifact digests in
-the release receipt. From an installed checkout on `origin/main`, an operator
-with access to the approved privileged commands can enroll the host by running
-`host-sync --promote-process-reader "$PWD"`. The publisher verifies the release
-receipt, stages the privileged artifact, applies its capability and atomically
-replaces the installed reader. Hosts with a privileged copy refresh it during
-`host-sync --install-release`. If a privileged staging step fails before the
-swap, the release activates with the existing reader. Host-sync logs
-`RELEASE STAGED process reader head=<sha> awaiting owner promotion` and opens
-one oversight finding for the host. Run `host-sync --promote-process-reader "$PWD"`
-from the landed checkout to finish promotion. Host-sync clears the finding
-when it verifies the promoted reader. Swap and post-swap verification failures still
-fail the install. Release readback reports `process_reader_current`
-after checking the artifact, ownership, mode, capability and versioned inventory
-response. A staged reader reports `false` while the user binaries remain current.
-Verify both legacy modes and the new mode before enabling hygiene. The helper
-serves as the fallback after denied direct access and is authoritative in
-reader mode. If direct access and the reader fail, hygiene can still use readable
-process evidence for owner-private paths when all unreadable processes lack
-the ability to bypass that privacy. The fallback counts unreadable processes
-owned by the hygiene user in `skipped`. The inventory ignores exited
-processes whose parent has yet to reap their PID. Cleanup still checks readable
-references, leases, run ownership, and age. An incomplete inventory that cannot
-prove a path idle keeps the path. Apply reports a reader fault as a failed invocation
-and includes the named cause in the report and any associated pressure alert.
+### Process inventory
+
+`host-sync --install-release` installs the read-only process reader at
+`~/.local/bin/pg-process-cwds` and records its digest with the other user
+binaries. `host-sync --check-release` reports the user reader's protocol
+check in `process_reader_current`. `PG_PROCESS_CWD_READER` can select an
+absolute path to an equivalent reader.
+
+Linux may hide process paths even from the process owner. Without arguments
+the reader returns `[cwd_paths, building]`, and `--references` returns
+`[reference_paths, building]`. Both modes fail if a surviving process cannot
+be inspected. On Linux, `--hygiene-references` reports the readable paths
+in a version-1 JSON object with `cwds`, `open_paths`, and `cargo_targets`.
+The path fields contain absolute paths as byte arrays. `skipped_processes`
+counts unreadable surviving processes. `vanished_processes` counts exited
+or reused PIDs, including unreaped zombies. The reader reports the resolved
+paths of the two Cargo target settings and starts no child commands.
+
+The helper serves as the fallback after denied direct access and is
+authoritative in reader mode. A nonzero `skipped_processes` count stops
+removal and dry-run projections, including for owner-private paths. Exited
+processes do not block cleanup. An apply run with incomplete process evidence
+reports the cause in the hygiene report and any associated pressure alert.
 Inspect the dry run after installing the bridge and binary, then enable apply.
 
 Every invocation with a usable state destination replaces

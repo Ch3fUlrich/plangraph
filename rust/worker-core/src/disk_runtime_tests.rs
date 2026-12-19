@@ -1,5 +1,5 @@
 #[cfg(target_os = "linux")]
-use super::hygiene::{read_hygiene_processes, scan_hygiene_processes};
+use super::hygiene::scan_hygiene_processes;
 use super::*;
 
 /// A cap refusal distinguishes a held lease from other reasons to preserve the target.
@@ -160,6 +160,11 @@ fn disk_hygiene_process_inventory_reads_builds_and_cwds() {
     let pid = tmp.path().join("123");
     fs::create_dir(&pid).unwrap();
     fs::write(pid.join("comm"), "cargo\n").unwrap();
+    fs::write(
+        pid.join("stat"),
+        format!("123 (cargo) S {} 10\n", "0 ".repeat(18)),
+    )
+    .unwrap();
     std::os::unix::fs::symlink("/protected/tree", pid.join("cwd")).unwrap();
     let (cwds, building) = scan_process_paths(tmp.path(), false).unwrap();
     assert!(building);
@@ -490,6 +495,11 @@ fn reaper_inventory_includes_open_files_and_executables() {
     let pid = tmp.path().join("42");
     fs::create_dir_all(pid.join("fd")).unwrap();
     fs::write(pid.join("comm"), "example").unwrap();
+    fs::write(
+        pid.join("stat"),
+        format!("42 (example) S {} 10\n", "0 ".repeat(18)),
+    )
+    .unwrap();
     symlink("/", pid.join("cwd")).unwrap();
     symlink("/candidate/program", pid.join("exe")).unwrap();
     symlink("/candidate/file", pid.join("fd/4")).unwrap();

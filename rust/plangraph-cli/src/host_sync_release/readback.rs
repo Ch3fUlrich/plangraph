@@ -54,7 +54,7 @@ pub(super) fn readback(
         reader_readback(check_reader, |_live| {
             #[cfg(target_os = "linux")]
             {
-                super::process_reader::current(home, &receipt, _live)
+                Ok(super::process_reader::current(home, &receipt, _live))
             }
             #[cfg(not(target_os = "linux"))]
             {

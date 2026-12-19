@@ -17,17 +17,15 @@ const ARTIFACT_RECEIPT_ENV: &str = "PLANGRAPH_RELEASE_ARTIFACT_RECEIPT";
 pub(super) mod fleet;
 #[cfg(target_os = "linux")]
 #[path = "host_sync_release/process_reader.rs"]
-pub(super) mod process_reader;
+mod process_reader;
 #[path = "host_sync_release/projections.rs"]
 mod projections;
 #[path = "host_sync_release/publication.rs"]
 mod publication;
-use publication::{publish_release, InstallHost};
+use publication::publish_release;
 #[path = "host_sync_release/readback.rs"]
 mod readback;
 pub(super) use readback::check;
-#[cfg(target_os = "linux")]
-use readback::current_readback;
 use readback::readback;
 #[path = "host_sync_release/rollout_artifacts.rs"]
 mod rollout_artifacts;
@@ -131,9 +129,7 @@ pub(crate) fn binary_dir(home: &Path) -> PathBuf {
 
 /// Build or reuse a local release with the ordinary host installer.
 fn install(repo: &Path, home: &Path, keeper: bool) -> io::Result<()> {
-    let env = Env::from_process();
-    let host = InstallHost::local(home, env.host_name.as_deref().unwrap_or("local"));
-    install_with(repo, &host, keeper, plan::plan, None, |_| Ok(()))
+    install_with(repo, home, keeper, plan::plan, None, |_| Ok(()))
 }
 
 fn release_inputs_clean(repo: &Path) -> io::Result<bool> {
@@ -154,14 +150,13 @@ fn release_inputs_clean(repo: &Path) -> io::Result<bool> {
 /// Install a planned release, exposing its exact binary names before any publication.
 fn install_with(
     repo: &Path,
-    host: &InstallHost<'_>,
+    home: &Path,
     keeper: bool,
     planner: Planner,
     source: Option<&BuildRelease<'_>>,
     before_install: impl FnOnce(Vec<String>) -> io::Result<()>,
 ) -> io::Result<()> {
     let repo = repo.canonicalize()?;
-    let home = host.home;
     let bin = binary_dir(home);
     let state = state_path(home);
     fs::create_dir_all(&state)?;
@@ -182,7 +177,7 @@ fn install_with(
         before_install(names.clone())?;
         return publish_release(
             &repo,
-            host,
+            home,
             &stamp,
             &release,
             source.bin,
@@ -222,7 +217,6 @@ fn install_with(
             receipt.activated_head = Some(release.head.clone());
             receipt.save(&stamp)?;
         }
-        host.refresh_reader(&repo, &receipt)?;
         println!("SAME release {tree}");
         return Ok(());
     }
@@ -262,7 +256,7 @@ fn install_with(
     }
     let installed: Vec<_> = binaries.into_iter().map(|(_, name)| name).collect();
     plan::check_installed(&metadata, &installed, keeper).map_err(io::Error::other)?;
-    publish_release(&repo, host, &stamp, &release, &artifacts, &names, None)
+    publish_release(&repo, home, &stamp, &release, &artifacts, &names, None)
 }
 
 /// Resolve and validate the local fallback target without creating or leasing it.

@@ -444,6 +444,13 @@ fn unavailable_process_reader_keeps_live_and_unmerged_runs_but_sweeps_merged_run
     assert!(merged.exists() && busy.exists(), "{report:?}");
 
     let report = sweep(&|_| {
+        let mut rows = pg_worker_core::disk_hygiene::HygieneInventory::default();
+        rows.skipped_processes = 1;
+        Ok(rows)
+    });
+    assert!(merged.exists() && busy.exists(), "{report:?}");
+
+    let report = sweep(&|_| {
         let rows = serde_json::json!({"version": 1, "cwds": [busy.as_os_str().as_encoded_bytes()],
             "open_paths": [], "cargo_targets": []});
         pg_worker_core::disk_hygiene::HygieneInventory::decode(rows.to_string().as_bytes())

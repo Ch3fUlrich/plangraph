@@ -1,0 +1,1 @@
+- Fixed: Host sync installs the unprivileged process reader with the other user release binaries under D-7282. Disk hygiene reports unreadable surviving processes separately from vanished processes and keeps candidates when a surviving process cannot be inspected.

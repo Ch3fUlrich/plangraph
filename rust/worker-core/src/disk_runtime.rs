@@ -124,131 +124,17 @@ pub fn disk_space(_: &Path) -> io::Result<DiskSpace> {
     Err(io::Error::other("disk hygiene requires a Unix host"))
 }
 
-/// Fail closed for every visible process, regardless of proc inode owner.
-/// Non-dumpable processes can have root-owned proc inodes even for this user.
-pub fn processes_direct() -> io::Result<(Vec<std::path::PathBuf>, bool)> {
-    scan_process_paths(Path::new("/proc"), false)
-}
-/// Includes files and executables even when a process has changed its working directory.
-pub fn process_references_direct() -> io::Result<(Vec<std::path::PathBuf>, bool)> {
-    scan_process_paths(Path::new("/proc"), true)
-}
-
-/// Process names that mark a running build.
-const BUILD_TOOLS: [&str; 11] = [
-    "cargo", "rustc", "rustdoc", "cc", "gcc", "clang", "ld", "npm", "make", "cmake", "ninja",
-];
-
-fn scan_process_paths(
-    root: &Path,
-    references: bool,
-) -> io::Result<(Vec<std::path::PathBuf>, bool)> {
-    let mut cwds = Vec::new();
-    let mut building = false;
-    for path in process_dirs(root)? {
-        let path = path?;
-        match fs::read_to_string(path.join("comm")) {
-            Ok(name) => building |= BUILD_TOOLS.contains(&name.trim()),
-            Err(e) if !vanished(&e) => return Err(e),
-            _ => {}
-        }
-        push_process_path(&path.join("cwd"), &mut cwds)?;
-        if references {
-            push_process_path(&path.join("exe"), &mut cwds)?;
-            push_process_path(&path.join("root"), &mut cwds)?;
-            match fs::read_dir(path.join("fd")) {
-                Ok(fds) => {
-                    for fd in fds {
-                        match fd {
-                            Ok(fd) => push_process_path(&fd.path(), &mut cwds)?,
-                            Err(e) if !vanished(&e) => return Err(e),
-                            Err(_) => {}
-                        }
-                    }
-                }
-                Err(e) if !vanished(&e) => return Err(e),
-                Err(_) => {}
-            }
-        }
-    }
-    Ok((cwds, building))
-}
-
-fn process_dirs(root: &Path) -> io::Result<impl Iterator<Item = io::Result<std::path::PathBuf>>> {
-    Ok(fs::read_dir(root)?.filter_map(|entry| {
-        let entry = match entry {
-            Ok(entry) => entry,
-            Err(error) => return Some(Err(error)),
-        };
-        let name = entry.file_name();
-        let numeric = name.as_encoded_bytes().iter().all(u8::is_ascii_digit);
-        numeric.then(|| Ok(entry.path()))
-    }))
-}
-
-fn push_process_path(path: &Path, output: &mut Vec<std::path::PathBuf>) -> io::Result<()> {
-    match fs::read_link(path) {
-        Ok(target) if target.is_absolute() => output.push(target),
-        Err(e) if !vanished(&e) => return Err(e),
-        _ => {}
-    }
-    Ok(())
-}
-
-/// `PG_PROCESS_INVENTORY=reader` takes the inventory from the process reader alone, never from `/proc`:
-/// fixtures that must not see the host's own builds set it; the default is the scan with the reader as
-/// its fallback when `/proc` entries are unreadable.
-fn reader_only() -> bool {
-    std::env::var_os("PG_PROCESS_INVENTORY").is_some_and(|value| value == "reader")
-}
-
-pub fn processes() -> io::Result<(Vec<std::path::PathBuf>, bool)> {
-    if reader_only() {
-        return read_processes(&[]);
-    }
-    resolve_processes(processes_direct(), || read_processes(&[]))
-}
-
-pub fn process_references() -> io::Result<(Vec<std::path::PathBuf>, bool)> {
-    if reader_only() {
-        return read_processes(&["--references"]);
-    }
-    resolve_processes(process_references_direct(), || {
-        read_processes(&["--references"])
-    })
-}
-
-fn read_processes(args: &[&str]) -> io::Result<(Vec<std::path::PathBuf>, bool)> {
-    let bytes = process_reader_output(&process_reader(), args, std::time::Duration::from_secs(30))?;
-    let rows: (Vec<std::path::PathBuf>, bool) =
-        serde_json::from_slice(&bytes).map_err(io::Error::other)?;
-    if rows.0.iter().any(|p| !p.is_absolute()) {
-        return Err(io::Error::other("invalid process path"));
-    }
-    Ok(rows)
-}
-
-fn process_reader() -> std::path::PathBuf {
-    std::env::var_os("PG_PROCESS_CWD_READER")
-        .map(std::path::PathBuf::from)
-        .unwrap_or_else(|| "/usr/local/libexec/pg-process-cwds".into())
-}
-
-fn process_reader_output(
-    reader: &Path,
-    args: &[&str],
-    timeout: std::time::Duration,
-) -> io::Result<Vec<u8>> {
-    crate::host_command::output(process_reader_command(reader)?.args(args), timeout)
-}
-
-/// Construct the read-only probe command from an absolute path.
-fn process_reader_command(reader: &Path) -> io::Result<std::process::Command> {
-    if !reader.is_absolute() {
-        return Err(io::Error::other("process reader must be absolute"));
-    }
-    Ok(std::process::Command::new(reader))
-}
+#[path = "disk_runtime_paths.rs"]
+mod process_paths;
+#[cfg(target_os = "linux")]
+pub use process_paths::read_hygiene_processes;
+#[cfg(test)]
+use process_paths::scan_process_paths;
+#[cfg(target_os = "linux")]
+pub(crate) use process_paths::unreadable_inventory;
+pub use process_paths::{
+    process_references, process_references_direct, processes, processes_direct,
+};
 
 #[cfg(target_os = "linux")]
 pub use hygiene::{hygiene_references, hygiene_references_direct};
@@ -257,9 +143,6 @@ pub use hygiene::{hygiene_references, hygiene_references_direct};
 #[path = "disk_runtime_inventory.rs"]
 mod hygiene;
 
-fn vanished(error: &io::Error) -> bool {
-    error.kind() == io::ErrorKind::NotFound || error.raw_os_error() == Some(libc::ESRCH)
-}
 pub fn shared_cache(
     path: &Path,
     guards: &Guards,
