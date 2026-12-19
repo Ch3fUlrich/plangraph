@@ -1,0 +1,1 @@
+- Use the native evidence batches in scheduled Keeper scans so cold deployment reads leave time to refresh later repositories and close eligible items. Report the refresh step and budget in the merge-close journal.

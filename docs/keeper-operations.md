@@ -463,9 +463,17 @@ leave the cursor and item state untouched.
 
 On a controller still using `merge-close --scheduled`, the continuation waits
 up to 420 seconds for the shared state lock and reads the pending streak after
-it acquires the lock. The continuation service allows time for both the wait
-and the close pass. A failed refresh exits nonzero and writes the Keeper reason
-and any available failure fields to the journal.
+it acquires the lock. The scheduled process waits up to 150 seconds by default.
+A scan that is still running can continue within Keeper's 180-second budget.
+This scan uses the same batched deploy and forge
+observations as the scoped service. On a cold Keeper, the batches avoid
+repeated deployment reads that can exhaust the scan before it reaches later
+repositories' default refs.
+
+The journal's `refresh_ready` and `refresh_pending` lines name the close or
+refresh step and show the scan or wait budget. On a failed generation,
+`generation` joins the CLI refusal to Keeper's `merge_index_refresh` record
+with elapsed time by stage. A failed refresh exits nonzero.
 
 After deploying the client and restarting Keeper through `serve-merge-refresh`,
 run this once on the controller with the unit's Keeper credentials and state

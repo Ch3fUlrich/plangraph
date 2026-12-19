@@ -60,6 +60,8 @@ pub(super) fn refresh_error(action: &str, reply: &Value) -> String {
         "key",
         "seconds",
         "elapsed_seconds",
+        "generation",
+        "budget_seconds",
     ] {
         if let Some(value) = reply.get(field).filter(|value| !value.is_null()) {
             let detail = match value.as_str() {

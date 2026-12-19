@@ -122,6 +122,12 @@ pub fn run_unit(env: &Env, state: &Path, continue_only: bool, project: Option<&s
     let count = Cell::new(0u32);
     let mut on_refresh = |refresh: &Refresh| -> Result<(), String> {
         committed.set(true);
+        if *refresh == Refresh::Ready {
+            println!(
+                "refresh_ready\tstep=close\twait_budget_seconds={}",
+                wait.as_secs()
+            );
+        }
         match refresh {
             Refresh::Ready if streak.pending > 0 => write_streak(state, Streak::default()),
             Refresh::Ready => Ok(()),
@@ -151,14 +157,21 @@ pub fn run_unit(env: &Env, state: &Path, continue_only: bool, project: Option<&s
         }
         Ok(Pass::Pending { waited_secs }) => {
             let pending = count.get();
-            println!("refresh_pending\t{waited_secs}\t{pending}/{PENDING_LIMIT}");
+            println!(
+                "refresh_pending\t{waited_secs}\t{pending}/{PENDING_LIMIT}\tstep=refresh\twait_budget_seconds={}",
+                wait.as_secs()
+            );
             if pending >= PENDING_LIMIT {
                 eprintln!("merge-close: merge index refresh pending in {pending} runs in a row");
             }
             0
         }
         Err(reason) => {
-            eprintln!("merge-close: {reason}");
+            let step = if committed.get() { "close" } else { "refresh" };
+            eprintln!(
+                "merge-close: {reason} pass_step={step} wait_budget_seconds={}",
+                wait.as_secs()
+            );
             1
         }
     }

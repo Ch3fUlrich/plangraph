@@ -42,11 +42,10 @@ impl Python {
     ) -> Result<Value> {
         let generation = refresh.attr("_generation")?.decode_json::<u64>()?;
         let recorded = failure.method("get", &[&self.text("current")?])?;
-        if let Some((seen, reply)) = recorded.decode_json::<Option<(u64, Value)>>()? {
-            if seen == generation {
-                return Ok(reply);
-            }
-        }
+        let recorded = recorded
+            .decode_json::<Option<(u64, Value)>>()?
+            .filter(|(seen, _)| *seen == generation)
+            .map(|(_, reply)| reply);
         let limit = refresh.attr("SCAN_BUDGET_SECONDS")?;
         let limit = self.module("builtins")?.method("str", &[&limit])?;
         let seconds = self
@@ -54,10 +53,15 @@ impl Python {
             .parse::<f64>()
             .ok()
             .filter(|limit| limit.is_finite());
-        Ok(json!({
-            "scan": "failed", "error": "budget_exceeded", "seconds": seconds,
-            "reason": "merge index refresh exceeded its scan budget",
-        }))
+        let mut reply = recorded.unwrap_or_else(|| {
+            json!({
+                "scan": "failed", "error": "budget_exceeded", "step": "scan", "seconds": seconds,
+                "reason": "merge index refresh exceeded its scan budget",
+            })
+        });
+        reply["generation"] = json!(generation);
+        reply["budget_seconds"] = json!(seconds);
+        Ok(reply)
     }
 
     /// Run native I/O without holding the interpreter lock or touching Python objects.
@@ -93,6 +97,10 @@ unsafe extern "C" fn ready(settings: Raw, args: Raw) -> Raw {
         let refresh = server.attr("merge_refresh")?;
         let original = refresh.attr("control")?;
         let failure = py.capture_scan_failures(&refresh)?;
+        // The background start/resume builder must batch cold deployment reads
+        // just as the scoped builder does, before it reaches the next default ref.
+        let read = refresh.attr("_read_candidates")?;
+        refresh.set("_read_candidates", &py.batch_snapshot(&read)?)?;
         let data = py.arguments(&[&server, &settings, &original, &failure])?;
         refresh.set("control", &py.scoped_callable(&CONTROL, &data)?)?;
         Ok(Some(py.module("builtins")?.attr("None")?))
@@ -117,7 +125,7 @@ unsafe extern "C" fn control(data: Raw, args: Raw) -> Raw {
             .tuple_at(2)?
             .call_preserving_error(&[&action], || Ok(()))?;
         if let Some(reply) = &reply {
-            if verb == "status" && reply.decode_json::<Value>()?["scan"] == "failed" {
+            if reply.decode_json::<Value>()?["scan"] == "failed" {
                 let refresh = data.tuple_at(0)?.attr("merge_refresh")?;
                 return py
                     .json(&py.scan_failure(&refresh, &data.tuple_at(3)?)?)

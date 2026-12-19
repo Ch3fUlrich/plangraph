@@ -1,0 +1,1 @@
+- Restore the previous Keeper after a failed restart or smoke check, recheck live claims immediately before candidate restart, and accept production-size snapshots for that check. Keep the scheduled merge-close wait at 150 seconds.

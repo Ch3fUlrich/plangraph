@@ -6,6 +6,43 @@ use std::time::Duration;
 mod merge_close_support;
 use merge_close_support::Script;
 
+/// The scheduled default leaves time for an in-flight generation to continue later.
+#[cfg(unix)]
+#[test]
+fn scheduled_cli_keeps_the_default_150_second_refresh_wait() {
+    use std::{fs, process::Command};
+
+    let root = tempfile::tempdir().unwrap();
+    let token = root.path().join("token");
+    fs::write(&token, "fixture").unwrap();
+    pg_worker_core::executable_test_support::write_executable(
+        root.path().join("curl"),
+        r#"#!/bin/sh
+case "$*" in
+  *'"refresh":"start"'*|*'"refresh":"status"'*) printf '{"scan":"ready"}\n200' ;;
+  *'"refresh":"projects"'*) printf '{"projects":[]}\n200' ;;
+  *) exit 22 ;;
+esac
+"#,
+    );
+    let output = Command::new(env!("CARGO_BIN_EXE_plangraph"))
+        .args(["merge-close", "--scheduled", "--state"])
+        .arg(root.path().join("pending.json"))
+        .env_clear()
+        .env("HOME", root.path())
+        .env("PATH", root.path())
+        .env("PG_URL", "http://127.0.0.1")
+        .env("PG_TOKEN_FILE", token)
+        .output()
+        .unwrap();
+    assert!(output.status.success(), "{output:?}");
+    assert!(
+        String::from_utf8_lossy(&output.stdout)
+            .contains("refresh_ready\tstep=close\twait_budget_seconds=150\n"),
+        "{output:?}"
+    );
+}
+
 #[test]
 fn a_refresh_running_at_the_wait_is_a_pending_pass_not_an_error() {
     let control = Script::new([
@@ -50,7 +87,8 @@ fn a_failed_refresh_and_a_bad_status_keep_failure_details() {
         let failure = (
             json!({"refresh":action}),
             json!({"scan":scan,"error":"scan_timeout","reason":"forge deadline elapsed",
-                   "step":"merged_pr_for","item":"demo:B","key":"demo:A","seconds":180.25}),
+                   "step":"merged_pr_for","item":"demo:B","key":"demo:A","seconds":180.25,
+                   "generation":17,"budget_seconds":180}),
         );
         let control = if action == "status" {
             Script::new([
@@ -84,6 +122,8 @@ fn a_failed_refresh_and_a_bad_status_keep_failure_details() {
             "demo:B",
             "demo:A",
             "180.25",
+            "generation=17",
+            "budget_seconds=180",
         ] {
             assert!(error.contains(detail), "{error}");
         }

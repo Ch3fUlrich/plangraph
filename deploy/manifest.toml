@@ -182,7 +182,7 @@ first_run = "systemctl --user start plangraph-projector-reconcile.service prints
 name = "plangraph-keeper"
 files = ["plangraph-keeper.service"]
 hosts = ["keeper"]
-first_run = "plangraph keeper health answers, the daemon journals no restart loop"
+first_run = "Keeper answers health with the landing host registry in its service environment, and scheduled merge-close records a close when the required release receipts cover the merge"
 
 [[unit]]
 name = "pg-keeper-backup"

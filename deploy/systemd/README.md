@@ -363,23 +363,8 @@ must be available before the first throughput tick.
 
 ### Keeper deploy smoke
 
-Train deployment uses this same switch for `plangraph-keeper.service`. Set
-`PG_KEEPER_DEPLOY_CONFIG` or install `keeper-deploy.json` in the host’s
-Plangraph configuration directory. The candidate checkout must match the
-train’s landed revision.
-
-Use `plangraph keeper-restart --deploy CONFIG` for a same-schema Keeper and
-spawner drop-in switch. The JSON config names absolute `previous_checkout`,
-`checkout`, `drop_in`, `candidate_drop_in` and `client` paths, plus the
-`spawner_service`, `claim_role`, dedicated `probe_item`, `close_role`,
-`close_item` and `decision`. Set `decisions_path` relative to the optional
-absolute `decisions_repo`. Otherwise it is read from the candidate’s origin.
-
-After restarting both services, the smoke step claims and releases the probe
-item, reads the origin decisions document, and asks Keeper to preview
-`close-merged --from-open`. The probes share a 60-second deadline. A failed
-step restores the previous drop-in, reloads the manager, and restarts the
-previous checkout. A schema change requires the protected migration command.
+See [Keeper deployment](keeper-deploy.md) for the guarded restart, registry,
+smoke checks, and recovery when the candidate Keeper is unavailable.
 
 ## Switching a feeder from shadow to live
 

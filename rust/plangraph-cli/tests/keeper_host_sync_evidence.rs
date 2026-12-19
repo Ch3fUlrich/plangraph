@@ -91,3 +91,46 @@ print(json.dumps(Store()._deploy_pending(
         json!(["host-one:bin:example", "host-two:bin:example"])
     );
 }
+
+/// An unnamed deployment needs the landing on every registered release.
+#[test]
+fn host_sync_proof_covers_the_merge_on_three_registered_releases() {
+    let merge = "a".repeat(40);
+    let release_ids = ["b".repeat(40), "c".repeat(40), "d".repeat(40)];
+    let hosts = ["fixture-primary", "fixture-builder", "fixture-peer"];
+    let coverage: serde_json::Map<String, Value> = hosts
+        .iter()
+        .zip(&release_ids)
+        .map(|(host, revision)| {
+            (
+                (*host).into(),
+                json!([revision, [&merge, revision], ["plangraph"]]),
+            )
+        })
+        .collect();
+    let run = |coverage: &serde_json::Map<String, Value>| {
+        let mut child = std::process::Command::new(env!("CARGO_BIN_EXE_plangraph"))
+            .args(["keeper-policy", "host-sync-proof"])
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .spawn()
+            .unwrap();
+        let request = json!({"named": [], "coverage": coverage, "landings": [&merge],
+                             "targets": ["bin:plangraph"]});
+        write!(child.stdin.take().unwrap(), "{request}").unwrap();
+        let output = child.wait_with_output().unwrap();
+        assert!(output.status.success(), "{output:?}");
+        serde_json::from_slice::<Value>(&output.stdout).unwrap()
+    };
+    let proof = run(&coverage);
+    assert_eq!(proof["source"], "host-sync");
+    assert_eq!(proof["landings"], json!([merge]));
+    assert_eq!(proof["hosts"].as_object().unwrap().len(), 3);
+    for (host, revision) in hosts.iter().zip(&release_ids) {
+        assert_eq!(proof["hosts"][host], *revision);
+        assert_eq!(proof["binaries"][host], json!(["bin:plangraph"]));
+        let mut incomplete = coverage.clone();
+        incomplete[*host][1] = json!([revision]);
+        assert!(run(&incomplete).is_null());
+    }
+}

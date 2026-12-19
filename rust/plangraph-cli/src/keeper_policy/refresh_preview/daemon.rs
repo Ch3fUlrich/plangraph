@@ -200,6 +200,7 @@ fn run_pass(
     }
     let mut response = json!({
         "scan": "ready", "elapsed_seconds": elapsed.as_secs_f64(), "within_budget": elapsed < budget,
+        "budget_seconds": (!request.full).then_some(budget.as_secs()),
         "closed": report.closed, "listed": report.listed, "would_close": report.would_close,
         "scan_errors": report.errors, "deployment_pending": report.deployments,
         "parts": report.parts, "merged_not_done": report.pending.len(),

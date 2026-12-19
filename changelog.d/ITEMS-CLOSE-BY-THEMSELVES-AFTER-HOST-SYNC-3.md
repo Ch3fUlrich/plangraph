@@ -1,0 +1,1 @@
+- Render the landing host registry into Keeper's protected deployment so scheduled merge-close can verify fleet receipts. Require an unchanged schema and a live snapshot free of active claim leases before restarting.

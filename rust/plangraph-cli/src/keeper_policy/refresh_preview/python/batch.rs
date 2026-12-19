@@ -56,11 +56,20 @@ impl<'py> Object<'py> {
     }
 }
 
+/// Attach batching only to the detached scan, leaving the live store's adapters alone.
 unsafe extern "C" fn snapshot(original: Raw, _: Raw) -> Raw {
     invoke(original, ptr::null_mut(), |py, original, _| {
         let Some(read) = original.call_preserving_error(&[], || Ok(()))? else {
             return Ok(None);
         };
+        // The legacy projects control also reads candidates, outside any generation.
+        if !py
+            .module("plangraph.keeper.timing")?
+            .method("merge_refresh_timing", &[])?
+            .truth()?
+        {
+            return Ok(Some(read));
+        }
         let scan = read.tuple_at(1)?;
         isolate_adapters(py, &scan)?;
         let warm = scan.attr("_warm_merge_candidates")?;
@@ -91,6 +100,16 @@ fn isolate_adapters<'py>(py: &'py Python, scan: &Object<'py>) -> Result<()> {
         let adapter = scan.method("_adapter", &[&key])?;
         if !adapter.truth()? {
             continue;
+        }
+        if name == "git" {
+            let fields = builtins.method("getattr", &[&adapter, &py.text("__dict__")?, &none])?;
+            if fields.value != none.value {
+                // Share the normal work index across generations, including the first cold read.
+                fields.method(
+                    "setdefault",
+                    &[&py.text("_context_work_index")?, &py.dict()?],
+                )?;
+            }
         }
         let adapter = copy.call(&[&adapter], &[])?;
         if name == "git"

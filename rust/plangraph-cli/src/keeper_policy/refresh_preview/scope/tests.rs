@@ -5,6 +5,7 @@ mod writer;
 use super::*;
 use crate::keeper_policy::refresh_preview::{shared_library, Python};
 
+/// Exercise the scope, observation and daemon adapters in a single Keeper interpreter.
 #[test]
 fn scoped_preview_pages_only_current_eligible_keys_and_reuses_prefetch() {
     let command = crate::test_python::command();
@@ -143,17 +144,12 @@ fn scoped_preview_pages_only_current_eligible_keys_and_reuses_prefetch() {
         .method("Mock", &[])
         .unwrap();
     scan.set("_warm_merge_candidates", &original).unwrap();
-    let empty = builtins.method("list", &[]).unwrap();
-    let snapshot = py.snapshot(&[&empty, &scan]).unwrap();
-    py.batch_snapshot(&snapshot)
-        .unwrap()
-        .call(&[], &[])
-        .unwrap();
     exercise_batch_observations(&py, &scan, &original);
     prepare_and_settle_real_refs(&py, &session, &namespace.call(&[], &[]).unwrap());
     release::exercise_host_sync_close(&py);
     trace::exercise_caught_worker_trace(&py);
     writer::exercise_native_control(&py);
+    super::super::python::budget_test::exercise_cold_scheduled_refresh(&py);
 }
 
 fn prepare_and_settle_real_refs(py: &Python, session: &Session<'_>, scan: &Object<'_>) {
@@ -310,6 +306,7 @@ fn prepare_and_settle_real_refs(py: &Python, session: &Session<'_>, scan: &Objec
     assert!(changed.verify(session).is_err());
 }
 
+/// Verify that a detached generation can seed a batch of deployment observations.
 fn exercise_batch_observations(py: &Python, scan: &Object<'_>, original: &Object<'_>) {
     let root = tempfile::tempdir().unwrap();
     let git = |args: &[&str]| {
@@ -365,9 +362,11 @@ fn exercise_batch_observations(py: &Python, scan: &Object<'_>, original: &Object
         )
         .unwrap();
     let active = timing.method("active", &[]).unwrap();
-    let warm = scan.attr("_warm_merge_candidates").unwrap();
     py.with(&active, |_| {
-        warm.call(
+        let empty = py.module("builtins")?.method("list", &[])?;
+        let snapshot = py.snapshot(&[&empty, scan])?;
+        py.batch_snapshot(&snapshot)?.call(&[], &[])?;
+        scan.attr("_warm_merge_candidates")?.call(
             &[
                 &git_adapter,
                 &project,

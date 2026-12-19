@@ -61,11 +61,19 @@ pub(super) fn run(env: &Env, args: &[String]) -> i32 {
     }
 }
 
+/// Render the completed scan and its close results for the scheduled journal.
 fn render(report: &Value, apply: bool) -> String {
     if !apply {
         return format!("{report}\n");
     }
     let mut lines = String::new();
+    if let Some(elapsed) = report["elapsed_seconds"].as_f64() {
+        let _ = writeln!(
+            lines,
+            "refresh_ready\tstep=close\telapsed_seconds={elapsed:.3}\tbudget_seconds={}",
+            report["budget_seconds"]
+        );
+    }
     for key in report["closed"]
         .as_array()
         .into_iter()
@@ -111,15 +119,19 @@ fn usage() -> i32 {
 
 #[cfg(test)]
 mod tests {
+    /// The scheduled journal reports the scan budget alongside partial deliveries.
     #[test]
     fn scheduled_apply_reports_partial_deliveries() {
         let report = serde_json::json!({
             "parts":[{"key":"demo:PART","pr":17,"merge_sha":"part-merge"}],
             "merged_not_done":1,
+            "elapsed_seconds": 1.25,
+            "budget_seconds": 180,
         });
         assert_eq!(
             super::render(&report, true),
-            "merged-part\tdemo:PART\t17\tpart-merge\nmerged-not-done\t1\n"
+            "refresh_ready\tstep=close\telapsed_seconds=1.250\tbudget_seconds=180\n\
+             merged-part\tdemo:PART\t17\tpart-merge\nmerged-not-done\t1\n"
         );
     }
 }
