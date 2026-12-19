@@ -57,7 +57,7 @@ fn gh(args: &[&str]) -> io::Result<Vec<u8>> {
 }
 
 /// `None` when the PR is open at the recorded head and the bound run (same head) has completed.
-fn evidence(probe: &Probe) -> Result<Option<&'static str>, String> {
+fn evidence(probe: &Probe, repo: &str) -> Result<Option<&'static str>, String> {
     let (pr, run) = (probe.pr.to_string(), probe.run_id.to_string());
     // The run is read first and the PR head last: a push during the Actions lookup is seen.
     let run: RunView = serde_json::from_slice(
@@ -66,7 +66,7 @@ fn evidence(probe: &Probe) -> Result<Option<&'static str>, String> {
             "view",
             &run,
             "--repo",
-            &probe.repo,
+            repo,
             "--json",
             "status,headSha",
         ])
@@ -79,7 +79,7 @@ fn evidence(probe: &Probe) -> Result<Option<&'static str>, String> {
             "view",
             &pr,
             "--repo",
-            &probe.repo,
+            repo,
             "--json",
             "state,headRefOid",
         ])
@@ -106,10 +106,24 @@ fn closed_before(state: &std::path::Path, repo: &str, pr: u64) -> bool {
     })
 }
 
+/// Close probes explicitly scoped to the repository named on the command line.
 pub(super) fn close(args: &[String]) -> Result<i32, String> {
     let state = state_dir(args)?;
     let scope = flag(args, "--gh-repo").ok_or("--gh-repo OWNER/NAME")?;
     let apply = args.iter().any(|a| a == "--apply");
+    close_in(&state, &scope, &scope, apply)
+}
+
+/// Reconcile recorded probes using the repository identity checked by the caller.
+pub(super) fn close_in(
+    state: &std::path::Path,
+    scope: &str,
+    target: &str,
+    apply: bool,
+) -> Result<i32, String> {
+    let _lock = pg_worker_core::lockfile::try_lock(&state.join("probe-cleanup.lock"))
+        .map_err(|error| error.to_string())?
+        .ok_or("another probe cleanup is running")?;
     let text = match fs::read_to_string(state.join(RECORDS)) {
         Ok(text) => text,
         Err(e) if e.kind() == io::ErrorKind::NotFound => String::new(),
@@ -118,20 +132,20 @@ pub(super) fn close(args: &[String]) -> Result<i32, String> {
     let mut failed = false;
     for line in text.lines().filter(|l| !l.trim().is_empty()) {
         let probe: Probe = serde_json::from_str(line).map_err(|e| format!("probe record: {e}"))?;
-        if probe.repo != scope || closed_before(&state, &probe.repo, probe.pr) {
+        if probe.repo != scope || closed_before(state, &probe.repo, probe.pr) {
             continue;
         }
         let pr = probe.pr.to_string();
         let run = probe.run_id.to_string();
         // Evidence is read again right before the close: a push or rerun in between keeps the PR.
-        let verdict = match evidence(&probe) {
-            Ok(None) if apply => evidence(&probe),
+        let verdict = match evidence(&probe, target) {
+            Ok(None) if apply => evidence(&probe, target),
             other => other,
         };
         match verdict {
             Ok(None) if apply => {
                 let note = "Closed by lane-cleanup: the probe run ended and the head is unchanged.";
-                match gh(&["pr", "close", &pr, "--repo", &probe.repo, "--comment", note]) {
+                match gh(&["pr", "close", &pr, "--repo", target, "--comment", note]) {
                     Ok(_) => {
                         println!("probe #{pr} run {run} closed");
                         let row = serde_json::json!({"repo": probe.repo, "pr": probe.pr,

@@ -21,16 +21,29 @@ pub(super) struct BuildConfig {
 
 /// Admit a build or revalidate headroom on a saved run's mount.
 pub fn resolve(pin: Option<&Placement>) -> io::Result<Placement> {
-    BuildConfig::local()?.resolve(pin, false)
+    crate::disk_pressure::admit()?;
+    resolve_local(pin, false)
 }
 
 /// Read the build placement without advancing the round-robin cursor.
 pub fn preview() -> io::Result<Placement> {
-    BuildConfig::local()?.resolve(None, true)
+    crate::disk_pressure::admit()?;
+    resolve_local(None, true)
+}
+
+/// Resolve local placement independently of the host's sampled admission hold.
+pub(super) fn resolve_local(pin: Option<&Placement>, preview: bool) -> io::Result<Placement> {
+    BuildConfig::local()?.resolve_with(
+        pin,
+        preview,
+        env::var_os(FREE_PERCENT).as_deref(),
+        &BuildMountProbe,
+    )
 }
 
 /// Admit on the receiving host, moving legacy pins onto configured build drives.
 pub fn resolve_native(pin: Option<&Placement>, resume: bool, host: &str) -> io::Result<Placement> {
+    crate::disk_pressure::admit()?;
     let config = BuildConfig::local()?;
     resolve_native_with(
         &config,
@@ -188,16 +201,6 @@ impl BuildConfig {
             }
         }
         Ok(result)
-    }
-
-    /// Use the shared policy for profile and legacy mounts, with preview limited to reads.
-    fn resolve(&self, pin: Option<&Placement>, preview: bool) -> io::Result<Placement> {
-        self.resolve_with(
-            pin,
-            preview,
-            env::var_os(FREE_PERCENT).as_deref(),
-            &BuildMountProbe,
-        )
     }
 
     /// Resolve placement using the supplied free-space floor and mount probe.

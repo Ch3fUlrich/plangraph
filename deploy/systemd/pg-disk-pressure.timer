@@ -1,0 +1,10 @@
+[Unit]
+Description=Watch worker filesystem headroom every twenty seconds
+
+[Timer]
+OnStartupSec=10s
+OnUnitActiveSec=20s
+AccuracySec=1s
+
+[Install]
+WantedBy=timers.target

@@ -28,6 +28,59 @@ pub(super) fn mark_pytest(path: &Path) {
     assert_eq!(result, 0, "{}", io::Error::last_os_error());
 }
 
+/// Old fast-check caches are maintenance candidates above the disk floor.
+#[test]
+fn idle_fast_check_cache_is_swept_without_disk_pressure() {
+    let (tmp, repo, _) = support::fixture();
+    let cache = tmp.path().join("cache");
+    let stale = cache.join("plangraph/fc-fixture");
+    let other = cache.join("plangraph/unrelated-target");
+    let now = SystemTime::now();
+    for target in [&stale, &other] {
+        fs::create_dir_all(target.join("debug")).unwrap();
+        fs::write(target.join(".rustc_info.json"), "{}").unwrap();
+        age_tree(target, now - Duration::from_secs(2 * 86_400));
+    }
+    let layout = Layout {
+        repo: &repo,
+        roots: &[],
+        scratch: &[],
+        shared: &[],
+        home: tmp.path(),
+        cache: Some(&cache),
+        shm: None,
+        cap: 1,
+    };
+    let start = Instant::now();
+    let clock = || start;
+    let budget = Budget::new(start, &clock);
+    let mut report = HygieneReport::new(Duration::ZERO, false);
+    let sample = |_: &Path| {
+        Ok(DiskSpace {
+            free: 100 << 30,
+            total: 160 << 30,
+        })
+    };
+    let found = layout
+        .discover(&mut report, &budget, Thresholds::default(), sample, None)
+        .unwrap();
+    let checks = ReclaimChecks {
+        inventory: &|_| Ok(HygieneInventory::default()),
+        protection: &|item, end| layout.protection(item, tmp.path(), end),
+        space: &|path| sample(path).map(|value| value.free),
+    };
+    assert!(reclaim_with_final_protection(
+        &mut report,
+        found,
+        &budget,
+        &checks,
+        checks.protection,
+        Some(tmp.path())
+    ));
+    assert!(!stale.exists(), "{report:?}");
+    assert!(other.exists(), "{report:?}");
+}
+
 #[test]
 fn round2_unmarked_dead_pid_directory_does_not_get_pytest_exceptions() {
     let (tmp, repo, _) = support::fixture();

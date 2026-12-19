@@ -46,6 +46,53 @@ fn readiness_rejects_a_cargo_target_blocked_by_a_file() {
     assert!(!temp.path().join("new-state").exists());
 }
 
+/// A pressure hold refuses builds without reporting a writable target as unwritable.
+#[test]
+fn startup_writability_reports_a_writable_target_during_a_build_hold() {
+    use pg_worker_core::disk_pressure::{record_with, Limits};
+    use std::collections::BTreeMap;
+
+    let fixture = tempfile::tempdir().unwrap();
+    let state = fixture.path().join("state");
+    let target = fixture.path().join("cache").join("target");
+    record_with(
+        &state,
+        10,
+        BTreeMap::from([(7, 4)]),
+        Limits::new(5, 10, 15).unwrap(),
+        true,
+        |_| Ok(()),
+    )
+    .unwrap();
+    let command = || {
+        let mut command = Command::new(env!("CARGO_BIN_EXE_pg-spawnd"));
+        command
+            .current_dir(fixture.path())
+            .env("HOME", fixture.path())
+            .env("XDG_CONFIG_HOME", fixture.path().join("config"))
+            .env("PLANGRAPH_CARGO_TARGET_DIR", &target)
+            .env("PLANGRAPH_SPAWN_STATE", &state)
+            .env_remove("PLANGRAPH_BUILD_MOUNTS")
+            .env_remove("PLANGRAPH_ADMITTED_CARGO_TARGET");
+        command
+    };
+    let build = command().args(["host", "build-target"]).output().unwrap();
+    assert_eq!(build.status.code(), Some(2), "{build:?}");
+    assert!(String::from_utf8_lossy(&build.stderr).contains("disk_low: build hold"));
+
+    let readiness = command()
+        .args(["host", "startup-writability"])
+        .output()
+        .unwrap();
+    assert!(readiness.status.success(), "{readiness:?}");
+    let row: serde_json::Value = serde_json::from_slice(&readiness.stdout).unwrap();
+    assert_eq!(
+        row,
+        serde_json::json!({"run_root_ok": true, "target_dir_ok": true})
+    );
+    assert!(!target.exists());
+}
+
 #[cfg(unix)]
 #[path = "../../test_support/python.rs"]
 mod test_python;

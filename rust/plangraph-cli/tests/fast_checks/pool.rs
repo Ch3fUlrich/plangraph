@@ -150,6 +150,12 @@ fn a_busy_pool_exits_75_and_prints_the_holders() {
                   leased: Option<&std::path::Path>,
                   one_slot| {
         let mut command = fast_checks_with_fixture_target(&primary);
+        // The test owns the pool leases and the fixture Cargo process exits before cleanup.
+        #[cfg(target_os = "linux")]
+        pg_worker_core::disk_runtime::test_support::set_command_reader(
+            &mut command,
+            fixture.path(),
+        );
         if let Some(slot) = leased {
             command.env("CARGO_TARGET_DIR", slot);
         }

@@ -24,6 +24,7 @@ pub mod diffscan;
 #[cfg(target_os = "linux")]
 mod disk_growth;
 pub mod disk_hygiene;
+pub mod disk_pressure;
 pub mod disk_runtime;
 #[cfg(target_os = "linux")]
 pub mod disk_watermark;

@@ -260,7 +260,7 @@ rollout, build the entry point with
 The manual installer publishes
 every binary a workspace crate marks in `[package.metadata.plangraph]`
 (`host-binaries`; `optional-host-binaries` for the keeper backup): today
-`pg-spawnd`, `pg-disk-hygiene`, `plangraph`, `turn-budget-hook`, `pg-telemetry` and `pg-ctx`,
+`pg-spawnd`, `pg-disk-hygiene`, `pg-worktree-sweep`, `plangraph`, `turn-budget-hook`, `pg-telemetry` and `pg-ctx`,
 and a new crate ships by marking itself. It writes them to
 `~/.local/bin` and records the installed Rust tree in
 `${XDG_STATE_HOME:-$HOME/.local/state}/plangraph/release-built-tree`.
@@ -314,14 +314,15 @@ the authorized installer to build and republish the expected files. For live
 evidence, also record the configured unit and run the deployment smoke check.
 
 
-On disk-hygiene workers, run `host-sync --install-env disk-hygiene` to create
+The manifest-driven host deployment runs `host-sync --install-env` before enabling
+disk hygiene and worktree sweep. The `disk-hygiene` family creates
 `~/.config/plangraph/disk-hygiene-service.env` with the checkout at
 `~/code/plangraph`, its `.claude/worktrees` directory and
 `~/.config/plangraph/pins.json`. The pins producer must publish that file
-before the first tick. The disk service still reads an existing
-`disk-hygiene.env` and the installer preserves it. The sweep bootstrap
-provisions that shared file independently. When both files exist, the
-disk service uses `disk-hygiene-service.env` for keys present in both.
+before the first tick. The `worktree-sweep` family generates `worktree-sweep.env`
+with the checkout, pins and worktree roots. The sweep loads existing site settings
+from `disk-hygiene.env` after those defaults, including its claims reader and token.
+The disk service uses `disk-hygiene-service.env` for keys present in both files.
 The service reads `plangraph.env` first, followed by `host-link.env` and the
 disk-specific files. Configure `PLANGRAPH_BUILD_MOUNTS` in the per-worker
 `plangraph.env` and give the long-lived worker the same environment.

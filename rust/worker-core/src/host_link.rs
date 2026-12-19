@@ -102,7 +102,11 @@ pub(crate) fn enqueue_disk_hygiene(
     let filename = format!("{since:020}-{rule}-{id}.json");
     event["kind"] = json!("alert");
     event["recipient"] = json!("routing");
-    event["item_key"] = json!("plangraph:LE-DISK-HYGIENE-DEFERS-ALL-CLEANUP-WHILE-ANY-BUILD-RUNS");
+    if let Some(row) = event.as_object_mut() {
+        row.entry("item_key").or_insert_with(|| {
+            json!("plangraph:LE-DISK-HYGIENE-DEFERS-ALL-CLEANUP-WHILE-ANY-BUILD-RUNS")
+        });
+    }
     event["host"] = json!(host);
     event["down_since"] = json!(since);
     event["event_id"] = json!(id);

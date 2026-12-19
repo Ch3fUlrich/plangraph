@@ -18,6 +18,15 @@ pub const LEGACY_CONTAINERS: [&str; 2] = [".cache/cargo-target", ".cache/pg-targ
 /// A target untouched for this long belongs to no build.
 pub const IDLE_AFTER: Duration = Duration::from_secs(24 * 3600);
 
+/// Identify a legacy fast-check target directly inside the Plangraph cache directory.
+pub(crate) fn is_legacy_fast_check(path: &Path, cache: &Path) -> bool {
+    path.parent() == Some(cache.join("plangraph").as_path())
+        && path
+            .file_name()
+            .and_then(|name| name.to_str())
+            .is_some_and(|name| name.starts_with("fc-"))
+}
+
 /// Discover known targets without walking inside one. An exhausted budget returns partial results.
 pub fn targets_in(
     container: &Path,

@@ -29,6 +29,11 @@ period = 1800
 checks = ["timer.failed", "timer.late"]
 
 [[timer]]
+unit = "pg-disk-pressure.timer"
+period = 20
+checks = ["timer.failed", "timer.late"]
+
+[[timer]]
 unit = "pg-feeder.timer"
 period = 120
 checks = ["timer.failed", "timer.late"]

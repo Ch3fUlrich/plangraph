@@ -136,6 +136,12 @@ documentation = "docs/TESTING.md"
 ["pg-disk-hygiene affected-test scratch"]
 documentation = "docs/host-tools.md"
 
+["pg-disk-hygiene --sample-pressure"]
+documentation = "docs/operations/worker-disks.md#build-pressure-sampler"
+
+["plangraph lane-cleanup --close-probes"]
+documentation = "docs/lane-lifetime.md"
+
 ["plangraph fast-checks --lane"]
 documentation = "CONTRIBUTING.md"
 

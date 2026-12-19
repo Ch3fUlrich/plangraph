@@ -1,0 +1,11 @@
+[Unit]
+Description=Sample free space and request worker disk cleanup during a build hold
+
+[Service]
+Type=oneshot
+EnvironmentFile=-%h/.config/plangraph/plangraph.env
+EnvironmentFile=-%h/.config/plangraph/host-link.env
+EnvironmentFile=-%h/.config/plangraph/disk-hygiene.env
+EnvironmentFile=-%h/.config/plangraph/disk-hygiene-service.env
+ExecStart=%h/.local/bin/pg-disk-hygiene --sample-pressure
+TimeoutStartSec=20s

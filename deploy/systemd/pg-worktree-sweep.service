@@ -3,5 +3,7 @@ Description=Report worktrees eligible for approved cleanup
 
 [Service]
 Type=oneshot
-EnvironmentFile=%h/.config/plangraph/disk-hygiene.env
+EnvironmentFile=-%h/.config/plangraph/plangraph.env
+EnvironmentFile=-%h/.config/plangraph/worktree-sweep.env
+EnvironmentFile=-%h/.config/plangraph/disk-hygiene.env
 ExecStart=%h/.local/bin/pg-worktree-sweep --repo ${PG_REPO} --root ${PG_WORKTREES} --root ${PG_CLAUDE_WORKTREES} --root ${PG_RUNS} --root ${PG_RUN_WORKTREES} --pins ${PG_PINS} --reap

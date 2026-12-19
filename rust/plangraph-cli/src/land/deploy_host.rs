@@ -216,6 +216,12 @@ impl Step<'_> {
             return Ok(None);
         }
         let entry = self.entry(&self.manifest()?, unit)?;
+        if let Some(family) = &entry.env_family {
+            let (ok, detail) = self.sys.run(&["host-sync", "--install-env", family])?;
+            if !ok {
+                return Err(format!("host-sync --install-env {family} failed: {detail}"));
+            }
+        }
         let dir = self.sys.home().join(".config/systemd/user");
         std::fs::create_dir_all(&dir).map_err(|e| format!("{}: {e}", dir.display()))?;
         for file in entry.files.iter().filter(|f| !f.ends_with(".in")) {

@@ -1,0 +1,1 @@
+- Sample work filesystems every 20 seconds, hold new Cargo builds when free space approaches the floor, and request immediate disk hygiene. Route hold, resume and alarm transitions through the host-link outbox.

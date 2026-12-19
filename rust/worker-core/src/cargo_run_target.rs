@@ -122,7 +122,7 @@ pub fn acquire_at(
                 return Err(io::Error::other("relocated run target disappeared"));
             }
             if !seed(primary, dir, copy_budget) {
-                fs::create_dir(dir)?;
+                crate::run::record_io::create_private_dir(dir)?;
             }
         }
         Err(e) => return Err(e),
@@ -209,10 +209,7 @@ fn seed(primary: &Path, dir: &Path, budget: u64) -> bool {
         let Ok(entries) = seed_entries(&source) else {
             continue;
         };
-        let Ok(scratch) = tempfile::Builder::new()
-            .prefix(SEED_PREFIX)
-            .suffix(SEED_SUFFIX)
-            .tempdir_in(root)
+        let Ok(scratch) = crate::run::record_io::private_temp_dir(root, SEED_PREFIX, SEED_SUFFIX)
         else {
             continue;
         };
@@ -303,9 +300,6 @@ pub fn reclaim_run_target_for(
             "relocated target lies outside its pool cleanup boundary",
         ));
     }
-    let Some(_cargo_locks) = hold_cargo_locks(path) else {
-        return Ok(false);
-    };
     let policy = crate::cleanup_policy::Policy::load()?;
     let default_state = crate::cleanup_policy::site_state()?;
     let state = state.unwrap_or(&default_state);
@@ -313,6 +307,7 @@ pub fn reclaim_run_target_for(
     if owner.protected {
         return Err(crate::cleanup_policy::protected());
     }
+    let mut cargo_locks = None;
     remove_guarded_if(
         root,
         path,
@@ -322,7 +317,14 @@ pub fn reclaim_run_target_for(
             Some(state),
             "terminal-run-cargo-target",
         ),
-        |_| true,
+        |target| {
+            if !crate::cargo_pool_trim::target_has_no_references(target) {
+                return false;
+            }
+            // Inspect references before our own Cargo lock descriptors enter the target.
+            cargo_locks = hold_cargo_locks(target);
+            cargo_locks.is_some()
+        },
     )
 }
 
@@ -406,20 +408,20 @@ fn sweep_at(
                 .push(format!("{} (idle grace)", dir.display()));
             continue;
         }
-        let cargo_locks = cancelled.then(|| hold_cargo_locks(&dir));
-        if matches!(cargo_locks, Some(None)) {
-            report
-                .skipped
-                .push(format!("{} (Cargo lock held)", dir.display()));
-            continue;
-        }
         let bytes = slot_size(&dir).unwrap_or(0);
+        let mut cargo_locks = None;
         let outcome = remove_guarded_if(
             &root,
             &dir,
             apply,
             (owner.repo.as_deref(), Some(state), "dead-run-cargo-target"),
-            |_| true,
+            |target| {
+                if !crate::cargo_pool_trim::target_has_no_references(target) {
+                    return false;
+                }
+                cargo_locks = hold_cargo_locks(target);
+                cargo_locks.is_some()
+            },
         );
         if let Err(error) = &outcome {
             report.skipped.push(format!("{} ({error})", dir.display()));
@@ -427,12 +429,14 @@ fn sweep_at(
         }
         if outcome? {
             freed += bytes;
-            if apply {
-                let _ = fs::remove_file(cargo_pool::lease_file_path(&dir)?);
-            }
             report.actions.push(format!(
                 "{} {} (dead run target)",
                 if apply { "removed" } else { "would-remove" },
+                dir.display()
+            ));
+        } else {
+            report.skipped.push(format!(
+                "{} (active reference or process evidence unavailable)",
                 dir.display()
             ));
         }

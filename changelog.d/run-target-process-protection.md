@@ -1,0 +1,1 @@
+- Check live file, working-directory and Cargo references before reclaiming private build targets when writer, review or fast-check runs end. Sweep idle legacy fast-check caches even above the disk cleanup floor.

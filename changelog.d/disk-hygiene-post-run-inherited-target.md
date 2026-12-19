@@ -1,0 +1,1 @@
+- Use the host-wide build and file-reference checks for synchronous post-run Cargo trimming, so the cleanup command can reclaim an idle target even when it inherits that target in `CARGO_TARGET_DIR`.

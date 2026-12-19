@@ -17,7 +17,9 @@ fn legacy_target_is_removed_but_shared_cache_is_kept() {
     std::fs::create_dir_all(tree.join("rust/target/debug")).unwrap();
     std::fs::write(tree.join("rust/target/debug/artifact"), b"old build").unwrap();
     std::fs::write(tree.join("rust/Cargo.toml"), b"source").unwrap();
-    remove_legacy_target(&tree).unwrap();
+    crate::disk_runtime::test_support::with_current_process(|| {
+        remove_legacy_target(&tree).unwrap();
+    });
     assert!(!tree.join("rust/target").exists());
     assert!(tree.join("rust/Cargo.toml").exists());
     remove_legacy_target(&tree).unwrap();

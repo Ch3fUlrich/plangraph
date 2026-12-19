@@ -107,6 +107,52 @@ pub(crate) fn remove_guarded_if(
     Ok(true)
 }
 
+/// Treat open files, working directories, target reservations and unavailable evidence as busy.
+pub(crate) fn target_has_no_references(path: &Path) -> bool {
+    no_references_except_lease(path, Path::new(""))
+}
+
+/// Ignore the lease descriptor the reclaimer holds while checking the enclosing checkout.
+pub(crate) fn no_references_except_lease(path: &Path, lease: &Path) -> bool {
+    #[cfg(target_os = "linux")]
+    {
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+        use crate::disk_runtime::hygiene_references;
+        #[cfg(any(test, feature = "test-support"))]
+        let rows = crate::disk_runtime::test_support::references(deadline)
+            .unwrap_or_else(|| hygiene_references(deadline));
+        #[cfg(not(any(test, feature = "test-support")))]
+        let rows = hygiene_references(deadline);
+        rows.is_ok_and(|inventory| inventory.blocking_reason(path, lease, &[]).is_none())
+    }
+    #[cfg(not(target_os = "linux"))]
+    {
+        let _ = (path, lease);
+        true
+    }
+}
+
+/// Prove that a disposable target keeps its original directory identity and has no references.
+pub(crate) fn original_target_is_idle(path: &Path, original: &fs::Metadata) -> bool {
+    same_target_directory(path, original) && target_has_no_references(path)
+}
+
+/// Require the directory observed before taking the lease to still hold the same identity.
+pub(crate) fn same_target_directory(path: &Path, original: &fs::Metadata) -> bool {
+    path.symlink_metadata().is_ok_and(|current| {
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::MetadataExt;
+            current.is_dir() && current.dev() == original.dev() && current.ino() == original.ino()
+        }
+        #[cfg(not(unix))]
+        {
+            let _ = original;
+            current.is_dir()
+        }
+    })
+}
+
 #[cfg(target_os = "linux")]
 pub(crate) use artifact_walk::{stamp, ArtifactWalk};
 

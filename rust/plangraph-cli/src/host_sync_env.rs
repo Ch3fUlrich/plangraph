@@ -75,6 +75,25 @@ fn install_throughput(home: &Path, env_file: &Path) -> io::Result<()> {
     create(env_file, contents.as_bytes())
 }
 
+/// Supply sweep path defaults before systemd loads optional site settings.
+fn install_worktree_sweep(home: &Path, config: &Path) -> io::Result<()> {
+    let repo = home.join("code/plangraph");
+    let state = home.join(".local/state/plangraph");
+    let paths = [
+        ("PG_WORKTREES", home.join("code/plangraph-worktrees")),
+        ("PG_CLAUDE_WORKTREES", repo.join(".claude/worktrees")),
+        ("PG_RUNS", state.join("runs")),
+        ("PG_RUN_WORKTREES", state.join("worktrees")),
+        ("PG_REPO", repo),
+        ("PG_PINS", config.join("pins.json")),
+    ];
+    let mut contents = String::new();
+    for (key, path) in paths {
+        contents.push_str(&assignment(key, &path)?);
+    }
+    create(&config.join("worktree-sweep.env"), contents.as_bytes())
+}
+
 fn install(family: &str, home: &Path, args: &[OsString]) -> io::Result<()> {
     // The unit EnvironmentFile= directives use %h/.config.
     let config = home.join(".config/plangraph");
@@ -104,6 +123,7 @@ fn install(family: &str, home: &Path, args: &[OsString]) -> io::Result<()> {
             }
             create(&env_file, content.as_bytes())
         }
+        ("worktree-sweep", []) => install_worktree_sweep(home, &config),
         ("throughput", []) => install_throughput(home, &config.join("throughput.env")),
         ("quota-alarms", []) => quota::install(home, &config.join("quota-alarms.env")),
         ("keeper-backup", []) => create(

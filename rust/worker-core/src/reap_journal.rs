@@ -5,7 +5,7 @@ use serde::{Deserialize, Serialize};
 use std::{
     collections::BTreeSet,
     fs, io,
-    os::unix::fs::{MetadataExt, PermissionsExt},
+    os::unix::fs::MetadataExt,
     path::{Path, PathBuf},
     time::{Duration, SystemTime, UNIX_EPOCH},
 };
@@ -165,11 +165,7 @@ pub(crate) fn stage(
 ) -> io::Result<String> {
     record_io::ensure_private_dir(quarantine)?;
     private_directory(quarantine)?;
-    let slot = tempfile::Builder::new()
-        .prefix("entry-")
-        .permissions(fs::Permissions::from_mode(0o700))
-        .tempdir_in(quarantine)?
-        .keep();
+    let slot = record_io::private_temp_dir(quarantine, "entry-", "")?.keep();
     let mut receipt = Receipt {
         row: row.clone(),
         approval: approval.into(),

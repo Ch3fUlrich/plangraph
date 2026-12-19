@@ -15,6 +15,21 @@ use std::{
     time::Instant,
 };
 
+/// If a descendant still has a build artifact open after fast checks, retain the target for hygiene.
+#[cfg(target_os = "linux")]
+#[test]
+fn temporary_check_target_survives_an_open_artifact() {
+    let temp = tempfile::tempdir().unwrap();
+    let primary = temp.path().join("target");
+    let check =
+        pg_worker_core::cargo_pool::acquire_temporary_check_target(&primary, "test-check").unwrap();
+    let target = check.path.clone();
+    let artifact = target.join("output");
+    let _reader = fs::File::create(&artifact).unwrap();
+    pg_worker_core::disk_runtime::test_support::with_current_process(|| drop(check));
+    assert!(artifact.is_file());
+}
+
 #[test]
 fn slot_limit_follows_cores_and_ram_without_a_fixed_three() {
     let gib = 1u64 << 30;

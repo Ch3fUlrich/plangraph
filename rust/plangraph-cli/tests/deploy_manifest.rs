@@ -34,6 +34,38 @@ fn deploy_manifest_declares_every_path_a_unit_runs_a_binary_from_every_env_file_
     assert!(problems.is_empty(), "\n{}", problems.join("\n"));
 }
 
+/// The pressure timer is a user unit and starts the installed hygiene binary on every role.
+#[test]
+fn disk_pressure_manifest_matches_installed_binary_and_user_timer() {
+    let repo = repo();
+    let manifest = Manifest::load_from_repo(&repo).unwrap();
+    let family = manifest
+        .unit
+        .iter()
+        .find(|unit| unit.name == "pg-disk-pressure")
+        .unwrap();
+    assert_eq!(family.scope, plangraph_cli::deploy_manifest::Scope::User);
+    assert_eq!(family.hosts, ["all"]);
+    assert_eq!(
+        family.installed_enable_unit().unwrap(),
+        "pg-disk-pressure.timer"
+    );
+    let units = family
+        .files
+        .iter()
+        .map(|name| format!("systemd/{name}"))
+        .collect();
+    let consumers = scan::consumers(&repo, &units).unwrap();
+    assert!(manifest.consumer_problems(&consumers).is_empty());
+    assert!(manifest
+        .env_problems(&scan::unit_env_files(&repo, &units).unwrap())
+        .is_empty());
+    assert!(consumers
+        .iter()
+        .any(|consumer| consumer.bin == "pg-disk-hygiene"
+            && consumer.path == "~/.local/bin/pg-disk-hygiene"));
+}
+
 #[test]
 fn deploy_manifest_scan_sees_the_known_targets() {
     let repo = repo();

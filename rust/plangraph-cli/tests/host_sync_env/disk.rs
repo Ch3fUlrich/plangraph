@@ -3,6 +3,50 @@ use super::{fs, install, Command, Path};
 #[path = "../../../test_support/python.rs"]
 mod test_python;
 
+/// A fresh user installation supplies every path expanded by the daily sweep unit.
+#[test]
+fn generated_disk_environment_also_supplies_the_worktree_sweep() {
+    let temp = tempfile::tempdir().unwrap();
+    let home = temp.path();
+    let manifest = plangraph_cli::deploy_manifest::Manifest::parse(include_str!(
+        "../../../../deploy/manifest.toml"
+    ))
+    .unwrap();
+    let entry = manifest
+        .unit
+        .iter()
+        .find(|unit| unit.name == "pg-worktree-sweep")
+        .unwrap();
+    let output = install(
+        home,
+        entry
+            .env_family
+            .as_deref()
+            .expect("sweep environment installer"),
+    );
+    assert!(output.status.success(), "{output:?}");
+    let unit = include_str!("../../../../deploy/systemd/pg-worktree-sweep.service");
+    let env = unit
+        .lines()
+        .filter_map(|line| line.strip_prefix("EnvironmentFile=-%h/"))
+        .filter_map(|path| fs::read_to_string(home.join(path)).ok())
+        .collect::<String>();
+    let command = unit
+        .lines()
+        .find(|line| line.starts_with("ExecStart="))
+        .unwrap();
+    for key in command
+        .split_whitespace()
+        .filter_map(|arg| arg.strip_prefix("${").and_then(|arg| arg.strip_suffix('}')))
+    {
+        assert!(
+            env.lines()
+                .any(|line| line.starts_with(&format!("{key}=\""))),
+            "missing {key}"
+        );
+    }
+}
+
 #[test]
 fn disk_hygiene_environment_matches_unit_and_preserves_existing_configuration() {
     let temp = tempfile::tempdir().unwrap();
@@ -92,7 +136,7 @@ fn disk_hygiene_environment_matches_unit_and_preserves_existing_configuration() 
     assert!(sweep.status.success(), "{sweep:?}");
     let sweep_env = fs::read_to_string(&shared).unwrap();
     let sweep_unit = include_str!("../../../../deploy/systemd/pg-worktree-sweep.service");
-    assert!(sweep_unit.contains("EnvironmentFile=%h/.config/plangraph/disk-hygiene.env"));
+    assert!(sweep_unit.contains("EnvironmentFile=-%h/.config/plangraph/disk-hygiene.env"));
     let exec = sweep_unit
         .lines()
         .find_map(|line| line.strip_prefix("ExecStart="))

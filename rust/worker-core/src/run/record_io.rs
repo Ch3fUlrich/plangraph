@@ -6,15 +6,41 @@ use std::{
     time::Duration,
 };
 
+/// Create any missing components with owner-only access.
 pub fn ensure_private_dir(path: &Path) -> io::Result<()> {
+    private_directory_builder().recursive(true).create(path)
+}
+
+/// Create a fresh owner-only directory without accepting an existing path.
+pub(crate) fn create_private_dir(path: &Path) -> io::Result<()> {
+    private_directory_builder().create(path)
+}
+
+/// Apply the shared directory mode before creating any path component.
+fn private_directory_builder() -> fs::DirBuilder {
     let mut builder = fs::DirBuilder::new();
-    builder.recursive(true);
     #[cfg(unix)]
     {
         use std::os::unix::fs::DirBuilderExt;
         builder.mode(0o700);
     }
-    builder.create(path)
+    builder
+}
+
+/// Atomically create an owner-only temporary directory beneath an existing root.
+pub(crate) fn private_temp_dir(
+    root: &Path,
+    prefix: &str,
+    suffix: &str,
+) -> io::Result<tempfile::TempDir> {
+    let mut directory = tempfile::Builder::new();
+    directory.prefix(prefix).suffix(suffix);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        directory.permissions(fs::Permissions::from_mode(0o700));
+    }
+    directory.tempdir_in(root)
 }
 
 pub fn retry_delay(attempt: usize) -> Duration {

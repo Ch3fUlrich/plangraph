@@ -52,7 +52,7 @@ pub struct SlotLease {
     lease_file: Option<PathBuf>,
     _flock: ExclusiveLease,
     _parent: Option<fs::File>,
-    _temporary: Option<tempfile::TempDir>,
+    _temporary: Option<(tempfile::TempDir, fs::Metadata)>,
 }
 
 impl SlotLease {
@@ -63,17 +63,38 @@ impl SlotLease {
 }
 
 impl Drop for SlotLease {
+    /// Release the lease and reclaim disposable output only when final protection checks pass.
     fn drop(&mut self) {
         if let Some(path) = &self.lease_file {
             let _ = fs::remove_file(path);
         }
-        if let Some(target) = self._temporary.take() {
-            if target.close().is_ok() {
-                if let Ok(lock) = crate::cargo_cache::lease_lock_path(&self.path) {
-                    let _ = fs::remove_file(lock);
-                }
-            }
+        if let Some((target, original)) = self._temporary.take() {
+            let path = target.keep();
+            reclaim_temporary_check_target(&path, &original);
         }
+    }
+}
+
+/// Keep a temporary target registered for hygiene after a busy or failed removal.
+fn reclaim_temporary_check_target(path: &Path, original: &fs::Metadata) {
+    let root = path.parent().expect("temporary target has a pool parent");
+    let outcome = crate::cargo_pool_trim::remove_guarded_if(
+        root,
+        path,
+        true,
+        (None, None, "finished-fast-check-cargo-target"),
+        |path| crate::cargo_pool_trim::original_target_is_idle(path, original),
+    );
+    match outcome {
+        Ok(true) => (),
+        Ok(false) => eprintln!(
+            "fast-check target {} still in use or changed",
+            path.display()
+        ),
+        Err(error) => eprintln!(
+            "fast-check target {} cleanup failed: {error}",
+            path.display()
+        ),
     }
 }
 
@@ -595,13 +616,12 @@ pub fn acquire_temporary_check_target(primary: &Path, run_id: &str) -> io::Resul
     if !fs::symlink_metadata(&root)?.is_dir() {
         return Err(io::Error::other("pool root is not a real directory"));
     }
-    let target = tempfile::Builder::new()
-        .prefix("run-fast-check-")
-        .tempdir_in(root)?;
+    let target = crate::run::record_io::private_temp_dir(&root, "run-fast-check-", "")?;
     let lock = try_exclusive_lease(target.path())?
         .ok_or_else(|| io::Error::other("fresh check target unexpectedly leased"))?;
     let mut lease = run_lease(primary, None, target.path(), run_id, lock)?;
-    lease._temporary = Some(target);
+    let original = target.path().symlink_metadata()?;
+    lease._temporary = Some((target, original));
     Ok(lease)
 }
 

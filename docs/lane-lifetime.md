@@ -4,6 +4,9 @@
 `lane_repo.rs`, `lane_probe.rs`; the delete door: `rust/worker-core/src/lane_delete.rs`) gives every
 remote `lane/*` head and every recorded CI probe pull request an end of life. Daily run:
 `deploy/systemd/pg-lane-cleanup.{service,timer}`.
+The timer uses `lane-cleanup --close-probes` to close proven ended probes before
+checking lane refs for open PRs. It uses the repository identity verified against
+the delete remote. A train's frozen `--refs` scope runs branch cleanup only.
 
 ## Classes
 

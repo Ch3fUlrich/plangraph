@@ -12,8 +12,14 @@ use std::{
     time::Duration,
 };
 
-fn fallback(event: &[u8]) -> Result<(), Box<dyn std::error::Error>> {
-    let argv: Vec<String> = serde_json::from_str(&env::var("PLANGRAPH_WATCHDOG_FALLBACK")?)?;
+/// Forward an event using the configured watchdog executable.
+fn fallback(
+    event: &[u8],
+    env_get: &dyn Fn(&str) -> Option<String>,
+) -> Result<(), Box<dyn std::error::Error>> {
+    let argv: Vec<String> = serde_json::from_str(
+        &env_get("PLANGRAPH_WATCHDOG_FALLBACK").ok_or(env::VarError::NotPresent)?,
+    )?;
     let (program, args) = argv.split_first().ok_or("empty watchdog fallback argv")?;
     let mut input = tempfile::tempfile()?;
     input.write_all(event)?;
@@ -76,13 +82,13 @@ fn disk_pressure_text(event: &Value, rule: &str, host: &str) -> Option<String> {
     Some(summary)
 }
 
+/// Format a routed alert and verify the Keeper delivery receipt.
 fn deliver(
     event: &Value,
     rule: &str,
     env_get: &dyn Fn(&str) -> Option<String>,
+    post: impl FnOnce(Value) -> Result<Value, Box<dyn std::error::Error>>,
 ) -> Result<(), Box<dyn std::error::Error>> {
-    let need_env =
-        |key: &str| env_get(key).ok_or_else(|| io::Error::other(format!("missing {key}")));
     let text = |key: &str| {
         event[key]
             .as_str()
@@ -98,6 +104,14 @@ fn deliver(
     let summary = match rule {
         DISK_HYGIENE_ZERO_PROGRESS | DISK_HYGIENE_BELOW_ALARM => {
             disk_pressure_text(event, rule, host).ok_or("invalid disk hygiene event")?
+        }
+        pg_worker_core::disk_pressure::RULE => {
+            let status = text("status")?;
+            let device = event["device"].as_u64().ok_or("invalid pressure device")?;
+            let free = event["free_bytes"]
+                .as_u64()
+                .ok_or("invalid pressure free bytes")?;
+            format!("Disk build {status} on {host}, device {device}, {free} bytes free")
         }
         "host-link-down" => format!(
             "Host link from {host} to {} unreachable since {since}",
@@ -151,9 +165,29 @@ fn deliver(
     if let Some(event) = worker_host {
         body["worker_host"] = event;
     }
-    let url = need_env("PG_URL")?;
-    let token = fs::read_to_string(need_env("PG_TOKEN_FILE")?)?;
-    let sender = need_env("PG_HOST_LINK_SENDER")?;
+    let sender = required_env(env_get, "PG_HOST_LINK_SENDER")?;
+    let receipt = post(json!({
+        "from": sender, "to": text("recipient")?, "key": text("item_key")?,
+        "msg_id": msg_id, "body": body,
+    }))?;
+    if receipt["row"]["msg_id"] != msg_id {
+        return Err("keeper response did not acknowledge host-link event ID".into());
+    }
+    Ok(())
+}
+
+/// Read one required setting without including its contents in errors.
+fn required_env(env_get: &dyn Fn(&str) -> Option<String>, key: &str) -> io::Result<String> {
+    env_get(key).ok_or_else(|| io::Error::other(format!("missing {key}")))
+}
+
+/// Send the Keeper message and decode its bounded response.
+fn post_message(
+    message: Value,
+    env_get: &dyn Fn(&str) -> Option<String>,
+) -> Result<Value, Box<dyn std::error::Error>> {
+    let url = required_env(env_get, "PG_URL")?;
+    let token = fs::read_to_string(required_env(env_get, "PG_TOKEN_FILE")?)?;
     let agent: ureq::Agent = ureq::Agent::config_builder()
         .proxy(None)
         .max_redirects(0)
@@ -164,30 +198,25 @@ fn deliver(
         .post(format!("{}/v1/post_message", url.trim_end_matches('/')))
         .header("Authorization", format!("Bearer {}", token.trim()))
         .header("Connection", "close")
-        .send_json(json!({
-            "from": sender, "to": text("recipient")?, "key": text("item_key")?,
-            "msg_id": msg_id, "body": body,
-        }))
+        .send_json(message)
         .map_err(|error| -> Box<dyn std::error::Error> {
             match error {
                 status @ ureq::Error::StatusCode(_) => status.into(),
                 _ => "keeper delivery failed".into(),
             }
         })?;
-    let receipt: Value = response
+    Ok(response
         .body_mut()
         .with_config()
         .limit(64 * 1024)
-        .read_json()?;
-    if receipt["row"]["msg_id"] != msg_id {
-        return Err("keeper response did not acknowledge host-link event ID".into());
-    }
-    Ok(())
+        .read_json()?)
 }
 
-fn run_with(
+/// Send recognized alerts through Keeper and forward other events to the watchdog fallback.
+fn route(
     input: impl Read,
     env_get: &dyn Fn(&str) -> Option<String>,
+    post: impl FnOnce(Value) -> Result<Value, Box<dyn std::error::Error>>,
 ) -> Result<(), Box<dyn std::error::Error>> {
     const MAX_EVENT: u64 = 1024 * 1024;
     let mut bytes = Vec::new();
@@ -208,12 +237,21 @@ fn run_with(
                 | "worker-host-recovered"
                 | DISK_HYGIENE_ZERO_PROGRESS
                 | DISK_HYGIENE_BELOW_ALARM
+                | pg_worker_core::disk_pressure::RULE
                 | SITE_COMMAND_FAILED
                 | TRAIN_DEPLOY_FAILED),
             ),
-        ) => deliver(&event, rule, env_get),
-        _ => fallback(&bytes),
+        ) => deliver(&event, rule, env_get, post),
+        _ => fallback(&bytes, env_get),
     }
+}
+
+/// Route an event with the production Keeper transport.
+fn run_with(
+    input: impl Read,
+    env_get: &dyn Fn(&str) -> Option<String>,
+) -> Result<(), Box<dyn std::error::Error>> {
+    route(input, env_get, |message| post_message(message, env_get))
 }
 
 fn run(input: impl Read) -> Result<(), Box<dyn std::error::Error>> {
@@ -340,3 +378,7 @@ mod tests {
             .contains("train deploy deploy-apply failed on keeper-host for unknown at 42"));
     }
 }
+
+#[cfg(all(test, target_os = "linux"))]
+#[path = "host_link_bridge_pressure_tests.rs"]
+mod pressure_tests;

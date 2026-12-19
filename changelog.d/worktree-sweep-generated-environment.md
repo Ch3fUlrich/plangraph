@@ -1,0 +1,1 @@
+- Manifest-driven host deployment generates user-unit path defaults for disk hygiene and worktree sweep before enabling the units. Existing sweep claims and site settings remain in the shared environment file.

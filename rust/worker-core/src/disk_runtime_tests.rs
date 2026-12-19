@@ -2,6 +2,10 @@
 use super::hygiene::{read_hygiene_processes, scan_hygiene_processes};
 use super::*;
 
+#[cfg(target_os = "linux")]
+#[path = "disk_runtime_post_run_tests.rs"]
+mod post_run_tests;
+
 /// A cap refusal distinguishes a held lease from other reasons to preserve the target.
 #[test]
 #[cfg(target_os = "linux")]
@@ -520,9 +524,8 @@ fn post_run_caps_identified_debug_only_when_idle() {
     )
     .unwrap();
 
-    let run = |building| {
-        post_run_cargo_using(&checkout, &target, 80, true, || Ok((vec![], building))).unwrap()
-    };
+    let run =
+        |building| post_run_cargo_using(&checkout, &target, 80, true, |_| Ok(building)).unwrap();
     let lease = crate::cargo_cache::try_exclusive_lease(&target)
         .unwrap()
         .unwrap();
@@ -547,6 +550,42 @@ fn post_run_caps_identified_debug_only_when_idle() {
     assert_eq!(run(false).freed_bytes, 100);
     assert!(crate::disk_hygiene::scan(&target).unwrap().0 <= 80);
     assert!(sibling.join("data").exists());
+}
+
+/// The cap pass honors the target predicate it receives, keeping the referenced target only.
+#[cfg(target_os = "linux")]
+#[test]
+fn post_run_trim_keeps_the_referenced_target_and_trims_an_idle_one() {
+    let parent = tempfile::tempdir().unwrap();
+    let checkout = parent.path().join("checkout");
+    let target = parent.path().join("target");
+    let other = parent.path().join("other-target");
+    let profile = target.join("debug");
+    fs::create_dir_all(&profile).unwrap();
+    fs::create_dir(&checkout).unwrap();
+    fs::write(profile.join(".cargo-lock"), []).unwrap();
+    fs::write(profile.join("artifact"), [0; 100]).unwrap();
+    fs::write(
+        target.join("CACHEDIR.TAG"),
+        crate::shared_target::CACHEDIR_SIGNATURE,
+    )
+    .unwrap();
+    let trim = |live: &Path| {
+        let inventory = crate::disk_hygiene::HygieneInventory::decode(
+            &serde_json::to_vec(&serde_json::json!({
+                "version": 1, "cwds": [], "open_paths": [],
+                "cargo_targets": [live.as_os_str().as_encoded_bytes()],
+            }))
+            .unwrap(),
+        )
+        .unwrap();
+        post_run_cargo_using(&checkout, &target, 50, true, |scope| {
+            Ok(inventory.blocks(scope))
+        })
+        .unwrap()
+    };
+    assert!(trim(&target).actions.is_empty());
+    assert_eq!(trim(&other).freed_bytes, 100);
 }
 
 #[test]
@@ -591,15 +630,12 @@ fn post_run_trims_fifty_stale_build_variants_under_the_watermark_keeping_live_on
     let lease = crate::cargo_cache::try_exclusive_lease(&target)
         .unwrap()
         .unwrap();
-    let held =
-        post_run_cargo_using(&checkout, &target, cap, false, || Ok((vec![], false))).unwrap();
+    let held = post_run_cargo_using(&checkout, &target, cap, false, |_| Ok(false)).unwrap();
     assert!(held.actions.is_empty() && stale.iter().all(|p| p.exists()));
     drop(lease);
-    let building =
-        post_run_cargo_using(&checkout, &target, cap, false, || Ok((vec![], true))).unwrap();
+    let building = post_run_cargo_using(&checkout, &target, cap, false, |_| Ok(true)).unwrap();
     assert!(building.actions.is_empty() && stale.iter().all(|p| p.exists()));
-    let report =
-        post_run_cargo_using(&checkout, &target, cap, false, || Ok((vec![], false))).unwrap();
+    let report = post_run_cargo_using(&checkout, &target, cap, false, |_| Ok(false)).unwrap();
     assert!(
         size() <= crate::cargo_pool::watermark_bytes(cap),
         "{}",

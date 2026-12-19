@@ -163,6 +163,19 @@ An unreadable or malformed local record stops cleanup.
 Per-run Cargo targets inside a pool participate in the existing idle sweep.
 A live run, a lease, readable process references or a young target keeps the
 target. The pool's warm slots keep their existing capacity policy.
+Run-end removal of private writer, review and disposable fast-check targets
+checks process references while the target lease excludes a competing build.
+If the inventory shows an open file, a working directory or a Cargo reservation
+in the target, the target stays for the next idle sweep. Recognized legacy
+`fc-*` targets under the Plangraph cache are eligible after 24 hours idle even
+when the disk is above its cleanup floor. The synchronous post-run cap pass
+defers shared-target eviction while any build runs on the host or a process
+references the target. [Shared-cache busy check](../rust/worker-core/src/disk_runtime.rs#L394-L402).
+
+`pg-spawnd host startup-writability` reports run-root and Cargo-target
+writability independently of the sampler's build hold. Build placement still
+checks the hold before admitting a Cargo child.
+[Startup probe](../rust/pg-spawnd/src/host_tools.rs#L73-L78).
 
 ### Project protection and removal journal
 

@@ -304,8 +304,6 @@ pub fn reclaim_finished_review_target_for(
     repo: Option<&Path>,
     state: Option<&Path>,
 ) -> io::Result<bool> {
-    use std::os::unix::fs::MetadataExt;
-
     match target.canonicalize() {
         Ok(path) if path == target && path != boundary && path.starts_with(boundary) => (),
         Ok(_) => return Ok(false),
@@ -320,12 +318,7 @@ pub fn reclaim_finished_review_target_for(
         target,
         true,
         (repo, state, "finished-review-cargo-target"),
-        |path| {
-            path.symlink_metadata().is_ok_and(|current| {
-                current.is_dir()
-                    && (current.dev(), current.ino()) == (original.dev(), original.ino())
-            })
-        },
+        |path| crate::cargo_pool_trim::original_target_is_idle(path, original),
     )
 }
 
@@ -432,16 +425,21 @@ mod tests {
     #[cfg(target_os = "linux")]
     fn completed_review_target_preserves_a_lease_and_refuses_mounts() {
         use crate::reap_journal::with_inventory;
-
-        let fixture = tempfile::tempdir().unwrap();
+        let fixture =
+            crate::run::record_io::private_temp_dir(&env::temp_dir(), "review-test-", "").unwrap();
         let run = fixture.path().canonicalize().unwrap();
+        let state = run.join("state");
         let target = run.join("cargo-target");
         let mount = target.join("nested");
         std::fs::create_dir_all(&mount).unwrap();
         let payload = mount.join("keep");
         std::fs::write(&payload, "fixture").unwrap();
         let original = target.symlink_metadata().unwrap();
-        let reclaim = || reclaim_finished_review_target(&run, &target, &original);
+        let reclaim = || {
+            crate::disk_runtime::test_support::with_current_process(|| {
+                reclaim_finished_review_target_for(&run, &target, &original, None, Some(&state))
+            })
+        };
 
         let lease = try_shared_lease(&target).unwrap().unwrap();
         assert!(!reclaim().unwrap());
@@ -452,10 +450,17 @@ mod tests {
         with_inventory(None, || {
             assert!(reclaim().unwrap_err().to_string().contains("unreadable"));
         });
-        assert_eq!(std::fs::read_to_string(payload).unwrap(), "fixture");
+        assert_eq!(std::fs::read_to_string(&payload).unwrap(), "fixture");
+        let open_file = File::open(&payload).unwrap();
+        assert!(!reclaim().unwrap());
+        assert!(payload.exists());
+        drop(open_file);
+        assert!(!state.join("cleanup.ndjson").exists());
         assert!(reclaim().unwrap());
         assert!(!target.exists());
         assert!(run.join("cargo-target.plangraph-lock").exists());
+        let journal = std::fs::read_to_string(state.join("cleanup.ndjson")).unwrap();
+        assert!(journal.contains("\"event\":\"removed\""));
     }
 
     #[test]

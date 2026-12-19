@@ -129,6 +129,14 @@ env_family = "disk-hygiene"
 first_run = "pg-disk-hygiene --repo REPO --root WORKTREES --pins PINS (dry run) lists candidates, then the service exits 0"
 
 [[unit]]
+name = "pg-disk-pressure"
+files = ["pg-disk-pressure.service", "pg-disk-pressure.timer"]
+hosts = ["all"]
+env_files = ["plangraph.env", "host-link.env", "disk-hygiene-service.env|disk-hygiene.env"]
+env_family = "disk-hygiene"
+first_run = "pg-disk-pressure.timer is active and the first sample records build admission state"
+
+[[unit]]
 name = "og-memory-sync"
 files = ["og-memory-sync.service", "og-memory-sync.timer"]
 hosts = ["all"]
@@ -139,7 +147,8 @@ first_run = "og-memory sync-status prints enabled=false and the service exits 0 
 name = "pg-worktree-sweep"
 files = ["pg-worktree-sweep.service", "pg-worktree-sweep.timer"]
 hosts = ["all"]
-env_files = ["disk-hygiene.env"]
+env_files = ["plangraph.env", "worktree-sweep.env|disk-hygiene.env"]
+env_family = "worktree-sweep"
 first_run = "systemctl --user start pg-worktree-sweep.service exits 0 and journals the swept count"
 
 [[unit]]

@@ -161,9 +161,10 @@ impl Sys for FakeSys {
     }
 }
 
+/// A user timer family with generated settings.
 fn repo_with_unit() -> tempfile::TempDir {
     let repo = tempfile::tempdir().unwrap();
-    let manifest = "[[unit]]\nname = \"pg-x\"\nfiles = [\"pg-x.service\", \"pg-x.timer\"]\nhosts = [\"keeper\"]\nenv_files = [\"x.env\"]\nfirst_run = \"it runs\"\n";
+    let manifest = "[[unit]]\nname = \"pg-x\"\nfiles = [\"pg-x.service\", \"pg-x.timer\"]\nhosts = [\"keeper\"]\nenv_files = [\"x.env\"]\nenv_family = \"disk-hygiene\"\nfirst_run = \"it runs\"\n";
     std::fs::create_dir_all(repo.path().join("deploy/systemd")).unwrap();
     std::fs::write(repo.path().join("deploy/manifest.toml"), manifest).unwrap();
     std::fs::write(
@@ -203,6 +204,7 @@ fn the_host_dry_run_names_what_is_missing_and_is_silent_on_a_complete_host() {
     assert!(step.check("pg-other.service").is_err());
 }
 
+/// Install the generated settings before reloading, enabling or restarting the unit.
 #[test]
 fn a_host_install_copies_the_family_enables_and_restarts_only_on_a_landed_checkout() {
     let (repo, home) = (repo_with_unit(), tempfile::tempdir().unwrap());
@@ -216,26 +218,27 @@ fn a_host_install_copies_the_family_enables_and_restarts_only_on_a_landed_checko
         repo: repo.path().into(),
         rev: "r1".into(),
     };
-    assert_eq!(
-        step.install("pg-x.service").unwrap().as_deref(),
-        Some("inv-9")
-    );
-    assert_eq!(
-        step.install("pg-x.service").unwrap().as_deref(),
-        Some("inv-9")
-    );
+    for _ in 0..2 {
+        let invoked = step.install("pg-x.service").unwrap();
+        assert_eq!(invoked.as_deref(), Some("inv-9"));
+    }
     let unit_dir = home.path().join(".config/systemd/user");
     assert!(unit_dir.join("pg-x.timer").exists() && unit_dir.join("pg-x.service").exists());
-    let calls = sys.calls.borrow();
-    assert!(
-        calls.contains(&"systemctl --user enable pg-x.timer".to_string()),
-        "{calls:?}"
+    assert_eq!(
+        sys.calls
+            .borrow()
+            .iter()
+            .map(String::as_str)
+            .filter(|call| !call.starts_with("git ") && !call.contains("InvocationID"))
+            .collect::<Vec<_>>(),
+        [
+            "host-sync --install-env disk-hygiene",
+            "systemctl --user daemon-reload",
+            "systemctl --user enable pg-x.timer",
+            "systemctl --user restart pg-x.service",
+        ]
+        .repeat(2)
     );
-    assert!(
-        calls.contains(&"systemctl --user restart pg-x.service".to_string()),
-        "{calls:?}"
-    );
-    drop(calls);
     let stale = FakeSys {
         home: home.path().into(),
         calls: RefCell::default(),
@@ -243,18 +246,14 @@ fn a_host_install_copies_the_family_enables_and_restarts_only_on_a_landed_checko
     };
     let step = Step {
         sys: &stale,
-        repo: repo.path().into(),
-        rev: "r1".into(),
+        ..step
     };
     assert!(step
         .install("pg-x.service")
         .unwrap_err()
         .contains("does not contain the landed revision"));
-    assert!(!stale
-        .calls
-        .borrow()
-        .iter()
-        .any(|c| c.starts_with("systemctl")));
+    let stale_calls = stale.calls.borrow();
+    assert!(stale_calls.iter().all(|call| call.starts_with("git ")));
 }
 
 #[test]

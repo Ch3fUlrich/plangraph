@@ -290,7 +290,8 @@ impl Layout<'_> {
                     review_targets.push(target);
                     continue;
                 }
-                let historical = legacy_roots.clone().any(|root| target.starts_with(root));
+                let historical = legacy_roots.clone().any(|root| target.starts_with(root))
+                    || (root == &cache && idle_targets::is_legacy_fast_check(&target, &boundary));
                 let age = if historical { legacy } else { idle };
                 let parent = boundary
                     .parent()

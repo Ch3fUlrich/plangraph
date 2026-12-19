@@ -106,9 +106,13 @@ fn mode_is_not_a_fixture_write(path: &str, line: &str) -> bool {
         // Python inside a Rust string: a stand-in for an old installed binary that the code under
         // test only finds on PATH (its subprocess calls are patched out).
         "pg-spawnd/tests/named_host_overflow.rs" => line.trim() == "installed.chmod(0o700)",
-        "plangraph-cli/src/keeper_outbox/mod.rs"
-        | "worker-core/src/run/record_io.rs"
-        | "worker-core/src/writer_blob.rs" => line.trim() == "builder.mode(0o700);",
+        "plangraph-cli/src/keeper_outbox/mod.rs" | "worker-core/src/writer_blob.rs" => {
+            line.trim() == "builder.mode(0o700);"
+        }
+        "worker-core/src/run/record_io.rs" => matches!(
+            line.trim(),
+            "builder.mode(0o700);" | "directory.permissions(fs::Permissions::from_mode(0o700));"
+        ),
         // This test keeps the write descriptor open to trigger the busy-exec retry.
         "worker-core/src/stall.rs" => line.contains("set_permissions(&p,"),
         // These tests exercise mode metadata or directory access.
@@ -174,9 +178,6 @@ fn mode_is_not_a_fixture_write(path: &str, line: &str) -> bool {
                 .starts_with(&format!("fs::set_permissions({dir},"))
         }),
         "worker-core/src/idle_targets_tests.rs" => line.contains("set_permissions(&hidden,"),
-        "worker-core/src/reap_journal.rs" => {
-            line.contains(".permissions(fs::Permissions::from_mode(")
-        }
         _ => false,
     }
 }
@@ -194,6 +195,11 @@ fn openhands_directory_modes_keep_file_modes_covered() {
             "pg-spawnd/tests/openhands_profiles.rs",
             "fs::set_permissions(&dir, fs::Permissions::from_mode(0o755)).unwrap();",
             "fs::set_permissions(&path, fs::Permissions::from_mode(0o755)).unwrap();",
+        ),
+        (
+            "worker-core/src/run/record_io.rs",
+            "directory.permissions(fs::Permissions::from_mode(0o700));",
+            "file.set_permissions(fs::Permissions::from_mode(0o700))?;",
         ),
     ] {
         assert!(writes_executable_mode(directory) && mode_is_not_a_fixture_write(path, directory));

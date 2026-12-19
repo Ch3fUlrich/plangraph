@@ -100,6 +100,27 @@ diagnostic roots. If the deadline interrupts the scan, the previous rows stay
 available. A sample at or below 85% drops its row on a completed pass. The flow
 watchdog reads these rows locally (see `docs/flow-watchdog.md`).
 
+### Build pressure sampler
+
+The manifest ships `pg-disk-pressure.timer` as a user unit. Every 20 seconds it
+runs `pg-disk-hygiene --sample-pressure`, which samples the root and configured
+worktree and build filesystems by device. Oversight checks the sampler's timer
+for failures and late ticks. Set `PG_DISK_FLOOR_GIB`,
+`PG_DISK_HOLD_GIB`, and `PG_DISK_RESUME_GIB` in the disk hygiene environment
+to override the default 5, 10 and 15 GiB lines. The hold starts at the hold line
+or when two consecutive samples project crossing the floor within ten minutes.
+It clears once the device reaches the resume line and the projection clears.
+An unavailable configured mount preserves an established hold. A complete
+sample retires device IDs that disappeared after a mount was reconfigured.
+
+The hold closes native and child Cargo placement and requests
+`pg-disk-hygiene.service` immediately. The normal timer still performs periodic
+maintenance. The sampler keeps its latest device readings in
+`disk-build-pressure.json` under `PLANGRAPH_SPAWN_STATE` and queues hold, resume
+and floor alerts for the existing host-link bridge. Give the sampler and build
+processes the same state directory. Running builds retain their leases and use
+the existing runtime floor checks.
+
 ## Build caches
 
 The host profile keeps the shared compiler cache on the build drive. Size the

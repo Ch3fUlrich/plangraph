@@ -21,6 +21,10 @@ mod transient_units;
 #[path = "pg_disk_hygiene/copies.rs"]
 mod copies;
 
+#[cfg(target_os = "linux")]
+#[path = "pg_disk_hygiene/pressure.rs"]
+mod pressure;
+
 #[cfg(any(windows, test))]
 #[path = "pg_disk_hygiene/windows.rs"]
 mod windows_hygiene;
@@ -439,6 +443,9 @@ fn execute_with(
 }
 #[cfg(target_os = "linux")]
 fn run() -> io::Result<()> {
+    if env::args().skip(1).eq(["--sample-pressure".to_owned()]) {
+        return pressure::tick();
+    }
     let budget = Budget::new(Instant::now(), &Instant::now);
     let started = SystemTime::now()
         .duration_since(UNIX_EPOCH)
@@ -450,12 +457,7 @@ fn run() -> io::Result<()> {
         .rfind(|a| a[0] == "--state")
         .filter(|a| !a[1].is_empty())
         .map(|a| PathBuf::from(&a[1]))
-        .or_else(|| {
-            env::var_os("PLANGRAPH_SPAWN_STATE")
-                .filter(|path| !path.is_empty())
-                .map(PathBuf::from)
-        })
-        .or_else(|| env::var_os("HOME").map(|p| PathBuf::from(p).join(".local/state/plangraph")))
+        .or_else(|| pg_worker_core::cleanup_policy::site_state().ok())
         .ok_or_else(|| io::Error::other("HOME or --state required to write report"))?;
     let mut report = execute(&args, &state, &budget, started).unwrap_or_else(|error| {
         let mut report = HygieneReport::new(started, !args.iter().any(|a| a == "--apply"));

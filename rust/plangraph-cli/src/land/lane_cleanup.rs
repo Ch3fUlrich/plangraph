@@ -18,7 +18,7 @@ use std::io::{self, Write};
 use std::path::{Path, PathBuf};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
-const USAGE: &str = "usage:\n  plangraph lane-cleanup --repo DIR --state DIR --gh-repo OWNER/NAME [--gh-host HOST] [--remote NAME] [--claims-reader CMD] [--run-state DIR] [--refs REF:SHA,...] [--stale-days N] [--apply]\n  plangraph lane-cleanup record-replacement --repo DIR --state DIR --batch-key KEY --old REF:SHA --new REF:SHA --gh-repo OWNER/NAME [--gh-host HOST] [--remote NAME]\n  plangraph lane-cleanup record-probe --state DIR --gh-repo OWNER/NAME --pr N --head SHA --run-id ID\n  plangraph lane-cleanup close-probes --state DIR --gh-repo OWNER/NAME [--apply]\nHOST defaults to github.com; `local` names a local-path remote (offline fixtures only).\nexit: 0 done or kept, 3 a delete was refused (retry), 2 usage or evidence error";
+const USAGE: &str = "usage:\n  plangraph lane-cleanup --repo DIR --state DIR --gh-repo OWNER/NAME [--gh-host HOST] [--remote NAME] [--claims-reader CMD] [--run-state DIR] [--refs REF:SHA,... | --close-probes] [--stale-days N] [--apply]\n  plangraph lane-cleanup record-replacement --repo DIR --state DIR --batch-key KEY --old REF:SHA --new REF:SHA --gh-repo OWNER/NAME [--gh-host HOST] [--remote NAME]\n  plangraph lane-cleanup record-probe --state DIR --gh-repo OWNER/NAME --pr N --head SHA --run-id ID\n  plangraph lane-cleanup close-probes --state DIR --gh-repo OWNER/NAME [--apply]\nHOST defaults to github.com; `local` names a local-path remote (offline fixtures only).\nexit: 0 done or kept, 3 a delete was refused (retry), 2 usage or evidence error";
 
 /// Protection data older than this is read again before the next delete.
 const FRESH: Duration = Duration::from_secs(120);
@@ -232,8 +232,13 @@ fn restore_file(cfg: &Cfg, made: &mut Option<PathBuf>) -> Result<PathBuf, String
     Ok(path)
 }
 
+/// Sweep exact lane refs or perform repository-wide scheduled maintenance.
 fn sweep(args: &[String]) -> Result<i32, String> {
     let cfg = config(args)?;
+    let probes = args.iter().any(|arg| arg == "--close-probes");
+    if probes && cfg.refs.is_some() {
+        return Err("--close-probes requires a repository-wide sweep".into());
+    }
     let _lock = lockfile::try_lock(&cfg.state.join("lane-cleanup.lock"))
         .map_err(|e| e.to_string())?
         .ok_or("another lane cleanup is running")?;
@@ -246,6 +251,12 @@ fn sweep(args: &[String]) -> Result<i32, String> {
     {
         println!("protected project {}", cfg.repo.display());
         return Ok(0);
+    }
+    if probes {
+        let result = lane_probe::close_in(&cfg.state, &cfg.gh_repo, &cfg.gh_target(), cfg.apply)?;
+        if result != 0 {
+            return Ok(result);
+        }
     }
     refresh(&cfg.repo, &cfg.remote)?;
     let main_ref = format!("refs/remotes/{}/main", cfg.remote);

@@ -1,0 +1,1 @@
+- Close recorded probes whose Actions runs have ended before the daily land-App lane sweep checks for open pull requests.

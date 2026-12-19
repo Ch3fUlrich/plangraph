@@ -1,0 +1,1 @@
+- Keep startup writability reporting available during a host build hold, while Cargo admission continues to enforce the hold.

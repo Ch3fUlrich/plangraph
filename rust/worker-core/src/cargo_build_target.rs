@@ -85,12 +85,13 @@ pub trait MountProbe {
 
 /// Resolve a trusted child invocation. An explicit pin is checked without sampling headroom.
 pub fn resolve_child() -> io::Result<Placement> {
-    resolve_child_with(|| resolve(None))
+    crate::disk_pressure::admit()?;
+    resolve_child_with(|| profile::resolve_local(None, false))
 }
 
-/// Check an inherited pin or preview a child target without advancing placement.
+/// Get the target for startup writability checks independently of build admission.
 pub fn preview_child() -> io::Result<Placement> {
-    resolve_child_with(preview)
+    resolve_child_with(|| profile::resolve_local(None, true))
 }
 
 /// Revalidate an inherited pin or use the requested placement operation.
