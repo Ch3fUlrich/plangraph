@@ -14,5 +14,6 @@ tree-sitter = "0.26"
 tree-sitter-python = "0.25"
 
 [dev-dependencies]
+pg-hook = { path = "../pg-hook" }
 pg-worker-core = { path = "../worker-core", features = ["test-support"] }
 tempfile = "3"

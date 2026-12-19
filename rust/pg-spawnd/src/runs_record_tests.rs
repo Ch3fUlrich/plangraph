@@ -127,8 +127,17 @@ fn missing_seat_events(role: &str, dry: bool, capture_refused: bool) {
             allow_shas: Default::default(),
         })
         .unwrap();
+    let writer = new_run_id();
+    create(
+        &dir,
+        &writer,
+        "fixture",
+        json!({"role":"implement","writer_family":"anthropic"}),
+        Status::Completed,
+    )
+    .unwrap_or_else(|error| panic!("{}", error.into_error_data().message));
     let args = json!({"prompt":"p","card":{"item_key":"invalid"},"dry_run":dry,
-        "writer_families":["openai"],"review_of":"run-writer"});
+        "writer_families":["openai"],"review_of":writer});
     let expected = json!({"event":"seat_item_missing","level":"warning"});
     let existing = json!({"event":"existing"});
     let result = runs.spawn_using(
@@ -137,9 +146,13 @@ fn missing_seat_events(role: &str, dry: bool, capture_refused: bool) {
         "fixture",
         json!(role),
         json!({"first_leg":{"family":"f"}}),
-        |_, request| {
+        |state, request| {
             assert_eq!(request["writer_families"], json!(["openai"]));
-            assert_eq!(request["review_of"], "run-writer");
+            assert_eq!(request["review_of"], writer);
+            if role == "review" {
+                request["writer_families"] =
+                    crate::launch::review_writers(state, request.as_object().unwrap())?;
+            }
             Ok(crate::launch::LaunchSpec {
                 max_request_tokens: None,
                 split_inline_diff: false,
@@ -157,7 +170,7 @@ fn missing_seat_events(role: &str, dry: bool, capture_refused: bool) {
     assert!(runs
         .supervisor
         .wait_finished(&held, Duration::from_secs(15)));
-    let result = result.unwrap_or_else(|_| panic!("spawn failed"));
+    let result = result.unwrap_or_else(|error| panic!("{}", error.into_error_data().message));
     assert_eq!(result["status"], if dry { "dry_run" } else { "refused" });
     if !dry {
         if capture_refused {
@@ -171,6 +184,12 @@ fn missing_seat_events(role: &str, dry: bool, capture_refused: bool) {
     let saved = crate::records::read_record(&dir, &result["run_id"])
         .unwrap_or_else(|_| panic!("missing refusal record"));
     assert_eq!(saved["events"], result["events"]);
+    if role == "review" {
+        assert_eq!(
+            saved["given_writer_families"],
+            json!(["openai", "anthropic"])
+        );
+    }
     std::fs::remove_dir_all(dir).unwrap();
 }
 

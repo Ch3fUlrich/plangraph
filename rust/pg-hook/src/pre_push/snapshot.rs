@@ -45,6 +45,10 @@ pub(super) fn run(args: &[String]) -> i32 {
         } else {
             read(&git, folded, "folded-heads")?
         };
+        // The snapshot contract diagnoses unknown heads as ancestry probe failures.
+        if let Some(open_head) = open.first() {
+            git.contains(open_head, head)?;
+        }
         git.check(
             head,
             &git.pending(head, base, None)?,

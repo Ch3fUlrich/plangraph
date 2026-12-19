@@ -25,7 +25,12 @@ struct Pull {
 
 /// Verify a full lowercase SHA-1 as supplied by GitHub.
 fn valid_oid(oid: &str) -> bool {
-    oid.len() == 40
+    oid.len() == 40 && valid_git_oid(oid)
+}
+
+/// Local Git pushes can use SHA-256 even though GitHub supplies SHA-1 pull heads.
+fn valid_git_oid(oid: &str) -> bool {
+    matches!(oid.len(), 40 | 64)
         && oid
             .bytes()
             .all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
@@ -87,7 +92,7 @@ fn check(
     head: &str,
     prior_ci: &dyn Fn(&str, &str) -> Result<(), String>,
 ) -> Result<i32, String> {
-    if !valid_oid(base) || !valid_oid(head) {
+    if base.len() != head.len() || !valid_git_oid(base) || !valid_git_oid(head) {
         return Err("invalid open PR check range".into());
     }
     let branch = remote_ref.strip_prefix("refs/heads/").unwrap_or_default();
@@ -96,7 +101,7 @@ fn check(
         .as_deref()
         .map(|sha| {
             sha.to_str()
-                .filter(|sha| valid_oid(sha))
+                .filter(|sha| sha.len() == head.len() && valid_git_oid(sha))
                 .ok_or("invalid writer launch base")
         })
         .transpose()?;

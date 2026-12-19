@@ -154,3 +154,85 @@ fn prepared_start_reports_the_claim_cause_and_preserves_duplicate_text() {
     assert!(message.contains("slot table: io:"), "{message}");
     assert!(!state.join("runs").join(&io_run).join("prompt.txt").exists());
 }
+
+/// A spawned review carries every family excluded by its reviewed run.
+#[test]
+fn prepared_review_preserves_review_of_writer_families() {
+    let dir = tempfile::tempdir().unwrap();
+    let state = dir.path();
+    let runs = Runs::new(Arc::new(
+        Supervisor::new(SupervisorCfg::new(Config {
+            state_dir: state.into(),
+            ..Config::default()
+        }))
+        .unwrap(),
+    ));
+    let git = |args: &[&str]| {
+        let output = pg_worker_core::git_test_support::command(state)
+            .args(args)
+            .output()
+            .unwrap();
+        assert!(output.status.success(), "{output:?}");
+        String::from_utf8(output.stdout).unwrap().trim().to_owned()
+    };
+    git(&["init", "-q", "--object-format=sha256"]);
+    let message = "Review fixture\n\nWriter: deepseek";
+    git(&["commit", "--allow-empty", "-qm", message]);
+    for (source, inherited) in [
+        (
+            json!({"given_writer_families":["claude","subq"],"writer_family":"reviewer"}),
+            json!(["subq", "claude", "deepseek"]),
+        ),
+        (
+            json!({"given_writer_families":[],"writer_family":"gemini"}),
+            json!(["subq", "gemini", "deepseek"]),
+        ),
+    ] {
+        let source_id = new_run_id();
+        RunRecord::create(
+            state,
+            &source_id,
+            "fixture",
+            source.as_object().unwrap().clone(),
+            Status::Completed,
+            1.0,
+        )
+        .unwrap();
+        let mut args = json!({
+            "role":"review","card":{"title":"Fixture","diff_ref":{"repo": state, "head":"HEAD"}},
+            "review_of":source_id,"writer_families":["subq"]
+        });
+        args["writer_families"] = crate::launch::review_writers(state, args.as_object().unwrap())
+            .unwrap_or_else(|error| panic!("{}", error.into_error_data().message));
+        let leg = json!({"id":"fixture","family":"gpt","harness":"fixture"});
+        let run = new_run_id();
+        runs.start_prepared(
+            state,
+            args.as_object().unwrap(),
+            "fixture",
+            &json!("review"),
+            &json!({"first_leg":leg,"legs":[leg]}),
+            &leg,
+            &run,
+            "job-fixture",
+            crate::launch::LaunchSpec {
+                argv: vec!["fixture".into()],
+                cwd: state.into(),
+                env: BTreeMap::new(),
+                stdin: Some("Review the fixture.".into()),
+                prompt: Some("Review the fixture.".into()),
+                warnings: None,
+                events: None,
+                max_request_tokens: None,
+                split_inline_diff: false,
+            },
+            None,
+            &json!({}),
+            true,
+            None,
+        )
+        .unwrap_or_else(|error| panic!("{}", error.into_error_data().message));
+        let record = RunRecord::read(state, &run).unwrap().to_value();
+        assert_eq!(record["given_writer_families"], inherited, "{record}");
+    }
+}

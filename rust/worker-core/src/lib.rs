@@ -29,7 +29,7 @@ pub mod disk_runtime;
 pub mod disk_watermark;
 pub mod env_check;
 pub mod events;
-#[cfg(all(unix, any(test, feature = "test-support")))]
+#[cfg(any(test, feature = "test-support"))]
 pub mod executable_test_support;
 pub mod exit_class;
 pub mod exports;

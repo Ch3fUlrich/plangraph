@@ -104,6 +104,12 @@ scope. Stamped scopes are evaluated against current project/phase policy.
 
 ## Policy refusals vs. malformed input
 
+For a follow-up, pass the prior verdict's commit as `--previous-head` to
+`plangraph review`. The command resolves the two revisions and refuses an
+empty commit range with `NO-NEW-COMMITS` before fetching or starting seats.
+The progress check also applies when `--run` supplies the current review head
+from the writer's saved record.
+
 | Category | Condition | Reported as | Reason / code |
 |---|---|---|---|
 | Policy refusal | Batch policy in effect and `review_scope="per-fixer"` | `SpawnRefused` (exit code 2) | `review_method_batch_per_fixer` |
@@ -113,14 +119,48 @@ scope. Stamped scopes are evaluated against current project/phase policy.
 | Malformed input | `review_scope` provided when `role != "review"` | `SpawnRefused` (exit code 2 at spawn admission) | `review_scope only valid for role=review` |
 | Malformed input | Unknown field name in settings override | `SettingsError` / `ValueError` | `<name>: unknown review_method setting` |
 
+## Native Muse verdicts
+
+Muse seats request ACCEPT or REQUEST_CHANGES. The native verdict reader also
+accepts PASS and FAIL from Muse receipts and applies the same head and file
+evidence checks.
+
 ## Review in parts
 
+A native batch review must cite a path in its reviewed diff. Paths without an
+extension count. If the writer discards a verdict as weak, its final diagnostic
+includes the first finding when one was reported.
+
 `plangraph review` uses one pinned comparison. The manifest records the base,
-head, scopes, and patch digests. The default file scope is limited to 400 added
-plus deleted lines and 12 changed files. Approved families review every scope.
+head, scopes, and patch digests. The defaults are 12 changed files, 256 KiB of
+patch bytes, and three attempts per part. Approved families review every scope.
 An integration scope checks changed contracts against callers and readers
 outside their file scopes. Findings are deduplicated and each needs a check
 against the pinned checkout before it is passed to the writer.
+
+### Advisory review of a local checkout
+
+Run `plangraph review --seats --repo PATH --head REV` to review a local
+comparison. The default base is the merge base with `origin/main`, or the sole
+root commit when the checkout has no `origin/main`. Pass `--base REV` to select
+a different local base. Advisory reviews use the local
+commits and print their verdict without a landing approval or a remote fetch.
+Adding `--item` or `--approval` requests a landing review and its freshness check.
+Use `plangraph review --run RUN_ID` on the writer host to take the base and head
+from the saved implementation run. Local seats use a clean checkout of that head,
+with a detached checkout under the Git common directory when tracked files are
+dirty or the head differs. Both the seat's working directory and the pinned diff
+reference point to that checkout.
+For other repositories, the CLI locates the Python helpers through the local
+Plangraph checkout in the host registry or through the installed Python package.
+
+### Review a landed head
+
+Pass the original comparison with `plangraph review --repo PATH --base BASE
+--head HEAD --item KEY`. If the head is behind main, the CLI checks that the
+base is an ancestor of the reviewed head and that the head is contained in
+the same observed `origin/main` used by the freshness check. The seat and
+approval name the original range.
 
 The 400-line limit is informed by Cisco and SmartBear's field study of human
 reviews. Magistrate's delegation prompt specifies groups of one to five related
@@ -135,6 +175,10 @@ families, findings by severity and part, and repeated seats. Select a head with
 `--head SHA` or a run directory with `--state PATH`. A comparison receipt can
 show HIGH findings absent from the split review. Missing comparison results
 remain visible as incomplete evidence.
+
+A native writer counts a finalized no-verdict seat with exit code 6 as a weak
+review when the run identity, completion and head match. A routing deferral
+leaves the exact head eligible for a later attempt.
 
 ## Pull request review and stored passes
 
@@ -166,12 +210,18 @@ relative to Git's automatic remerge, so a clean merge of main adds zero lines.
 Binary changes, submodule changes, and merges with more than two parents in the
 fix tail require a fresh review because the gate cannot measure them in lines.
 The command exits 0 on pass, 1 on refusal, and 2 on usage or Git errors.
+The `REVIEW-GATE` result line identifies the candidate and gives the verdict
+and its reason.
 `--post-status <owner/repo>` sets the GitHub commit status `review-gate`, which the
 legacy `beta` ruleset required before publication.
 
 The legacy rollout targeted 25 minutes for a large split review and compared the
 first three completed heads against their full diffs. Inspect any additional HIGH
 against the pinned code.
+
+For a native writer, a seat admission refusal or the writer's review deadline
+ends its attached wait as `review_unseated`. The committed head remains the
+unit of review and goes to alpha intake independently of the writer place.
 
 A join requires authenticated serving witnesses. The current Rust launcher
 does not attach a response-side witness for the configured OpenCode Go legs.
@@ -202,6 +252,8 @@ changes only the production code.
 For a native writer verdict, finish each finding with ` - ENTRY POINT path:line`
 and cite the caller or command that triggers the behavior. A malformed or missing
 entry point causes the verdict to be rejected.
+An ACCEPT needs changed-file evidence. A change request needs at least one
+unquoted finding. It can cite a defect outside the diff.
 
 ## Attended fix handoff
 
@@ -212,6 +264,7 @@ Every unquoted `HEAD:` declaration must contain only the candidate SHA, includin
 declarations formatted in Markdown with bold labels or list markers.
 The last line must be `VERDICT: ACCEPT`, `VERDICT: PASS`,
 `VERDICT: REQUEST_CHANGES`, or `VERDICT: REJECT`.
+An exit status of 1 is accepted for a completed seat with a negative verdict.
 Its JSON receipt includes the canonical `path`, `bytes`, `sha256`, `run_id`,
 `head`, and `verdict`.
 

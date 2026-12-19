@@ -4,6 +4,8 @@
 #[path = "../../test_support/python.rs"]
 mod test_python;
 
+#[path = "review_cmd/native_muse.rs"]
+mod native_muse;
 mod review_support;
 use review_support::*;
 use serde_json::Value;

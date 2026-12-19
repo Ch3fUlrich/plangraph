@@ -195,20 +195,6 @@ def test_validate_op_rejects_bad_depends_on_dict_shapes():
     apply_batch.validate_op({"op": "edit", "key": "demo:A", "fields": {"depends_on": ["demo:B"]}})
 
 
-def test_dry_run_unchanged_and_prints_note(world, srv, token_file, tmp_path):
-    ops = [
-        {"op": "edit", "key": "demo:B", "fields": {"depends_on": ["demo:A"]}}
-    ]
-    b = write_batch(tmp_path, ops=ops, name="dry_note")
-    rc, out, errtxt = run(b, srv.base_url, token_file, extra=["--dry-run"])
-
-    assert rc == 0, out + errtxt
-    assert "plan 1 edit demo:B" in out
-    assert "note 1 edit demo:B: depends_on list REPLACES the whole list (use {add: [...], remove: [...]} to keep others)" in out
-    assert "dry run: edit 1 (no calls made)" in out
-    assert item_count(world) == 0
-
-
 def test_preview_prints_dropped_dep_and_writes_nothing(world, srv, token_file, tmp_path):
     p1 = defn("P1", ["P2", "P3"])
     p1["title"] = "Preview P1"

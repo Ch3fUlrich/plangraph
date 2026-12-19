@@ -270,6 +270,7 @@ pub fn review_in_repo(
         .args(["--state", state.to_str().unwrap(), "--no-fetch"])
         .env("PLANGRAPH_SPAWNER_CMD", &mock)
         .env("PYTHONPATH", repo_root().join("src"))
+        .env("XDG_STATE_HOME", tmp.join("site-state"))
         .output()
         .unwrap();
     (out, log)

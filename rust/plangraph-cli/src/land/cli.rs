@@ -10,7 +10,8 @@ use std::path::{Path, PathBuf};
 use std::process::Command;
 
 const USAGE: &str = "usage:\n  plangraph land-train build --repo DIR --base SHA --name NAME --parts FILE --accept-dir DIR [--single-seat LEGS] [--combine MANIFESTS.json] --grant-digest D --snapshot-position N [--attributes FILE] [--cap N] [--resolution-log FILE] [--protected PREFIXES] [--out DIR] [--branch NAME]\n  plangraph land-train attribute-failure --repo DIR --manifest FILE --run ID --attempt N --base SHA --name NAME --parts OUTPUT --accept-dir DIR --grant-digest D --snapshot-position N\n  plangraph land-train push --repo DIR --branch land/train-NAME\n  plangraph land-train waiting --repo DIR [--accept-dir DIR] [--single-seat LEGS]\n  plangraph land-train review-queued --repo DIR --head SHA --accept-dir DIR [--single-seat LEGS]\n  plangraph land-train alpha --repo DIR --head REV [--publish yes]\n  plangraph land-train alpha --accepted --repo DIR --config FILE\n  plangraph land-train tick --repo DIR --config FILE\n  plangraph land-train drive --repo DIR --request FILE\n  plangraph land-train plan --main SHA --trains FILE\n  plangraph land-train remerge --main SHA --repo DIR --branch NAME --manifest FILE --parts FILE --open FILE --freeze FILE --result FILE --out FILE\n  plangraph land-train verify|review|admit --repo DIR --manifest FILE --parts FILE --open FILE --freeze FILE --result FILE [--resolution-log FILE] [--protected PREFIXES] [--delta-out FILE] [--replay-out FILE]\n  review requires --item KEY; admit requires --item KEY --review-run ID\n\
-  plangraph land-train check-chain --repo DIR --head SHA --heads FILE\n\
+  plangraph land-train check-chain --repo DIR --head SHA --heads FILE [--branch land/train-NAME]\n\
+  plangraph land-train replay-prior-ci --repo DIR --branch NAME --head SHA\n\
   plangraph land-train deploy-plan --repo DIR (--manifest FILE | --base SHA --head SHA) [--role-hosts H=R+R,..] [--hosts FILE] [--authorized-hosts A,B] [--probe-cmd CMD | --probe hosts] [--declared FILE] [--blockers-out FILE] [--plan-out FILE]\n\
   plangraph land-train deploy-apply --plan FILE --landed-head SHA --state FILE [--mode dry-run|apply] [--go-evidence FILE] [--hosts FILE] [--row-cmd TEMPLATE] [--repo DIR] [--repo-id ID]\n\
   plangraph land-train deploy-guard --repo DIR [--base SHA] [--refresh yes|no] [--hosts FILE] [--deploy-ledgers DIR]\n\
@@ -19,6 +20,7 @@ const USAGE: &str = "usage:\n  plangraph land-train build --repo DIR --base SHA 
   plangraph land-train fold-docs --repo-dir DIR [--check 1 | --measure BASE..HEAD | --train PR --base SHA --merge SHA]\n\
   plangraph land-train require-full-stamp --repo DIR --repo-id ID --head SHA --host H --run-id R --job-id J --sha256 D (PG_LANDING_HOSTS names the registry)\n\
   plangraph land-train go-verify --evidence FILE\n  plangraph land-train go-collect (verify proof arguments) --pr N --ci-run ID --attempt N --data-repo DIR --evidence-out FILE [--item KEY --review-run ID]\n\
+  plangraph land-train go-publish (verify proof arguments) --pr N --ci-run ID --attempt N --data-repo DIR --accept-dir DIR --item KEY --review-run ID [--apply yes]\n\
   plangraph land-train keeper-schema --repo DIR --base SHA --head SHA [--go-statement TEXT --pr N --slug OWNER/NAME]\n\
   plangraph land-train require-migration --repo DIR --base SHA --head SHA --body-file FILE\n\
   plangraph land-train merge-body --repo DIR --manifest FILE --seat-records DIR [--review-runs FILE] [--check BODYFILE]\n\
@@ -83,7 +85,7 @@ pub fn require_base_is_tip(tip: &str, base: &str) -> Result<(), String> {
 /// Builds, verifies and publishes one train. Nothing is built while main is red or pending, or when the
 /// tip that was read is not the base; the build record is written before the first merge.
 pub fn build_train(b: &Build, main: &State, tip: &str) -> Result<Vec<String>, String> {
-    build_train_inner(b, main, tip, None, false)
+    build_train_inner(b, main, tip, None, false).map(|(lines, _)| lines)
 }
 
 /// Build one fresh, complete train from the READY union of the waiting source manifests.
@@ -93,7 +95,7 @@ pub fn build_combined_train(
     tip: &str,
     sources: &[Manifest],
 ) -> Result<Vec<String>, String> {
-    build_train_inner(b, main, tip, Some(sources), false)
+    build_train_inner(b, main, tip, Some(sources), false).map(|(lines, _)| lines)
 }
 
 /// Build a timer selection and publish it only if every source and new part is included.
@@ -102,8 +104,8 @@ pub(super) fn build_scheduled_train(
     main: &State,
     tip: &str,
     sources: &[Manifest],
-) -> Result<Vec<String>, String> {
-    build_train_inner(b, main, tip, Some(sources), true)
+) -> Result<Option<build::BuildResult>, String> {
+    build_train_inner(b, main, tip, Some(sources), true).map(|(_, blocked)| blocked)
 }
 
 /// Run the shared builder and require complete delivery before publishing a combined train.
@@ -113,7 +115,7 @@ fn build_train_inner(
     tip: &str,
     sources: Option<&[Manifest]>,
     extend: bool,
-) -> Result<Vec<String>, String> {
+) -> Result<(Vec<String>, Option<build::BuildResult>), String> {
     require_open_main(main)
         .map_err(|word| format!("{word}: no train is built while main is not green"))?;
     require_base_is_tip(tip, &b.base)?;
@@ -142,8 +144,15 @@ fn build_train_inner(
         resolutions: b.resolutions.clone(),
         protected: b.protected.clone(),
     };
-    let outcome = if let Some(artifacts) = &mut artifacts {
-        let outcome = build::build_complete(&input)?;
+    let mut outcome = if let Some(artifacts) = &mut artifacts {
+        let outcome = if extend {
+            build::build_scheduled(&input)?
+        } else {
+            build::build_complete(&input)?
+        };
+        if extend && outcome.manifest.is_none() {
+            return Ok((Vec::new(), Some(outcome.result)));
+        }
         artifacts.held(
             outcome
                 .manifest
@@ -154,6 +163,15 @@ fn build_train_inner(
     } else {
         build::build(&input)?
     };
+    if let Some(manifest) = &mut outcome.manifest {
+        manifest.review_rules = b
+            .parts
+            .iter()
+            .zip(&accepted)
+            .filter(|(part, _)| outcome.result.merged.contains(&part.pr))
+            .map(|(part, admission)| (part.pr, admission.rule.clone()))
+            .collect();
+    }
     // The proof comes first; the branch is published only for a train that passed it.
     if let Some(m) = &outcome.manifest {
         build::verify_manifest_with(&b.repo, m, &b.parts, &b.resolutions, &b.protected)?;
@@ -203,9 +221,9 @@ fn build_train_inner(
             .iter()
             .zip(accepted)
             .filter(|(part, _)| outcome.result.merged.contains(&part.pr))
-            .map(|(_, line)| line),
+            .map(|(_, admission)| admission.line),
     );
-    Ok(lines)
+    Ok((lines, None))
 }
 
 #[derive(serde::Deserialize)]
@@ -282,11 +300,14 @@ pub fn run(home: &Path, args: &[String]) -> i32 {
             }),
         );
     }
-    if args.first().is_some_and(|cmd| cmd == "go-collect") {
+    if let Some(cmd) = args
+        .first()
+        .filter(|cmd| matches!(cmd.as_str(), "go-collect" | "go-publish"))
+    {
         crate::site::record(
             home,
             serde_json::json!({
-                "command": "land-train-go-collect",
+                "command": format!("land-train-{cmd}"),
                 "pr": flag_value(args, &["--pr"]),
                 "ci_run": flag_value(args, &["--ci-run"]),
                 "attempt": flag_value(args, &["--attempt"]),
@@ -468,12 +489,28 @@ pub(super) fn run_inner(
         return super::join_check::tree_cli(&flags, python);
     }
     if cmd == "check-chain" {
-        super::chain::check_push(
+        let repo = need("repo")?;
+        let head = need("head")?;
+        let heads = need("heads")?;
+        if heads.is_empty() {
+            return Err("train manifest missing (set PLANGRAPH_TRAIN_MANIFEST)".into());
+        }
+        return if let Some(branch) = flags.get("branch") {
+            super::chain::check_push_to(Path::new(&repo), &head, Path::new(&heads), branch)
+        } else {
+            super::chain::check_push(Path::new(&repo), &head, Path::new(&heads))
+        };
+    }
+    if cmd == "replay-prior-ci" {
+        return super::prior_ci::record(
             Path::new(&need("repo")?),
+            &need("branch")?,
             &need("head")?,
-            Path::new(&need("heads")?),
-        )?;
-        return Ok(Vec::new());
+            python,
+        );
+    }
+    if cmd == "replay-prior-ci-windows" {
+        return super::prior_ci::windows_cli(&need("head")?, &need("checks")?, python);
     }
     let parts: Vec<PartIn> = read(&need("parts")?)?;
     let protected: Vec<String> = flags
@@ -483,12 +520,10 @@ pub(super) fn run_inner(
     match cmd.as_str() {
         "build" => {
             let repo_dir = PathBuf::from(need("repo")?);
-            let accept = super::accept::AcceptGate::new(
+            let accept = super::accept::AcceptGate::configured(
                 PathBuf::from(need("accept-dir")?),
-                flags
-                    .get("single-seat")
-                    .map_or(super::accept::DEFAULT_SINGLE_SEAT, String::as_str),
-            );
+                flags.get("single-seat").map(String::as_str),
+            )?;
             // Main is read for the repository this checkout belongs to.
             let origin = super::git::out(&repo_dir, &["remote", "get-url", "origin"])?;
             let slug = crate::ci_watch::github::repository(&origin)?;
@@ -540,7 +575,7 @@ pub(super) fn run_inner(
                 build_train(&b, &answer.state, &answer.tip)
             }
         }
-        "verify" | "review" | "admit" | "go-collect" => {
+        "verify" | "review" | "admit" | "go-collect" | "go-publish" => {
             let path = need("manifest")?;
             let manifest_bytes = std::fs::read(&path).map_err(|e| format!("{path}: {e}"))?;
             let manifest: Manifest =
@@ -576,7 +611,7 @@ pub(super) fn run_inner(
                     .map_err(|e| e.to_string())?;
             }
             let collect = cmd == "go-collect";
-            let verify_seat = cmd == "admit"
+            let verify_seat = matches!(cmd.as_str(), "admit" | "go-publish")
                 || (collect && (flags.contains_key("item") || flags.contains_key("review-run")));
             let mut accepted_review = None;
             if flags.contains_key("delta-out") || cmd == "review" || verify_seat {
@@ -607,6 +642,16 @@ pub(super) fn run_inner(
                 lines.push(super::go_collect_cli::run(
                     home,
                     &repo,
+                    &flags,
+                    delta.go_replay(&manifest_bytes),
+                    accepted_review,
+                    python,
+                )?);
+            } else if cmd == "go-publish" {
+                lines.push(super::go_publish::run(
+                    home,
+                    &repo,
+                    &manifest,
                     &flags,
                     delta.go_replay(&manifest_bytes),
                     accepted_review,

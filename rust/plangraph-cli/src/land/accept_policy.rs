@@ -154,10 +154,12 @@ impl Rule {
         self.effort
             .as_ref()
             .is_none_or(|effort| record["chosen_leg"]["effort"] == effort.as_str())
-            && self
-                .effort_decision
-                .as_ref()
-                .is_none_or(|id| record["effort_decision"] == id.as_str())
+            && self.effort_decision.as_ref().is_none_or(|id| {
+                record["effort_decision"] == id.as_str()
+                    && record
+                        .get("review_requested_effort")
+                        .is_none_or(|requested| requested == &record["chosen_leg"]["effort"])
+            })
             && (self.family.is_none() && !self.different_writer_family
                 || self.matches_family(&record))
     }
@@ -298,15 +300,21 @@ mod tests {
         };
         let before = gate("2026-12-14T23:59:59Z");
         assert_eq!(before.admitting(leg, run, &head), None);
-        for (effort, decision, accepted) in [
-            ("medium", "D-42", false),
-            ("high", "D-41", false),
-            ("high", "D-42", true),
+        for (effort, decision, requested, accepted) in [
+            ("medium", "D-42", Some(json!("medium")), false),
+            ("high", "D-41", Some(json!("high")), false),
+            ("high", "D-42", Some(json!("xhigh")), false),
+            ("high", "D-42", Some(json!(123)), false),
+            ("high", "D-42", Some(json!("high")), true),
+            ("high", "D-42", None, true),
         ] {
-            let rec = json!({
+            let mut rec = json!({
                 "run_id": run, "role": "review", "status": "completed", "head_sha": head,
                 "chosen_leg": {"id": leg, "effort": effort}, "effort_decision": decision
             });
+            if let Some(requested) = requested {
+                rec["review_requested_effort"] = requested;
+            }
             std::fs::write(path.join("record.json"), rec.to_string()).unwrap();
             assert_eq!(
                 before.admitting(leg, run, &head),

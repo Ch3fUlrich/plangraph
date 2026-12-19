@@ -1,12 +1,12 @@
 //! Bind a train part to a counted review answer and a uniquely owned launcher run.
 use super::{accept_policy::SingleSeats, train::PartIn};
+use crate::router_batch::REQUIRED_LEGS;
 use std::collections::BTreeMap;
 use std::io::Read;
 use std::path::{Path, PathBuf};
 
+#[cfg(test)]
 pub(crate) const DEFAULT_SINGLE_SEAT: &str = "agy-gemini-4-hydrogen-high";
-use crate::router_batch::REQUIRED_LEGS;
-
 /// The first leg of each required review slot (Muse Ember, then SubQ Savant).
 #[cfg(test)]
 pub(super) const REQUIRED_PAIR: [&str; 2] = [REQUIRED_LEGS[0].0[0], REQUIRED_LEGS[1].0[0]];
@@ -16,6 +16,7 @@ const MAX_ANSWER_BYTES: u64 = 1024 * 1024;
 pub struct AcceptGate {
     dir: PathBuf,
     single_seat: SingleSeats,
+    writer_checks_only: BTreeMap<String, (String, String)>,
 }
 
 impl AcceptGate {
@@ -24,6 +25,7 @@ impl AcceptGate {
         Self {
             dir,
             single_seat: SingleSeats::exact(single_seat, "override"),
+            writer_checks_only: BTreeMap::new(),
         }
     }
 
@@ -34,6 +36,7 @@ impl AcceptGate {
             None => Ok(Self {
                 dir,
                 single_seat: SingleSeats::configured()?,
+                writer_checks_only: BTreeMap::new(),
             }),
         }
     }
@@ -41,6 +44,42 @@ impl AcceptGate {
     /// Identify the effective acceptance rule independently of the answer directory.
     pub(crate) fn policy_key(&self) -> String {
         format!("{REQUIRED_LEGS:?} {}", self.single_seat.key())
+    }
+
+    /// Admit exact writer receipts from the local launcher records after an empty review route.
+    pub(super) fn with_native_batches(
+        mut self,
+        batches: &super::own_replay::NativeBatches,
+    ) -> Self {
+        self.writer_checks_only = batches
+            .accepted
+            .iter()
+            .filter_map(|(head, batch)| {
+                batch.checked_at?;
+                Some((head.clone(), (batch.writer.clone()?, batch.base.clone())))
+            })
+            .collect();
+        self
+    }
+
+    /// Require a review at the point where a candidate can move to beta or main.
+    pub(super) fn for_promotion(&self) -> Self {
+        Self {
+            writer_checks_only: BTreeMap::new(),
+            ..self.clone()
+        }
+    }
+
+    /// Check the writer, source range and head stored together by landing intake.
+    fn checks_only(&self, part: &PartIn) -> bool {
+        self.writer_checks_only
+            .get(&part.head)
+            .is_some_and(|(writer, base)| {
+                part.receipt.head == part.head
+                    && &part.receipt.run_id == writer
+                    && part.receipt.writer_run_id.as_ref() == Some(writer)
+                    && part.own_base.as_ref() == Some(base)
+            })
     }
 }
 
@@ -125,7 +164,6 @@ fn read_answer(path: &Path) -> Result<Option<String>, String> {
 
 type Owners = BTreeMap<String, Vec<(PathBuf, Option<Accept>)>>;
 type Accepted<'a> = BTreeMap<&'a str, (&'a PathBuf, &'a Accept)>;
-
 /// Read every answer once and record the first launcher header as the owner of its run.
 fn accepts(dir: &Path) -> Result<Owners, String> {
     let mut owners = Owners::new();
@@ -225,21 +263,29 @@ fn unique(owners: &Owners) -> Accepted<'_> {
         .collect()
 }
 
-/// Count either an allowed single seat or an answer from the complete current seat pair.
-fn counts(gate: &AcceptGate, accepted: &Accepted<'_>, run: &str, answer: &Accept) -> bool {
-    answer.leg == "joined"
-        || gate
-            .single_seat
-            .admitting(&answer.leg, run, &answer.head)
-            .is_some()
-        || (REQUIRED_LEGS
-            .iter()
-            .any(|(legs, _)| legs.contains(&answer.leg.as_str()))
-            && REQUIRED_LEGS.iter().all(|(legs, _)| {
-                accepted.values().any(|(_, review)| {
-                    review.head == answer.head && legs.contains(&review.leg.as_str())
-                })
-            }))
+/// Identify the rule that counts the exact review run.
+fn counting_rule<'a>(
+    gate: &'a AcceptGate,
+    accepted: &Accepted<'_>,
+    run: &str,
+    answer: &Accept,
+) -> Option<&'a str> {
+    if answer.leg == "joined" {
+        return Some("joined-review");
+    }
+    gate.single_seat
+        .admitting(&answer.leg, run, &answer.head)
+        .or_else(|| {
+            (REQUIRED_LEGS
+                .iter()
+                .any(|(legs, _)| legs.contains(&answer.leg.as_str()))
+                && REQUIRED_LEGS.iter().all(|(legs, _)| {
+                    accepted.values().any(|(_, review)| {
+                        review.head == answer.head && legs.contains(&review.leg.as_str())
+                    })
+                }))
+            .then_some("required-seat-pair")
+        })
 }
 
 /// Identify heads with available historical receipts for which every observed ACCEPT has stopped counting.
@@ -257,36 +303,59 @@ pub(crate) fn uncounted_heads(
                     .is_some_and(|(_, answer)| answer.head == head)
             });
             let counted = accepted.iter().any(|(run, (_, answer))| {
-                answer.head == head && counts(gate, &accepted, run, answer)
+                answer.head == head && counting_rule(gate, &accepted, run, answer).is_some()
             });
             (observed && !counted).then_some(head)
         })
         .collect())
 }
 
-/// List the counted ACCEPT for each part or name the part, head and run that could not be verified.
-pub(super) fn require(gate: &AcceptGate, parts: &[PartIn]) -> Result<Vec<String>, String> {
-    let owners = all_answers(&gate.dir)?;
+#[derive(Debug)]
+pub(super) struct Admission {
+    pub line: String,
+    pub rule: String,
+}
+
+/// Return the answer and policy rule for the counted run of an exact part.
+fn counted<'a>(
+    gate: &'a AcceptGate,
+    accepted: &Accepted<'a>,
+    part: &PartIn,
+) -> Option<(&'a PathBuf, &'a str)> {
+    let (path, answer) = accepted.get(part.receipt.run_id.as_str())?;
+    let rule = counting_rule(gate, accepted, &part.receipt.run_id, answer)?;
+    (answer.head == part.head).then_some((*path, rule))
+}
+
+/// List each counted ACCEPT and the entry that admitted it, or name the unverified part and run.
+pub(super) fn require(gate: &AcceptGate, parts: &[PartIn]) -> Result<Vec<Admission>, String> {
+    let owners = part_answers(gate, parts)?;
     let accepted = unique(&owners);
     let mut lines = Vec::new();
     for part in parts {
-        let found = accepted
-            .get(part.receipt.run_id.as_str())
-            .filter(|(_, answer)| answer.head == part.head);
-        if let Some((path, answer)) = found {
-            if counts(gate, &accepted, &part.receipt.run_id, answer) {
-                let file = path
-                    .file_name()
-                    .unwrap_or_default()
-                    .to_string_lossy()
-                    .escape_default()
-                    .to_string();
-                lines.push(format!(
-                    "accept #{} head {} run {} file {file}",
+        if gate.checks_only(part) {
+            lines.push(Admission {
+                line: format!(
+                    "accept #{} head {} from writer {} checks",
                     part.pr, part.head, part.receipt.run_id
-                ));
-                continue;
-            }
+                ),
+                rule: "writer-checks-only".into(),
+            });
+            continue;
+        }
+        if let Some((path, rule)) = counted(gate, &accepted, part) {
+            let file = path.file_name().unwrap_or_default().to_string_lossy();
+            lines.push(Admission {
+                line: format!(
+                    "accept #{} head {} run {} file {}",
+                    part.pr,
+                    part.head,
+                    part.receipt.run_id,
+                    file.escape_default()
+                ),
+                rule: rule.into(),
+            });
+            continue;
         }
         let seen = accepted
             .iter()
@@ -305,23 +374,25 @@ pub(super) fn require(gate: &AcceptGate, parts: &[PartIn]) -> Result<Vec<String>
     Ok(lines)
 }
 
+/// Open the answer directory only when some part needs a review answer.
+fn part_answers(gate: &AcceptGate, parts: &[PartIn]) -> Result<Owners, String> {
+    if !parts.is_empty() && parts.iter().all(|part| gate.checks_only(part)) {
+        Ok(Owners::new())
+    } else {
+        all_answers(&gate.dir)
+    }
+}
+
 /// Retain only parts tied to a counted answer at the original writer head.
 pub(super) fn counted_parts(
     gate: &AcceptGate,
     parts: &[PartIn],
 ) -> Result<std::collections::BTreeSet<u64>, String> {
-    let owners = all_answers(&gate.dir)?;
+    let owners = part_answers(gate, parts)?;
     let accepted = unique(&owners);
     Ok(parts
         .iter()
-        .filter(|part| {
-            accepted
-                .get(part.receipt.run_id.as_str())
-                .is_some_and(|(_, answer)| {
-                    answer.head == part.head
-                        && counts(gate, &accepted, &part.receipt.run_id, answer)
-                })
-        })
+        .filter(|part| gate.checks_only(part) || counted(gate, &accepted, part).is_some())
         .map(|part| part.pr)
         .collect())
 }

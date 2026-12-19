@@ -81,12 +81,22 @@ context and the scrubbed exception text.
 Run `plangraph ci select --files PATH...` from the repository root to inspect the Rust
 selector. Its Rust tests check the input registry against the live tree and compare
 the selector against a saved Python decision for each path in the pre-port tree.
+The golden test records intentional Rust coverage additions by path and
+preserves the other suite flags from the saved decision.
+Python inputs used by Rust select `rust` alongside both Python suites. These
+include the planner seats module for native review routing, the Keeper API and
+store modules used by apply-batch and GO verification, and the apply-batch
+entry point and its atomic and transport helpers.
 The workflow test that audits Python inputs uses the `plangraph` binary from its Cargo
 build or nextest archive, keeping the audit independent of any Cargo build at runtime.
 Changes to the remote prompt test, its shared CLI fixture, or the pytest deadline hooks
 select Rust CI for the entry test that checks build sharing during pytest setup.
 A change to `catalog/review-leg-limits.json` selects Rust checks because
 `pg-worker-core` embeds that catalog.
+Changes to `tests/fixtures/go_row_prefixes.json` select Rust checks for the
+GO verifier's parser parity test.
+The Rust selector also covers `.mcp.json` and the batch-writer procedures, which
+the policy tests read to validate MCP registrations and base failure trailers.
 Changes to `deploy/omniroute/README.md` and
 `docs/specs/TRAIN-SELECTION-MODEL.tree.tsv` also select Rust checks because the
 gateway cutover and train model tests embed those files.
@@ -113,6 +123,10 @@ For a direct local run, build the CLI first with
 `cargo test -p pg-spawnd --test review_prompt_argv_limit`.
 
 A non-doc change satisfies the changelog check with a new or edited direct-child `changelog.d/<ITEM-KEY>.md` fragment that adds an entry line against the merge-base (excluding README.md). Ordinary PRs must not edit `CHANGELOG.md`, even for docs-only changes or with a skip trailer. `tools/changelog_fold.py` folds fragments in a release commit recognized by a nonempty `Release: <version or description>` trailer in its final trailer paragraph. CI and the Rust writer gate check each commit, including merge-resolution edits.
+
+List each `.docs-map` source pattern once and separate its alternative documents
+with commas. The maintained-docs test checks for repeated patterns because each
+matching rule creates its own documentation requirement.
 
 Branch protection on `main` requires only the `ci-gate` check — no review requirement, admins not enforced. Rollback: delete the protection.
 

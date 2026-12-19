@@ -226,7 +226,65 @@ fn train_base(repo: &Path, tip: &str) -> Result<String, String> {
     git::out(repo, &["rev-parse", &format!("{last}^")]).map_err(unavailable)
 }
 
-pub(super) fn check_push(repo: &Path, tip: &str, manifest: &Path) -> Result<(), String> {
+/// Validate the first-parent push and prove new workflow jobs on their original source heads.
+pub(super) fn check_push(repo: &Path, tip: &str, manifest: &Path) -> Result<Vec<String>, String> {
+    let invalid =
+        "train push heads file must name its land/train-* branch in the shared Git directory";
+    let directory = super::push::manifest_dir(repo)?
+        .canonicalize()
+        .map_err(|_| invalid)?;
+    let manifest = manifest.canonicalize().map_err(|err| err.to_string())?;
+    let relative = manifest.strip_prefix(directory).map_err(|_| invalid)?;
+    let relative = relative
+        .to_str()
+        .ok_or(invalid)?
+        .replace(std::path::MAIN_SEPARATOR, "/");
+    let branch = relative
+        .strip_suffix(".heads")
+        .filter(|branch| super::push::is_train_branch(branch))
+        .ok_or(invalid)?;
+    if git::out(
+        repo,
+        &["rev-parse", "--verify", &format!("refs/heads/{branch}")],
+    )? != tip
+    {
+        return Err("train push heads file does not bind the exact local branch and head".into());
+    }
+    check_push_to(repo, tip, &manifest, branch)
+}
+
+/// Bind prior CI to the actual destination supplied by Git's hook, irrespective of the heads file name.
+pub(super) fn check_push_to(
+    repo: &Path,
+    tip: &str,
+    manifest: &Path,
+    branch: &str,
+) -> Result<Vec<String>, String> {
+    if !super::push::is_train_branch(branch) {
+        return Err("train push requires a land/train-* destination branch".into());
+    }
+    git::out(repo, &["check-ref-format", &format!("refs/heads/{branch}")])?;
+    let proofs = check_push_chain(repo, tip, manifest)?;
+    super::prior_ci::require(repo, branch, tip)?;
+    Ok(proofs)
+}
+
+/// Check the train's ordered heads and required new workflow-job proofs.
+pub(super) fn check_push_chain(
+    repo: &Path,
+    tip: &str,
+    manifest: &Path,
+) -> Result<Vec<String>, String> {
+    check_push_chain_with(repo, tip, manifest, super::new_ci_jobs::check)
+}
+
+/// Validate Git ancestry and use the original part heads as the workflow proof inputs.
+pub(super) fn check_push_chain_with(
+    repo: &Path,
+    tip: &str,
+    manifest: &Path,
+    check_jobs: impl FnOnce(&Path, &str, &str, &[&str]) -> Result<Vec<String>, String>,
+) -> Result<Vec<String>, String> {
     let manifest = std::fs::read_to_string(manifest)
         .map_err(|err| format!("train manifest unavailable: {err}"))?;
     let heads: Vec<&str> = manifest
@@ -238,7 +296,25 @@ pub(super) fn check_push(repo: &Path, tip: &str, manifest: &Path) -> Result<(), 
         return Err("train head must be a full lowercase SHA".into());
     }
     let base = train_base(repo, tip)?;
-    validate(repo, &base, tip, &heads, Some(MAIN_REF)).map(|_| ())
+    let steps = validate(repo, &base, tip, &heads, Some(MAIN_REF))?;
+    let workflow_base = git::out(repo, &["merge-base", tip, MAIN_REF])?;
+    let mut original = super::delivery::source_heads(repo, tip)?;
+    // Earlier remerges may lack a new receipt. Only a verified main remerge
+    // preserves every part of the predecessor train.
+    for step in steps.iter().rev() {
+        let Step::Remerge { parent, .. } = step else {
+            break;
+        };
+        if original.is_some() {
+            break;
+        }
+        original = super::delivery::source_heads(repo, parent)?;
+    }
+    let sources = match &original {
+        Some(heads) => heads.iter().map(String::as_str).collect(),
+        None => heads,
+    };
+    check_jobs(repo, &workflow_base, tip, &sources)
 }
 
 #[cfg(test)]
@@ -264,7 +340,17 @@ fn train_push_accepts_a_clean_remerge_of_main_after_another_train_lands() {
     let tip = g(repo, &["rev-parse", "HEAD"]);
     let order = repo.join(".git/test-train-order");
     std::fs::write(&order, &head).unwrap();
-    check_push(repo, &tip, &order).unwrap();
+    check_push_chain(repo, &tip, &order).unwrap();
+    assert!(check_push(repo, &tip, &order)
+        .unwrap_err()
+        .contains("must name"));
+    let branch = "land/train-fixture";
+    assert!(check_push_to(repo, &tip, &order, branch).is_ok());
+    assert!(check_push_to(repo, &tip, &order, "lane/fixture").is_err());
+    super::push::write_manifest(repo, branch, &manifest).unwrap();
+    g(repo, &["update-ref", "refs/heads/land/train-fixture", &tip]);
+    let canonical = super::push::manifest_path(repo, branch).unwrap();
+    check_push(repo, &tip, &canonical).unwrap();
 
     let selection = [part(1, &head, None)];
     let next = super::train::Manifest {
@@ -286,5 +372,5 @@ fn train_push_accepts_a_clean_remerge_of_main_after_another_train_lands() {
     let error = super::build::verify_manifest_with(repo, &dirty, &selection, &[], &[]).unwrap_err();
     assert!(error.contains("extra or missing edit"), "{error}");
     g(repo, &["update-ref", "refs/remotes/origin/main", &base]);
-    assert!(check_push(repo, &tip, &order).is_err());
+    assert!(check_push_chain(repo, &tip, &order).is_err());
 }

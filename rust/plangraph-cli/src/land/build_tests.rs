@@ -54,11 +54,21 @@ impl Fx {
     }
     /// One commit on a new branch from `from`: replaces `file` with `content`; returns the new head.
     pub(super) fn commit(&self, from: &str, file: &str, content: &str) -> String {
+        self.commit_with_message(from, file, content, &format!("edit {file}"))
+    }
+    /// Create a fixture commit with the supplied message and trailers.
+    pub(super) fn commit_with_message(
+        &self,
+        from: &str,
+        file: &str,
+        content: &str,
+        message: &str,
+    ) -> String {
         let p = self.path();
         g(p, &["checkout", "-q", "--detach", from]);
         std::fs::write(p.join(file), content).unwrap();
         g(p, &["add", "-A"]);
-        g(p, &["commit", "-q", "-m", &format!("edit {file}")]);
+        g(p, &["commit", "-q", "-m", message]);
         let head = g(p, &["rev-parse", "HEAD"]);
         g(p, &["checkout", "-q", "main"]);
         head
@@ -94,6 +104,7 @@ pub(super) fn part(pr: u64, head: &str, parent: Option<(u64, &str)>) -> PartIn {
         receipt: PartReceipt {
             run_id: format!("run-{pr}"),
             head: head.into(),
+            writer_run_id: None,
         },
     }
 }
@@ -476,6 +487,10 @@ fn the_command_builds_nothing_while_main_is_red_or_pending_and_otherwise_writes_
     let m: Manifest =
         serde_json::from_slice(&std::fs::read(out.path().join("b1.manifest.json")).unwrap())
             .unwrap();
+    assert_eq!(
+        m.review_rules.get(&1).map(String::as_str),
+        Some("override:agy-gemini-4-hydrogen-high")
+    );
     assert_eq!(g(fx.path(), &["rev-parse", "land/build/b1"]), m.train_sha);
     // The build record was written before the merges.
     let open: BuildOpen =

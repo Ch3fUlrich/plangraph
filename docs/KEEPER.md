@@ -953,3 +953,12 @@ PostgreSQL database for the duration of each fixture command. They set
 `PG_KEEPER_POLICY_BIN` when selecting the checkout-built Keeper policy CLI.
 The [local check evidence fixture](keeper-operations.md#local-check-evidence)
 exercises binary selection independently of PostgreSQL.
+
+## Read commit aliases for a landing rehearsal
+
+For a repository whose Git history was rewritten, the Rust landing commands
+can read the project's recorded commit aliases from the Keeper PostgreSQL
+schema selected by PG_SCHEMA and PG_DSN. The read uses a read-only transaction
+and returns an identity mapping when the schema has no alias table. A removed
+commit or a conflicting or cyclic alias cannot prove a candidate's identity.
+The live closure and approval paths still require the literal candidate head.

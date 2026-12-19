@@ -43,14 +43,6 @@ def test_later_ops_see_earlier_ops_and_final_graph_is_validated(kp, tmp_path):
     assert not _exists(kp, f"demo:B1-{tag}")
 
 
-def test_dry_run_makes_no_calls(kp, tmp_path):
-    tag = uid()
-    out = run_batch(kp, write_batch(tmp_path, _plain_ops(tag)[:2]), args=["--dry-run"])
-    assert out.returncode == 0, out.stdout + out.stderr
-    assert "plan 1 create" in out.stdout and "no calls made" in out.stdout
-    assert not _exists(kp, f"demo:B1-{tag}")
-
-
 def test_refusal_rolls_back_the_whole_batch(kp, tmp_path):
     tag = uid()
     ops = _plain_ops(tag)[:1] + [{"op": "edit", "key": f"demo:NOPE-{tag}", "fields": {"title": "x"}}]

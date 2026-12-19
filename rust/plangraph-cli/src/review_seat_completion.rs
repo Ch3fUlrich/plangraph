@@ -1,5 +1,5 @@
 //! Deferred evidence for one live `plangraph review` seat. Only the caller may issue an approval.
-use super::evaluate_seat_record;
+use super::outcome::evaluate_seat_record;
 use pg_worker_core::{
     review_completion::{self, GRACE_SECONDS},
     review_split::SeatVerdict,
@@ -40,6 +40,7 @@ pub(super) fn defer(
     Ok((directory.join("late-review.txt"), expected_end))
 }
 
+/// Save the final evidence for a review seat that outlived the foreground wait.
 pub(super) fn finish(args: &[String]) -> Result<(), String> {
     let [state, head, id, expected_end] = args else {
         return Err("invalid seat completion request".into());
@@ -63,14 +64,18 @@ pub(super) fn finish(args: &[String]) -> Result<(), String> {
             });
             if record["run_id"] == id.as_str() && terminal {
                 let seat = evaluate_seat_record(1, 1, head, &[], &record, Some(&dir));
+                super::no_verdict::book(state, &seat, &record);
                 let verdict = match (seat.status.as_str(), seat.exit_code, seat.verdict) {
                     ("completed", 0, Some(SeatVerdict::Pass)) if seat.passed => "PASS",
                     ("completed", 0, Some(SeatVerdict::RequestChanges)) => "REQUEST_CHANGES",
                     ("completed", 0, None) => "MISSING",
                     _ => "ERROR",
                 };
+                let reviewer = seat
+                    .reviewer
+                    .map_or_else(String::new, |name| format!("REVIEWER: {name}\n"));
                 let text = format!(
-                    "RUN: {id}\nHEAD: {head}\nSTATUS: {}\nVERDICT: {verdict}\n",
+                    "RUN: {id}\nHEAD: {head}\nSTATUS: {}\n{reviewer}VERDICT: {verdict}\n",
                     seat.status
                 );
                 return atomic_write_private(&dir.join("late-review.txt"), text.as_bytes())

@@ -1,6 +1,49 @@
-//! Record rollout evidence, then run the Keeper close job for the project.
-use super::{keeper, resume, Finish, Host};
+//! Check the GO, record rollout evidence and run the Keeper close job for the project.
+use super::{keeper, resume, Finish, Host, Landed};
+use crate::land::go_statement;
 use std::process::Command;
+
+/// Require a literal Keeper head before publishing evidence, then check the row against Git.
+pub(super) fn check_go(
+    f: &Finish,
+    host: &mut dyn Host,
+    landed: &Landed,
+    decision: u64,
+    cell: &str,
+) -> Result<Option<&'static str>, String> {
+    let recorded = go_statement::statement(cell)
+        .and_then(|statement| go_statement::binding(statement, &landed.slug));
+    let blocked = (landed.repo_head != landed.head
+        || recorded.is_some_and(|(_, head)| head != landed.head))
+    .then_some("Keeper closure requires a literal GO head matching the forge and local history");
+    if let Some(reason) = blocked.filter(|_| f.apply) {
+        return Err(format!("D-{decision}: {reason}"));
+    }
+    let answer = host
+        .run(keeper(
+            &f.keeper_router,
+            &[
+                "go-row",
+                "check",
+                "--repo",
+                &f.repo.to_string_lossy(),
+                "--head",
+                &landed.repo_head,
+                "--exclude",
+                &landed.previous_main,
+                "--row",
+                cell,
+            ],
+        ))
+        .unwrap_or_else(|refusal| refusal);
+    if answer.trim() != "accept" {
+        return Err(format!(
+            "go-row check refused D-{decision}: {}",
+            answer.trim()
+        ));
+    }
+    Ok(blocked)
+}
 
 /// Attach deploy evidence to the open train keys and run a single automatic close pass.
 pub(super) fn record_and_close(

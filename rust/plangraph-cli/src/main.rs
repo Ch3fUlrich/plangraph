@@ -17,6 +17,12 @@ fn run() -> i32 {
     if let Some(code) = port_commands::dispatch(&args) {
         return code;
     }
+    if args.first().is_some_and(|arg| arg == "apply-batch-dry-run") {
+        return plangraph_cli::apply_batch_dry_run::run(&args[1..]);
+    }
+    if args.first().is_some_and(|arg| arg == "pre-push-open-pr") {
+        return plangraph_cli::land::beta_push::gate(&args[1..]);
+    }
     if args.first().map(String::as_str) == Some("brief-tests") {
         return plangraph_cli::brief_tests::run(&args[1..]);
     }

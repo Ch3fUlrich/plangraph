@@ -61,6 +61,7 @@ fn valid_evidence(head: &str, tree: &str) -> Evidence {
             pr: 42,
             head: head.to_owned(),
             migration: None,
+            computed: None,
         }],
         delta: Some(DeltaAcceptance {
             run_id: format!("run-{}", "ab".repeat(16)),

@@ -145,6 +145,23 @@ fn collects_verifiable_evidence_and_deduplicates_deliveries() {
     assert_eq!(fixture(&mut gh).unwrap(), original);
 }
 
+/// A successful exact-head full dispatch proves the checked-out tree without commit statuses.
+#[test]
+fn collects_exact_full_dispatch_without_statuses() {
+    let mut gh = Forge::new();
+    gh.run["event"] = json!("workflow_dispatch");
+    gh.run["status"] = json!("completed");
+    gh.run["conclusion"] = json!("success");
+    gh.statuses.clear();
+    let evidence = fixture(&mut gh).unwrap();
+    assert_eq!(evidence.ci.event, "workflow_dispatch");
+    assert_eq!(evidence.ci.tree, evidence.tree);
+    assert!(codes(&evidence).is_empty(), "{:?}", codes(&evidence));
+    gh.run["conclusion"] = json!("failure");
+    let evidence = fixture(&mut gh).unwrap();
+    assert!(codes(&evidence).contains(&"ci_unbound"));
+}
+
 #[test]
 fn refuses_head_drift_and_conflicting_job_identities() {
     let mut gh = Forge::new();
@@ -232,6 +249,7 @@ fn replays_archived_ci_attempts() {
 
 #[test]
 fn approvals_stay_bound_to_the_project_pr_head_and_decision() {
+    let aliases = Default::default();
     let e = green();
     let head = &e.head;
     let row = format!(
@@ -240,20 +258,77 @@ fn approvals_stay_bound_to_the_project_pr_head_and_decision() {
     let wrong_project = row.replace("| name |", "| other |");
     let wrong_pr = row.replace("GO #9", "GO #10");
     let same = format!("{wrong_project}\n{wrong_pr}\n{row}\n{row}");
-    let found = super::super::go_collect_cli::approvals(&same, &e.observed).unwrap();
+    let found = super::super::go_collect_cli::approvals(&same, &e.observed, &aliases).unwrap();
     assert_eq!(found.len(), 1);
     assert_eq!(found[0].migration, Some(28));
     let numbered = row.replace("GO #9", "RULINGS: (1) HOLD #8 (2) GO #9");
     assert_eq!(
-        super::super::go_collect_cli::approvals(&numbered, &e.observed).unwrap(),
+        super::super::go_collect_cli::approvals(&numbered, &e.observed, &aliases).unwrap(),
         found
     );
     let ambiguous = numbered.replace("HOLD #8", "GO #8");
     assert!(
-        super::super::go_collect_cli::approvals(&ambiguous, &e.observed)
+        super::super::go_collect_cli::approvals(&ambiguous, &e.observed, &aliases)
             .unwrap()
             .is_empty()
     );
     let conflict = format!("{row}\n{}", row.replace("MIGRATION 28", "MIGRATION 29"));
-    assert!(super::super::go_collect_cli::approvals(&conflict, &e.observed).is_err());
+    assert!(super::super::go_collect_cli::approvals(&conflict, &e.observed, &aliases).is_err());
+}
+
+/// Preserve historical GO provenance without approving a different live head.
+#[cfg(unix)]
+#[test]
+fn approvals_resolve_a_historical_go_head() {
+    use crate::keeper_commit_map::Aliases;
+
+    let mut e = green();
+    let old = "a".repeat(40);
+    let removed = "b".repeat(40);
+    let zero = "0".repeat(40);
+    assert_ne!(old, e.observed.pr_head);
+    let aliases = Aliases::from_pairs([(&old, &e.observed.pr_head), (&removed, &zero)]).unwrap();
+    let rows = format!(
+        "| D-100 | name | GO #9 GO-HEAD {old}; MIGRATION 28 |\n\
+         | D-101 | other | GO #9 GO-HEAD {old}; MIGRATION 28 |\n\
+         | D-102 | name | GO #10 GO-HEAD {old}; MIGRATION 28 |\n\
+         | D-103 | name | GO #9 GO-HEAD {removed}; MIGRATION 28 |"
+    );
+    let approvals = super::super::go_collect_cli::approvals(&rows, &e.observed, &aliases).unwrap();
+    assert_eq!(approvals.len(), 1);
+    assert_eq!(approvals[0].d_id, "D-100");
+    assert_eq!(approvals[0].migration, Some(28));
+    e.keeper_schema.head = 28;
+    e.approvals = approvals;
+    assert_eq!(codes(&e), ["approval_missing", "migration_missing"]);
+    assert_eq!(e.approvals[0].head, old);
+
+    let current = format!("| D-104 | name | GO #9 GO-HEAD {}; MIGRATION 28 |", e.head);
+    e.approvals = super::super::go_collect_cli::approvals(&current, &e.observed, &aliases).unwrap();
+    assert!(codes(&e).is_empty());
+}
+
+/// A historical commit mapping can carry a manual GO but cannot rebind a computed proof.
+#[cfg(unix)]
+#[test]
+fn computed_go_requires_the_literal_observed_head() {
+    let e = green();
+    let old = "a".repeat(40);
+    let aliases = crate::keeper_commit_map::Aliases::from_pairs([(&old, &e.head)]).unwrap();
+    let manifest = "f".repeat(64);
+    let row = |head: &str| {
+        format!(
+            "| D-100 | name | GO #9 GO-HEAD {head} GO-REPOSITORY {} GO-BASE {} GO-TREE {} GO-MANIFEST {manifest} CI-RUN 5 CI-ATTEMPT 2 |",
+            e.repo, e.base, e.tree,
+        )
+    };
+    assert!(
+        super::super::go_collect_cli::approvals(&row(&old), &e.observed, &aliases)
+            .unwrap()
+            .is_empty()
+    );
+    let found =
+        super::super::go_collect_cli::approvals(&row(&e.head), &e.observed, &aliases).unwrap();
+    assert_eq!(found.len(), 1);
+    assert!(found[0].computed.is_some());
 }

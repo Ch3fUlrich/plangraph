@@ -1,5 +1,9 @@
 //! Git under protected inputs: no user, system or repository configuration, fixed merge settings,
 //! attributes only from a recorded file. Every merge of a train and every replay goes through here.
+use pg_worker_core::{
+    work_copies::{Disposable, Owner},
+    work_disks::CheckoutKind,
+};
 use std::path::Path;
 use std::process::{Command, Output};
 
@@ -259,36 +263,57 @@ pub(super) fn merge_with(
 /// A detached checkout of `commit` in a private shared clone, so the repository's own `info/attributes`
 /// and local configuration cannot reach a merge. Objects made here are fetched back with `adopt`.
 pub struct Checkout {
-    pub dir: tempfile::TempDir,
+    pub(super) dir: Disposable,
     repo: std::path::PathBuf,
 }
 
 impl Checkout {
     pub fn new(repo: &Path, commit: &str) -> Result<Checkout, String> {
-        let dir = tempfile::tempdir().map_err(|e| e.to_string())?;
-        let target = dir.path().to_string_lossy().into_owned();
         // The clone runs inside the scratch directory: a relative repository path would no longer resolve there.
         let source = std::path::absolute(repo)
             .map_err(|e| format!("repository path {}: {e}", repo.display()))?
             .to_string_lossy()
             .into_owned();
         // System attributes would change what the checkout converts; the clone and the checkout read none.
-        let step = |args: &[&str]| -> Result<(), String> {
-            let o = command(dir.path(), None)
+        let step = |dir: &Path, args: &[&str]| -> std::io::Result<()> {
+            let o = command(dir, None)
                 .env("GIT_ATTR_NOSYSTEM", "1")
                 .args(args)
-                .output()
-                .map_err(|e| format!("git {args:?}: {e}"))?;
+                .output()?;
             if o.status.success() {
                 return Ok(());
             }
-            Err(format!(
+            Err(std::io::Error::other(format!(
                 "git {args:?} failed: {}",
                 String::from_utf8_lossy(&o.stderr).trim()
-            ))
+            )))
         };
-        step(&["clone", "-q", "--shared", "--no-checkout", &source, &target])?;
-        step(&["checkout", "-q", "--detach", commit])?;
+        let dir = Disposable::create(
+            repo,
+            Owner {
+                kind: CheckoutKind::Trains,
+                run_id: None,
+                item_keys: &[],
+            },
+            "train-",
+            |dir| {
+                let target = dir.to_string_lossy();
+                step(
+                    dir,
+                    &[
+                        "clone",
+                        "-q",
+                        "--shared",
+                        "--no-checkout",
+                        "--",
+                        &source,
+                        &target,
+                    ],
+                )?;
+                step(dir, &["checkout", "-q", "--detach", commit])
+            },
+        )
+        .map_err(|error| error.to_string())?;
         Ok(Checkout {
             dir,
             repo: repo.to_owned(),

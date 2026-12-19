@@ -178,41 +178,6 @@ def validate_op(op):
                 raise BatchError("edit: depends_on takes only add/remove lists of keys")
         else:
             raise BatchError("edit: depends_on takes only add/remove lists of keys")
-def _validate_definition_text(op):
-    """Run Keeper text checks that need only the submitted definition."""
-    # The tool also runs straight from a checkout, outside an installed Keeper.
-    source_dir = os.path.abspath(os.path.join(os.path.dirname(os.path.realpath(__file__)),
-                                             os.pardir, "src"))
-    if sys.path[:1] != [source_dir]:
-        sys.path.insert(0, source_dir)
-    from plangraph.keeper.errors import Refused
-    from plangraph.keeper.store_create import CreateMixin
-    from plangraph.keeper.store_input import InputMixin
-    from plangraph.keeper.store_tiers import (
-        check_named_review_model, check_seat_clause_tier, default_review_tier, validated_review_tier,
-    )
-
-    create = op["op"] == "create"
-    fields = op["item"] if create else op["fields"]
-    try:
-        for definition in fields if isinstance(fields, list) else [fields]:
-            key = f"{definition['project']}:{definition['id']}" if create else op["key"]
-            InputMixin._check_text(definition, key)
-            check_named_review_model(definition, key)
-            tier = definition.get("review_tier")
-            if create:
-                CreateMixin._folded_note(definition, key)
-                if tier is None:
-                    tier = default_review_tier(definition["project"], definition["id"],
-                                               definition.get("title"), definition.get("track"))
-            else:
-                InputMixin._criteria_amendment_fields(definition, key)
-            if tier is not None:
-                check_seat_clause_tier(definition.get("done_criteria"), validated_review_tier(tier))
-    except Refused as exc:
-        raise BatchError(str(exc)) from None
-
-
 def build_request(op, source, digest):
     name = op["op"]
     if name == "create":
@@ -278,6 +243,7 @@ def main(argv=None, out=None, err=None):
     args_in = list(sys.argv[1:] if argv is None else argv)
     out = out or sys.stdout
     err = err or sys.stderr
+    if any(arg.startswith("--d") and "--dry-run".startswith(arg) for arg in (args_in[:args_in.index("--")] if "--" in args_in else args_in)): return (out.write((report := __import__("subprocess").run([*entry, "apply-batch-dry-run", *args_in], text=True, capture_output=True, env={**os.environ, "PLANGRAPH_BATCH_DEFAULT_CHECKOUT": checkout, "PYTHONPATH": os.pathsep.join(path for path in sys.path if os.path.basename(path) in ("site-packages", "dist-packages"))})).stdout), err.write(report.stderr), report.returncode)[-1] if (checkout := os.path.dirname(os.path.dirname(os.path.realpath(__file__)))) and (entry := [binary] if (binary := __import__("shutil").which("plangraph")) else [cargo, "run", "--locked", "--quiet", "--manifest-path", os.path.join(checkout, "rust/Cargo.toml"), "-p", "plangraph-cli", "--bin", "plangraph", "--"] if os.path.isfile(os.path.join(checkout, "rust/Cargo.toml")) and (cargo := __import__("shutil").which("cargo")) else []) else (err.write("error: batch dry run requires plangraph on PATH or Cargo in a source checkout\n"), 2)[-1]
     parser = argparse.ArgumentParser(add_help=False)
     parser.add_argument("batch_file", nargs="?")
     parser.add_argument("--url", default=None)
@@ -423,8 +389,6 @@ def main(argv=None, out=None, err=None):
             verb = op.get("op") if isinstance(op, dict) else "?"
             try:
                 validate_op(op)
-                if opts.dry_run and not opts.preview and name in ("create", "edit"):
-                    _validate_definition_text(op)
                 # Also ensure the request body is JSON-encodable
                 verb, body = build_request(op, source, digest)
                 json.dumps(body, allow_nan=False)
@@ -444,29 +408,10 @@ def main(argv=None, out=None, err=None):
         criteria_preview = opts.dry_run and any(
             op["op"] == "edit" and "done_criteria" in op["fields"] for op in ops[start - 1:])
         preview = opts.preview or criteria_preview
-        if preview and opts.per_op:
-            line("error: criteria dry runs need the atomic mode (drop --per-op)", refusal=True)
-            return _done(2)
         submitted_count = total - start + 1
         if not opts.per_op and submitted_count > ATOMIC_SPLIT_SIZE:
             line(f"warning: {submitted_count} operations may exceed the proxy deadline; "
                  f"use ordered, dependency-closed batches of at most {ATOMIC_SPLIT_SIZE} operations")
-        if opts.dry_run and not preview:
-            for n, op in enumerate(ops, 1):
-                if n < start:
-                    continue
-                name = op.get("op") if isinstance(op, dict) else "?"
-                key = op_key(op) if isinstance(op, dict) else "-"
-                line(f"plan {n} {op.get('op')} {key}")
-                if (name == "edit" and isinstance(op.get("fields"), dict)
-                        and isinstance(op["fields"].get("depends_on"), list)):
-                    line(f"note {n} edit {key}: depends_on list REPLACES the whole list (use {{add: [...], remove: [...]}} to keep others)")
-            counts = Counter(op.get("op") for op in ops[start - 1:]
-                             if isinstance(op, dict))
-            line("dry run: " + (", ".join(f"{name} {counts[name]}"
-                                          for name in sorted(counts))
-                                 or "no ops") + " (no calls made)")
-            return _done(0)
         atomic_body = atomic.payload(ops, start, source, digest, base_seq, preview,
                                     name=data["batch"])
         identity = transport.operation_identity(data["principal"], "apply_ops", atomic_body, digest, f"slice {start}-{total}")
@@ -523,7 +468,6 @@ def main(argv=None, out=None, err=None):
             code, report = atomic.send(session, ops, start, source, digest,
                                        (ApiError, BatchError), op_key,
                                        base_seq=base_seq,
-                                       dry_run=preview,
                                        batch_label=data.get("batch"),
                                        identity=identity, submitted=submitted)
         except Exception as exc:
@@ -535,9 +479,6 @@ def main(argv=None, out=None, err=None):
         # refusal_lines()/send() put the error first, so index 0 is the refusal.
         for i, text in enumerate(report):
             line(text, refusal=bool(code and i == 0))
-        if preview and not code:
-            line("preview: nothing applied (dry run on the keeper)")
-            return _done(code)
         if code:
             return _done(code)
     for n, op in enumerate(ops, 1):

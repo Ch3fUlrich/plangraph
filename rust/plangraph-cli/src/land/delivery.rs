@@ -10,6 +10,11 @@ struct FrozenParts {
     heads: Vec<String>,
 }
 
+/// Read the originally reviewed part IDs for one frozen train.
+pub(super) fn source_heads(repo: &Path, head: &str) -> Result<Option<Vec<String>>, String> {
+    Ok(read(&directory(repo)?.join(format!("{head}.json")))?.map(|row| row.heads))
+}
+
 /// Archive the verified part heads independently of their live pull request refs.
 pub(super) fn record(repo: &Path, manifest: &Manifest) -> Result<(), String> {
     let folder = directory(repo)?;

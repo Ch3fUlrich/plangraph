@@ -98,6 +98,22 @@ fn parse(bytes: &[u8]) -> Result<LaunchSpec, ToolError> {
     }
     Ok(spec)
 }
+
+/// Resolve exclusions for paired seat allocation through the launch writer preparation.
+pub(crate) fn review_writers(
+    state: &Path,
+    args: &crate::placement::Args,
+) -> Result<Value, ToolError> {
+    let request = serde_json::json!({
+        "role": "review",
+        "card": args["card"],
+        "review_of": args.get("review_of"),
+        "writer_families": args.get("writer_families").cloned().unwrap_or_else(|| serde_json::json!([])),
+    });
+    prepare_writers(state, &request, &crate::prompt::repos())
+        .map(|prepared| prepared["writer_families"].clone())
+}
+
 /// Tell launch adapters that Rust owns inline rendering for pinned review parts.
 fn defer_inline_rendering(request: &mut Value) -> Result<(), ToolError> {
     let reference = &request["card"]["diff_ref"];

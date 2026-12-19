@@ -8,20 +8,38 @@ use crate::ci_watch::{
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
 
-/// Omit a part and its stack when the available evidence identifies one owner for every failure.
+type AttributedSelection = (BTreeSet<u64>, Vec<PartIn>);
+
+/// Omit each implicated stack when the available evidence identifies one owner per failure.
 pub(super) fn attribute(
     repo: &Path,
     manifest: &Manifest,
     tests: &BTreeSet<String>,
     part_failures: &BTreeMap<String, BTreeSet<u64>>,
-) -> Result<Option<(u64, Vec<PartIn>)>, String> {
+) -> Result<Option<AttributedSelection>, String> {
     let owners = build::part_path_owners(repo, manifest)?;
-    let mut matched = None;
+    let mut matched = BTreeSet::new();
+    let packages = std::cell::OnceCell::new();
     for test in tests {
-        let file_owner = test
-            .split("::")
-            .next()
-            .filter(|path| path.ends_with(".py"))
+        let pytest_path = test.split("::").next().filter(|path| path.ends_with(".py"));
+        let rust_path = crate::ci_watch::train_reds::rust_case(test).and_then(|case| {
+            let ("--test", target) = case.target? else {
+                return None;
+            };
+            let packages = packages.get_or_init(|| train_packages(repo, &manifest.train_sha));
+            let packages = packages.as_ref().ok()?;
+            let mut matching = packages
+                .iter()
+                .filter(|package| package.name == case.package);
+            let owner = matching.next()?;
+            if matching.next().is_some() {
+                return None;
+            }
+            let directory = owner.manifest.strip_suffix("/Cargo.toml")?;
+            Some(format!("{directory}/tests/{target}.rs"))
+        });
+        let file_owner = pytest_path
+            .or(rust_path.as_deref())
             .and_then(|path| owners.get(path.as_bytes()))
             .and_then(|candidates| match candidates.as_slice() {
                 [pr] => Some(*pr),
@@ -33,25 +51,50 @@ pub(super) fn attribute(
             return Ok(None);
         }
         let pr = *candidates.first().expect("a unique candidate");
-        if matched.replace(pr).is_some_and(|previous| previous != pr) {
+        if !manifest.parts.iter().any(|part| part.pr == pr) {
             return Ok(None);
         }
+        matched.insert(pr);
     }
-    let Some(pr) = matched else {
+    if matched.is_empty() {
         return Ok(None);
-    };
+    }
     let parts = selection(manifest);
-    let dropped: BTreeSet<_> = split::with_descendants(&parts, pr)
+    let dropped: BTreeSet<_> = matched
         .into_iter()
+        .flat_map(|pr| split::with_descendants(&parts, pr))
         .map(|part| part.pr)
         .collect();
-    Ok(Some((
-        pr,
-        parts
-            .into_iter()
-            .filter(|part| !dropped.contains(&part.pr))
-            .collect(),
-    )))
+    let remaining = parts
+        .into_iter()
+        .filter(|part| !dropped.contains(&part.pr))
+        .collect();
+    Ok(Some((dropped, remaining)))
+}
+
+/// Use the same Cargo package inventory as fast checks, pinned to the failed train.
+fn train_packages(
+    repo: &Path,
+    head: &str,
+) -> Result<Vec<crate::fast_check_packages::Package>, String> {
+    let paths = git::bytes(
+        repo,
+        &["ls-tree", "-rz", "--name-only", head, "--", "rust/"],
+    )?;
+    let paths = paths
+        .split(|byte| *byte == 0)
+        .filter(|path| {
+            path.ends_with(b"/Cargo.toml")
+                && !path
+                    .split(|byte| *byte == b'/')
+                    .any(|part| part == b"target")
+        })
+        .map(|path| String::from_utf8(path.to_vec()).map_err(|error| error.to_string()))
+        .collect::<Result<Vec<_>, _>>()?;
+    crate::fast_check_packages::packages_from(paths, &[], true, false, |path| {
+        let blob = git::bytes(repo, &["show", &format!("{head}:{path}")])?;
+        String::from_utf8(blob).map_err(|error| error.to_string())
+    })
 }
 
 /// Project the frozen READY bindings of the included parts.
@@ -60,7 +103,7 @@ fn selection(manifest: &Manifest) -> Vec<PartIn> {
 }
 
 /// Read the exact attempt's failed jobs with the same test parser as CI Watch.
-fn attempt_tests(
+pub(super) fn attempt_tests(
     gh: &mut impl Github,
     manifest: &Manifest,
     run: u64,
@@ -91,7 +134,21 @@ fn attempt_tests(
         if log.contains("[log truncated") {
             return Ok(BTreeSet::new());
         }
-        tests.extend(logs::failures(&log).into_keys());
+        let named = logs::named_failures(&log);
+        if named.is_empty() {
+            return Ok(BTreeSet::new());
+        }
+        let has_rust_targets = named
+            .iter()
+            .any(|test| crate::ci_watch::train_reds::rust_case(test).is_some());
+        tests.extend(named.into_iter().filter(|test| {
+            !has_rust_targets
+                || crate::ci_watch::train_reds::rust_case(test).is_some()
+                || test
+                    .split("::")
+                    .next()
+                    .is_some_and(|path| path.ends_with(".py"))
+        }));
     }
     Ok(tests)
 }
@@ -146,14 +203,19 @@ pub(super) fn run(home: &Path, flags: &BTreeMap<String, String>) -> Result<Vec<S
         .map(|part| (part.pr, part.head.as_str()))
         .collect();
     let part_failures = open_heads::part_failure_owners(home, &gh.repo, &heads)?;
-    let Some((pr, remaining)) = attribute(repo, &manifest, &tests, &part_failures)? else {
+    let Some((dropped, remaining)) = attribute(repo, &manifest, &tests, &part_failures)? else {
         return Ok(vec![format!(
             "{candidate}: missing unique test ownership in part CI evidence or frozen test-file diffs"
         )]);
     };
+    let dropped = dropped
+        .iter()
+        .map(|pr| format!("#{pr}"))
+        .collect::<Vec<_>>()
+        .join(", ");
     if remaining.is_empty() {
         return Ok(vec![format!(
-            "{candidate}: part #{pr}; no independent parts remain to rebuild"
+            "{candidate}: evicted {dropped}; no independent parts remain to rebuild"
         )]);
     }
     let parts_file = need("parts")?;
@@ -190,144 +252,11 @@ pub(super) fn run(home: &Path, flags: &BTreeMap<String, String>) -> Result<Vec<S
     file.persist_noclobber(path)
         .map_err(|error| format!("cannot publish rebuild parts file: {error}"))?;
     Ok(vec![
-        format!("{candidate}: failing test attributed to part #{pr}"),
+        format!("{candidate}: evicted {dropped} after failure attribution"),
         command.join(" "),
     ])
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-    use crate::land::build_tests::{part, Fx};
-    use serde_json::{json, Value};
-
-    struct Forge {
-        row: Value,
-        jobs_read: bool,
-    }
-
-    impl Github for Forge {
-        fn value(&mut self, endpoint: &str) -> Result<Value, String> {
-            assert_eq!(endpoint, "actions/runs/7/attempts/2");
-            Ok(self.row.clone())
-        }
-
-        fn pages(&mut self, endpoint: &str, field: Option<&str>) -> Result<Vec<Value>, String> {
-            assert_eq!(endpoint, "actions/runs/7/attempts/2/jobs?per_page=100");
-            assert_eq!(field, Some("jobs"));
-            self.jobs_read = true;
-            Ok(vec![
-                json!({"id": 40, "name": "pytest", "conclusion": "failure"}),
-                json!({"id": 41, "name": "ci-gate", "conclusion": "failure"}),
-            ])
-        }
-
-        fn page(&mut self, _: &str, _: Option<&str>) -> Result<Vec<Value>, String> {
-            unreachable!("only an exact attempt is queried")
-        }
-
-        fn log(&mut self, job: u64) -> Result<String, String> {
-            assert_eq!(job, 40);
-            Ok("FAILED test_case.py::test_first - AssertionError".into())
-        }
-
-        fn rerun(&mut self, _: u64) -> Result<(), String> {
-            unreachable!("attribution is read-only")
-        }
-    }
-
-    #[test]
-    fn reads_failed_jobs_only_for_the_red_attempt_on_the_frozen_head() {
-        let repo = Fx::new();
-        let head = repo.commit(&repo.base(), "test_case.py", "pass\n");
-        let manifest = build::build(&repo.input(vec![part(1, &head, None)], "", None))
-            .unwrap()
-            .manifest
-            .unwrap();
-        let row = json!({
-            "id": 7, "run_attempt": 2, "head_sha": manifest.train_sha,
-            "path": super::super::go_verify::WORKFLOW_PATH, "status": "completed", "conclusion": "failure"
-        });
-        for (field, value) in [
-            ("run_attempt", json!(1)),
-            ("head_sha", json!(head)),
-            ("conclusion", json!("success")),
-            ("path", json!(".github/workflows/unrelated.yml")),
-        ] {
-            let mut forge = Forge {
-                row: row.clone(),
-                jobs_read: false,
-            };
-            forge.row[field] = value;
-            assert!(attempt_tests(&mut forge, &manifest, 7, 2).is_err());
-            assert!(!forge.jobs_read);
-        }
-        let mut forge = Forge {
-            row,
-            jobs_read: false,
-        };
-        let tests = attempt_tests(&mut forge, &manifest, 7, 2).unwrap();
-        assert_eq!(tests, BTreeSet::from(["test_case.py::test_first".into()]));
-    }
-
-    #[test]
-    fn red_train_attributes_only_an_exclusive_test_and_omits_its_stack() {
-        let fx = Fx::new();
-        let base = fx.base();
-        let root = fx.commit(&base, "test_root.py", "root\n");
-        let root = fx.commit(&root, "test_shared.py", "root\n");
-        let child = fx.commit(&root, "test_child.py", "child\n");
-        let child = fx.commit(&child, "test_shared.py", "child\n");
-        let independent = fx.commit(&base, "test_other.py", "other\n");
-        let parts = vec![
-            part(1, &root, None),
-            part(2, &child, Some((1, &root))),
-            part(3, &independent, None),
-        ];
-        let mut manifest = build::build(&fx.input(parts, "", None))
-            .unwrap()
-            .manifest
-            .unwrap();
-        let retained = manifest.parts.iter_mut().find(|part| part.pr == 3).unwrap();
-        retained.own_base = Some(base.clone());
-        let attribute = |ids: &[&str]| {
-            let tests = ids.iter().map(|id| id.to_string()).collect::<BTreeSet<_>>();
-            attribute(fx.path(), &manifest, &tests, &BTreeMap::new()).unwrap()
-        };
-        let (pr, rest) = attribute(&["test_root.py::test_a"]).unwrap();
-        assert_eq!(pr, 1);
-        assert_eq!(rest.iter().map(|part| part.pr).collect::<Vec<_>>(), [3]);
-        assert_eq!(rest[0].own_base.as_deref(), Some(base.as_str()));
-        assert!(attribute(&["test_unknown.py::test_a"]).is_none());
-        assert!(attribute(&["test_shared.py::test_a"]).is_none());
-        assert!(attribute(&["test_root.py::test_a", "test_other.py::test_b"]).is_none());
-    }
-
-    #[test]
-    fn exact_part_ci_can_attribute_an_unchanged_test_but_conflicts_are_ambiguous() {
-        let fx = Fx::new();
-        let base = fx.base();
-        let left = fx.commit(&base, "left.txt", "left\n");
-        let right = fx.commit(&base, "test_right.py", "right\n");
-        let parts = vec![part(1, &left, None), part(2, &right, None)];
-        let manifest = build::build(&fx.input(parts, "", None))
-            .unwrap()
-            .manifest
-            .unwrap();
-        let unchanged = "test_existing.py::test_regression".to_owned();
-        let right_test = "test_right.py::test_regression".to_owned();
-        let evidence = BTreeMap::from([
-            (unchanged.clone(), BTreeSet::from([1])),
-            (right_test.clone(), BTreeSet::from([1])),
-        ]);
-        let attribute_one =
-            |test| attribute(fx.path(), &manifest, &BTreeSet::from([test]), &evidence).unwrap();
-        let (owner, remaining) = attribute_one(unchanged).unwrap();
-        assert_eq!(owner, 1);
-        assert_eq!(
-            remaining.iter().map(|part| part.pr).collect::<Vec<_>>(),
-            [2]
-        );
-        assert!(attribute_one(right_test).is_none());
-    }
-}
+#[path = "failure_attribution_tests.rs"]
+mod tests;

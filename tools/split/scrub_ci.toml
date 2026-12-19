@@ -1255,3 +1255,15 @@ path = "rust/pg-spawnd/tests/ci_merge_policy/full_tier.rs"
 rule = "credential-shape"
 value_sha256 = "fc7ceece90806fc44205bada71538a00138507f68ef261ceb60b5958f480a005"
 why = "CI passes the PostgreSQL DSN by variable reference (export ...=\"$PG_DSN\"); no value is in the text"
+
+[[scrub.allow_value]]
+path = "rust/plangraph-cli/tests/pre_push_open_pr/preflight_context.rs"
+rule = "credential-shape"
+value_sha256 = "465a98400b4da623434de213b7470237182730f949f73d5d94f284ceae42380a"
+why = "Checkout-relative preflight script path in the interpreter fixture's argument comparison"
+
+[[scrub.allow_value]]
+path = "rust/plangraph-cli/tests/pre_push_open_pr/preflight_context.rs"
+rule = "credential-shape"
+value_sha256 = "5d84f9eb822a81c77ec967cb9854701eddbc6b4b9be4611ab141755865fc0eb1"
+why = "Checkout-relative file-size checker path in the interpreter fixture's content assertion"

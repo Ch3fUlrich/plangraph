@@ -209,30 +209,6 @@ def test_a_train_push_that_is_not_exactly_the_manifest_is_refused(repo, tmp_path
     assert "train" in res.stderr
 
 
-def test_a_train_push_is_not_judged_by_the_open_pull_request_parent_check(repo, monkeypatch):
-    import subprocess
-    hook = runpy.run_path(str(HOOK))
-    seen = []
-
-    class Recording:
-        TimeoutExpired = subprocess.TimeoutExpired
-        CalledProcessError = subprocess.CalledProcessError
-
-        @staticmethod
-        def run(command, **kwargs):
-            seen.append(command)
-            return subprocess.run(command, **kwargs)
-
-    monkeypatch.setitem(hook["commit_gate"].__globals__, "subprocess", Recording)
-    r, base = repo
-    monkeypatch.chdir(r)
-    assert hook["commit_gate"](base, open_prs=False) == 0
-    assert not any(command[0] == "gh" for command in seen)
-    seen.clear()
-    hook["commit_gate"](base)   # a lane push still asks about open pull requests
-    assert any(command[0] == "gh" for command in seen)
-
-
 @pytest.mark.parametrize("ref", ["lane/x", "land/train-20261121-3"])
 @pytest.mark.usefixtures("train_validator_on_path")
 def test_scrub_still_refuses_on_both_paths(repo, tmp_path, ref):
@@ -454,15 +430,6 @@ def test_lane_push_without_its_receipt_ref_or_with_a_red_one_is_refused(repo, tm
     red_env, _ = stub_plangraph(tmp_path, green=False)
     res = run_hook(r, lane_push(r, head), red_env)
     assert res.returncode == 1
-
-
-def test_the_old_unstamped_flag_no_longer_bypasses_the_receipt(repo, tmp_path):
-    r, _ = repo
-    head = commit_file(r, "app/lane.txt", "clean\n")
-    env, _ = stub_plangraph(tmp_path, green=False)
-    res = run_hook(r, [lane_line(head)], {**env, "PG_LANE_PUSH_UNSTAMPED": "1"})
-    assert res.returncode == 1
-    assert "no green fast-checks receipt" in res.stderr
 
 
 @pytest.mark.usefixtures("train_validator_on_path")

@@ -128,6 +128,68 @@ pub struct Review {
     pub review: String,
 }
 
+/// Why review routing stopped before a verdict could be attributed to the head.
+#[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ReviewRouteCause {
+    pub kind: ReviewRouteKind,
+    pub stage: ReviewRouteStage,
+    pub reason: String,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub reasons: Vec<serde_json::Value>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reset_at: Option<serde_json::Number>,
+}
+
+impl ReviewRouteCause {
+    /// Construct a cause for a stage that has no eligible review to report.
+    pub fn new(kind: ReviewRouteKind, stage: ReviewRouteStage, reason: &str) -> Self {
+        Self {
+            kind,
+            stage,
+            reason: reason.into(),
+            reasons: Vec::new(),
+            reset_at: None,
+        }
+    }
+
+    /// Check the stable reason and require structured reset evidence for quota.
+    pub fn valid(&self) -> bool {
+        !self.reason.is_empty()
+            && self.reason.len() <= 100
+            && self
+                .reason
+                .bytes()
+                .all(|byte| byte.is_ascii_lowercase() || byte == b'_')
+            && match self.kind {
+                ReviewRouteKind::Quota => self
+                    .reset_at
+                    .as_ref()
+                    .and_then(serde_json::Number::as_f64)
+                    .is_some_and(|reset| reset > 0.0),
+                _ => self.reset_at.is_none(),
+            }
+    }
+}
+
+/// Classification from a trusted routing or placement result.
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ReviewRouteKind {
+    Policy,
+    Quota,
+    RoutingInfrastructure,
+}
+
+/// Where the routing outcome was produced.
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ReviewRouteStage {
+    RoutePreview,
+    SplitDispatch,
+    SeatLaunch,
+}
+
 #[derive(Clone, Copy, Debug, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum Verdict {

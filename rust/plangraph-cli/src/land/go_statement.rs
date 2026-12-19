@@ -3,6 +3,7 @@
 //! Both readers (this one and `merge_batch_land.require_migration_go`) take the same grammar: the
 //! statement names one pull request and one full `GO-HEAD`, and its `;`-separated fields after the first
 //! hold exactly one `MIGRATION <version>`, written as the plain decimal number and nothing else.
+use crate::keeper_commit_map::Aliases;
 use regex::Regex;
 use std::{
     io::{self, Read, Write},
@@ -11,6 +12,11 @@ use std::{
 
 /// Extract the single GO from a decision cell, including dated and numbered rulings.
 pub(super) fn statement(cell: &str) -> Option<&str> {
+    ruling(cell).1
+}
+
+/// Return the accepted timestamp prefix and selected GO ruling.
+pub(super) fn ruling(cell: &str) -> (Option<&str>, Option<&str>) {
     static DATE: LazyLock<Regex> = LazyLock::new(|| {
         Regex::new(r"^\(~?(?:[01][0-9]|2[0-3]):[0-5][0-9x]Z(?:, date -u)?\)\s+").unwrap()
     });
@@ -20,12 +26,14 @@ pub(super) fn statement(cell: &str) -> Option<&str> {
         text.strip_prefix("GO")
             .is_some_and(|rest| rest.chars().next().is_none_or(char::is_whitespace))
     };
-    let text = DATE.find(cell).map_or(cell, |prefix| &cell[prefix.end()..]);
+    let (prefix, text) = DATE.find(cell).map_or((None, cell), |prefix| {
+        (Some(prefix.as_str().trim_end()), &cell[prefix.end()..])
+    });
     if go(text) {
-        return Some(text);
+        return (prefix, Some(text));
     }
     if !RULINGS.is_match(text) {
-        return None;
+        return (prefix, None);
     }
     let marks: Vec<_> = RULING
         .find_iter(text)
@@ -45,21 +53,26 @@ pub(super) fn statement(cell: &str) -> Option<&str> {
         let statement = text[mark.end()..end].trim();
         go(statement).then_some(statement)
     });
-    let statement = statements.next()?;
-    statements.next().is_none().then_some(statement)
+    let selected = statements.next();
+    (prefix, selected.filter(|_| statements.next().is_none()))
 }
 
-/// Read one UTF-8 decision cell on stdin and emit a JSON string or null.
+/// Read a UTF-8 decision cell or decisions document on stdin and emit JSON.
 pub fn run_cli(args: &[String]) -> i32 {
-    if !args.is_empty() && args != ["--json"] {
-        eprintln!("usage: plangraph go-statement [--json] < decision-cell");
+    let document = args == ["--document"];
+    if !document && !args.is_empty() && args != ["--json"] {
+        eprintln!("usage: plangraph go-statement [--json | --document] < stdin");
         return 2;
     }
     let result = (|| -> Result<(), Box<dyn std::error::Error>> {
         let mut cell = String::new();
         io::stdin().lock().read_to_string(&mut cell)?;
         let mut output = io::stdout().lock();
-        serde_json::to_writer(&mut output, &statement(&cell))?;
+        if document {
+            serde_json::to_writer(&mut output, &super::go_document::rows(&cell))?;
+        } else {
+            serde_json::to_writer(&mut output, &statement(&cell))?;
+        }
         writeln!(output)?;
         Ok(())
     })();
@@ -74,22 +87,37 @@ pub fn run_cli(args: &[String]) -> i32 {
 /// the keeper's GO binding reads it; `None` when it names no PR or not exactly one full head.
 pub fn binding(statement: &str, repo: &str) -> Option<(u64, String)> {
     let project = repo.rsplit('/').next().unwrap_or(repo);
-    let named = [repo, project].into_iter().find_map(|name| {
-        let pattern = format!(
-            r"^GO\s+(?:{}\s+PR\s+(?:#|`#)?|(?:`#|#))([0-9]+)`?(?:$|[\s,;:.])",
-            regex::escape(name)
-        );
-        let found = Regex::new(&pattern).ok()?.captures(statement)?;
-        let end = found.get(0)?.end();
-        statement[..end]
-            .matches('`')
-            .count()
-            .is_multiple_of(2)
-            .then(|| found[1].parse::<u64>().ok())?
-    })?;
-    let token = Regex::new(r"GO-HEAD\s+`?([0-9a-fA-F]{40})").ok()?;
+    let (owner, pr) = pull_request(statement)?;
+    if owner.is_some_and(|name| name != repo && name != project) {
+        return None;
+    }
+    Some((pr, full_head(statement)?))
+}
+
+/// Extract a leading PR number and its optional repository qualifier.
+pub(super) fn pull_request(statement: &str) -> Option<(Option<&str>, u64)> {
+    static PR: LazyLock<Regex> = LazyLock::new(|| {
+        Regex::new(r"^GO\s+(?:([^\s#`]\S*)\s+PR\s+(?:#|`#)?|(?:`#|#))([0-9]+)`?(?:$|[\s,;:.])")
+            .unwrap()
+    });
+    let found = PR.captures(statement)?;
+    let end = found.get(2)?.end();
+    let end = end + usize::from(statement[end..].starts_with('`'));
+    if !statement[..end].matches('`').count().is_multiple_of(2) {
+        return None;
+    }
+    Some((
+        found.get(1).map(|name| name.as_str()),
+        found[2].parse().ok()?,
+    ))
+}
+
+/// Extract the unique full GO-HEAD, independently of the PR syntax.
+pub(super) fn full_head(statement: &str) -> Option<String> {
+    static TOKEN: LazyLock<Regex> =
+        LazyLock::new(|| Regex::new(r"GO-HEAD\s+`?([0-9a-fA-F]{40})").unwrap());
     let word = |c: char| c.is_alphanumeric() || c == '_';
-    let heads: Vec<String> = token
+    let mut heads = TOKEN
         .captures_iter(statement)
         .filter(|c| {
             let (all, hex) = (c.get(0).unwrap(), c.get(1).unwrap());
@@ -97,12 +125,9 @@ pub fn binding(statement: &str, repo: &str) -> Option<(u64, String)> {
             let after = statement[hex.end()..].chars().next();
             !before.is_some_and(|b| word(b) || b == '-') && !after.is_some_and(word)
         })
-        .map(|c| c[1].to_lowercase())
-        .collect();
-    match heads.as_slice() {
-        [head] => Some((named, head.clone())),
-        _ => None,
-    }
+        .map(|c| c[1].to_lowercase());
+    let head = heads.next()?;
+    heads.next().is_none().then_some(head)
 }
 
 /// The version of the one `MIGRATION <version>` field after the first `;` of `statement`; `None` when there
@@ -133,16 +158,18 @@ pub fn migration_field(statement: &str) -> Result<Option<u32>, String> {
     }
 }
 
-/// The migration of the GO row of this exact pull request and head: an error when the statement is bound to
-/// another pull request or head, so a row for another head never supplies evidence for this one.
+/// Extract the migration for this pull request and canonical head.
 pub fn migration_for(
     statement: &str,
     repo: &str,
     pr: u64,
     head: &str,
+    aliases: &Aliases,
 ) -> Result<Option<u32>, String> {
     match binding(statement, repo) {
-        Some((n, h)) if n == pr && h == head.to_lowercase() => migration_field(statement),
+        Some((n, h)) if n == pr && aliases.same(&h, &head.to_ascii_lowercase()) => {
+            migration_field(statement)
+        }
         Some((n, h)) => Err(format!(
             "the GO statement is for #{n} at {h}, not #{pr} at {head}"
         )),

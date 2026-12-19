@@ -193,6 +193,13 @@ recorded observation time. `--db` selects an explicit read-only snapshot store.
 
 The recorded-health and review-route Rust fixtures run the routing policy
 from the checkout's Cargo build, using `PLANGRAPH_BIN` in the Python subprocess.
+The compatibility launch fixture also calls the installed `pg-spawnd
+review-effort-record --compat` helper through context-pack annotation. It checks
+that a valid decision travels with the requested effort and that a failed
+projection records `review_effort_missing` with its reason. The subprocess
+exchanges JSON in UTF-8 regardless of the launcher's locale.
+The fixture publishes the checkout-built helper atomically in a temporary
+installation directory and exercises installed-helper lookup on Unix and Windows.
 
 A leg reads its provider state under the gateway provider slug of its model prefix: the catalog row's `omniroute_id` (`catalog_seed.omniroute_provider_id`; `mimo` is `xiaomi-mimo`), the value OmniRoute puts in the `provider` field of its provider list and call log. A slug missing from a nonempty snapshot is `down` / `unreachable` with `evidence.looked_up_provider` naming the slug; a `stale`, rate-limited or inactive row of that slug gives `unknown` / `stale`, `limited` or `down` / `provider_inactive`, and a healthy row under the local prefix never answers for it. The call-log reader maps the slug back through the same row (`catalog_seed.local_provider_id`), for the `provider` field of a bare model and for the prefix of a qualified one; a slug two catalog rows claim attests no model. This guarantee covers readers that go through `LegAdapter`: a `stale` row is recorded provider health, so routing skips the leg as `stale` and native launch (`launch_spec.build`) refuses it as `leg_unavailable` before launch preparation; snapshot read errors still fall back to the local store in `leg_state_flag.default_reader` and `service_plan`.
 

@@ -1,6 +1,7 @@
 //! Publish executable test fixtures atomically and retry transient busy execs.
 
 use std::io::{self, Write};
+#[cfg(unix)]
 use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command};
@@ -18,6 +19,7 @@ pub fn write_executable(path: impl AsRef<Path>, body: impl AsRef<[u8]>) {
 }
 
 /// Publish an executable fixture readable and runnable by its owner only.
+#[cfg(unix)]
 pub fn write_private_executable(path: impl AsRef<Path>, body: impl AsRef<[u8]>) {
     publish(path.as_ref(), body.as_ref(), 0o700);
 }
@@ -50,13 +52,17 @@ pub fn spawn(command: &mut Command) -> io::Result<Child> {
     crate::stall::spawn_retrying(command)
 }
 
+/// Publish the complete fixture and set its mode on platforms with Unix permissions.
 fn publish(path: &Path, body: &[u8], mode: u32) {
     let (mut file, temporary) = tempfile::NamedTempFile::new_in(path.parent().unwrap())
         .unwrap()
         .into_parts();
     file.write_all(body).unwrap();
+    #[cfg(unix)]
     file.set_permissions(std::fs::Permissions::from_mode(mode))
         .unwrap();
+    #[cfg(not(unix))]
+    let _ = mode;
     file.sync_all().unwrap();
     drop(file);
     temporary.persist(path).unwrap();

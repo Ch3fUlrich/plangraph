@@ -10,8 +10,9 @@ use std::os::unix::fs::OpenOptionsExt;
 use std::path::{Path, PathBuf};
 use std::process::{Output, Stdio};
 
+/// Resolve the source checkout even when nextest runs a relocated archive.
 fn source() -> PathBuf {
-    Path::new(env!("CARGO_MANIFEST_DIR")).join("../..")
+    test_python::cargo_manifest::manifest_dir().join("../..")
 }
 
 // Fixture files belong to the temporary repository, not the source checkout.
@@ -67,8 +68,28 @@ fn declare_source_limit(root: &Path) {
     .unwrap();
 }
 
-/// Run the real hook with the policy binary built by this test target.
+/// Run the real hook with Cargo's policy binary and the linked open-PR checker.
 fn hook(root: &Path, heads: &[&str], preflight: bool) -> Output {
+    let bin = tempfile::tempdir().unwrap();
+    pg_worker_core::executable_test_support::write_ready_script(
+        bin.path(),
+        "plangraph",
+        r#"#!/bin/sh
+[ "$#" -eq 5 ] && [ "$1" = pre-push-open-pr ] || exit 2
+PG_PUSH_REF="$2" PG_PUSH_OLD="$3" PG_PUSH_BASE="$4" PG_PUSH_HEAD="$5" \
+    exec "$PG_PUSH_FIXTURE" --ignored --exact invoke_linked_open_pr_check --nocapture
+"#,
+    );
+    pg_worker_core::executable_test_support::write_ready_script(
+        bin.path(),
+        "gh",
+        "#!/bin/sh\nprintf '%s\\n' '[]'\n",
+    );
+    let inherited = std::env::var_os("PATH").unwrap_or_default();
+    let path = std::env::join_paths(
+        std::iter::once(bin.path().to_owned()).chain(std::env::split_paths(&inherited)),
+    )
+    .unwrap();
     let mut command = test_python::command();
     command
         .arg(source().join("tools/hooks/pre-push"))
@@ -76,14 +97,15 @@ fn hook(root: &Path, heads: &[&str], preflight: bool) -> Output {
         .current_dir(root)
         .env_clear()
         .env("PG_CHANGELOG_DOCS_BIN", env!("CARGO_BIN_EXE_pg-policy"))
-        .env("PATH", std::env::var_os("PATH").unwrap())
+        .env("PATH", path)
         .env("HOME", root)
         .env("GIT_DIR", fixture_path(root, ".git"))
         .env("GIT_WORK_TREE", root)
+        .env("PG_PUSH_FIXTURE", std::env::current_exe().unwrap())
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped());
-    // PREFLIGHT_SKIP is honoured only for refs/heads/phase/* (D-5843).
+    // Phase refs allow PREFLIGHT_SKIP in fixtures that only exercise the push gates.
     let target = if preflight {
         "refs/heads/topic"
     } else {
@@ -97,6 +119,18 @@ fn hook(root: &Path, heads: &[&str], preflight: bool) -> Output {
     }
     drop(stdin);
     child.wait_with_output().unwrap()
+}
+
+/// Expose the package's checker to the Python hook in the isolated fixture process.
+#[test]
+#[ignore = "entry point for the hook fixture"]
+fn invoke_linked_open_pr_check() {
+    if std::env::var_os("PG_PUSH_FIXTURE").is_none() {
+        return;
+    }
+    let args = ["PG_PUSH_REF", "PG_PUSH_OLD", "PG_PUSH_BASE", "PG_PUSH_HEAD"]
+        .map(|key| std::env::var(key).unwrap());
+    std::process::exit(pg_hook::pre_push::run(&args));
 }
 
 #[test]

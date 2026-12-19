@@ -131,7 +131,8 @@ pub(crate) fn assert_mode_eventually(path: &Path, expected: u32) {
     }
 }
 
-fn create_private_dir(path: &Path) -> std::io::Result<()> {
+/// Create a new directory with access restricted to its owner.
+pub(crate) fn create_private_dir(path: &Path) -> std::io::Result<()> {
     std::fs::DirBuilder::new().mode(0o700).create(path)
 }
 

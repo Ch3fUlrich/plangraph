@@ -64,6 +64,7 @@ pub(super) fn green() -> Evidence {
             pr: 9,
             head: HEAD.into(),
             migration: None,
+            computed: None,
         }],
         delta: Some(DeltaAcceptance {
             run_id: format!("run-{}", "ab".repeat(16)),
@@ -182,6 +183,21 @@ fn approval_and_delta_acceptance_are_bound_to_the_exact_head() {
     let mut e = green();
     e.delta.as_mut().unwrap().head = "c".repeat(40);
     assert_eq!(codes(&e), ["delta_unbound"]);
+}
+
+/// Candidate verification computes eligibility before an ordinary GO row exists.
+#[test]
+fn computed_go_candidates_still_need_migration_authorization() {
+    let mut e = green();
+    e.approvals.clear();
+    assert!(super::go_verify::verify_candidate(&e, &pins()).is_empty());
+    assert_eq!(codes(&e), ["approval_missing"]);
+    e.keeper_schema.head += 1;
+    let refusals = super::go_verify::verify_candidate(&e, &pins());
+    assert_eq!(
+        refusals.iter().map(|row| row.code).collect::<Vec<_>>(),
+        ["migration_missing"]
+    );
 }
 
 #[test]
@@ -403,24 +419,24 @@ fn verified_remerge_exports_go_evidence_for_its_exact_train() {
     assert!(codes(&e).is_empty());
 }
 
-/// The job `new-code-lang` also runs the commit-trailer and migration checks beside the suites (tests.yml), so
-/// the pinned matrix must refuse a run in which it failed or is missing, in every full tier.
+/// The policy job pinned by the protected base must pass in every full tier.
 #[test]
 fn a_failed_or_missing_job_that_hosts_the_early_policy_checks_is_refused_by_name() {
+    let pins = pins();
     let name = "New code is Rust";
     for tier in ["self", "hosted"] {
         let mut e = green();
         e.ci.tier = tier.into();
-        e.ci.jobs = jobs(&pins(), tier, 2);
+        e.ci.jobs = jobs(&pins, tier, 2);
         e.ci.jobs
             .iter_mut()
             .find(|j| j.name == name)
             .unwrap_or_else(|| panic!("{name} is not in tier {tier}"))
             .conclusion = Some("failure".into());
-        let r = verify(&e, &pins());
+        let r = verify(&e, &pins);
         assert_eq!((r[0].code, r[0].detail.as_str()), ("job_not_green", name));
         e.ci.jobs.retain(|j| j.name != name);
-        let r = verify(&e, &pins());
+        let r = verify(&e, &pins);
         assert_eq!((r[0].code, r[0].detail.as_str()), ("job_missing", name));
     }
 }

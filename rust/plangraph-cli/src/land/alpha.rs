@@ -9,6 +9,8 @@ use std::process::Command;
 use std::time::Duration;
 
 const ALPHA: &str = "refs/heads/alpha";
+const ORIGIN_ALPHA: &str = "refs/remotes/origin/alpha";
+const ORIGIN_MAIN: &str = "refs/remotes/origin/main";
 const GOOD: &str = "refs/heads/alpha-good";
 const OUTBOX: &str = "refs/plangraph/alpha-outbox/";
 
@@ -20,32 +22,78 @@ pub(super) struct Intake {
     pub state: &'static str,
     pub conflicts: Vec<String>,
     pub at: i64,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    publication_error: Option<String>,
+}
+
+#[derive(Clone, Copy)]
+enum Target<'a> {
+    Local,
+    Published,
+    MainCatchUp(&'a str),
 }
 
 /// Resolve the committed head and keep it reachable before trying to lock alpha.
 pub(super) fn integrate(repo: &Path, rev: &str) -> Result<Intake, String> {
+    integrate_from(repo, rev, Target::Local)
+}
+
+/// Pin the input and serialize the merge and durable report under the alpha intake lock.
+fn integrate_from(repo: &Path, rev: &str, target: Target<'_>) -> Result<Intake, String> {
     let writer = cut_gate::resolve("alpha", repo, rev)?;
     git::out(repo, &["update-ref", &format!("{OUTBOX}{writer}"), &writer])?;
+    let (state, _lock) = lock_intake(repo)?;
+    integrate_locked(repo, &state, writer, target)
+}
+
+/// Serialize reading the branch, merging, and publishing against other local intake calls.
+fn lock_intake(repo: &Path) -> Result<(PathBuf, std::fs::File), String> {
     let common = PathBuf::from(git::out(
         repo,
         &["rev-parse", "--path-format=absolute", "--git-common-dir"],
     )?);
     let state = common.join("plangraph/alpha");
     std::fs::create_dir_all(&state).map_err(|error| error.to_string())?;
-    let _lock = crate::atomic::lock_for(&state.join("intake"), Duration::from_secs(60))
+    let lock = crate::atomic::lock_for(&state.join("intake"), Duration::from_secs(60))
         .map_err(|error| error.to_string())?;
+    Ok((state, lock))
+}
+
+/// Prefer queued local intake only when it contains the published alpha.
+fn alpha_tip(repo: &Path, local: Option<&str>, published: String) -> Result<String, String> {
+    match local {
+        Some(local) if git::is_ancestor(repo, &published, local)? => Ok(local.to_owned()),
+        _ => Ok(published),
+    }
+}
+
+/// Merge a pinned input while the caller owns the intake lock.
+fn integrate_locked(
+    repo: &Path,
+    state: &Path,
+    writer: String,
+    target: Target<'_>,
+) -> Result<Intake, String> {
     let present = git::out(repo, &["rev-parse", "--verify", ALPHA]).ok();
-    let before = match &present {
-        Some(tip) => tip.clone(),
-        None => [
-            "refs/remotes/origin/alpha",
-            "refs/remotes/origin/main",
-            "refs/heads/main",
-        ]
-        .iter()
-        .find_map(|r| cut_gate::resolve("alpha", repo, r).ok())
-        .ok_or("alpha: neither alpha nor main is available")?,
+    let before = match target {
+        Target::Local => present
+            .clone()
+            .or_else(|| cut_gate::resolve("alpha", repo, ORIGIN_ALPHA).ok()),
+        Target::Published => match refresh_published_alpha(repo)? {
+            Some(remote) => Some(alpha_tip(repo, present.as_deref(), remote)?),
+            None => present.clone(),
+        },
+        Target::MainCatchUp(published) => {
+            Some(alpha_tip(repo, present.as_deref(), published.to_owned())?)
+        }
     };
+    let before = before
+        .or_else(|| {
+            [ORIGIN_MAIN, "refs/heads/main"]
+                .iter()
+                .find_map(|r| cut_gate::resolve("alpha", repo, r).ok())
+        })
+        .ok_or("alpha: neither alpha nor main is available")?;
     let mut row = Intake {
         writer,
         before: before.clone(),
@@ -53,6 +101,7 @@ pub(super) fn integrate(repo: &Path, rev: &str) -> Result<Intake, String> {
         state: "already_integrated",
         conflicts: Vec::new(),
         at: chrono::Utc::now().timestamp(),
+        publication_error: None,
     };
     if !git::is_ancestor(repo, &row.writer, &row.before)? {
         let checkout = git::Checkout::new(repo, &row.before)?;
@@ -62,7 +111,16 @@ pub(super) fn integrate(repo: &Path, rev: &str) -> Result<Intake, String> {
             &row.writer,
             &format!("Integrate writer {}", row.writer),
             &chrono::Utc::now().to_rfc3339(),
-            resolve_docs_map,
+            |dir, conflicts| {
+                if matches!(target, Target::MainCatchUp(_))
+                    && super::alpha_main::equivalent(dir, &row.before, &row.writer, conflicts)?
+                {
+                    super::alpha_main::retain_alpha(dir, conflicts)?;
+                    Ok(true)
+                } else {
+                    resolve_docs_map(dir, conflicts)
+                }
+            },
         )?;
         match commit {
             git::Merged::Clean { commit, .. } => {
@@ -83,14 +141,64 @@ pub(super) fn integrate(repo: &Path, rev: &str) -> Result<Intake, String> {
             }
         }
     }
-    if row.state != "conflict" {
+    if row.state != "conflict"
+        && present
+            .as_deref()
+            .map(|old| git::is_ancestor(repo, old, &row.alpha))
+            .transpose()?
+            .unwrap_or(true)
+    {
         let old = present
             .as_deref()
             .unwrap_or("0000000000000000000000000000000000000000");
         git::out(repo, &["update-ref", ALPHA, &row.alpha, old])?;
     }
-    write(&state.join(format!("{}.json", row.writer)), &row)?;
+    let receipt = state.join(format!("{}.json", row.writer));
+    write(&receipt, &row)?;
+    if !matches!(target, Target::Local) && row.state != "conflict" {
+        row.publication_error = publish_intake(repo, &row).err();
+        if row.publication_error.is_some() {
+            write(&receipt, &row)?;
+        }
+    }
     Ok(row)
+}
+
+/// Fetch the published alpha and its upstream main, if alpha has been created.
+fn refresh_published_alpha(repo: &Path) -> Result<Option<String>, String> {
+    let present = origin_git(repo, &["ls-remote", "--heads", "origin", ALPHA])?;
+    if present.is_empty() {
+        return Ok(None);
+    }
+    origin_git(
+        repo,
+        &[
+            "fetch",
+            "--no-write-fetch-head",
+            "origin",
+            &format!("+{ALPHA}:{ORIGIN_ALPHA}"),
+            &format!("+refs/heads/main:{ORIGIN_MAIN}"),
+        ],
+    )?;
+    cut_gate::resolve("alpha", repo, ORIGIN_ALPHA).map(Some)
+}
+
+/// A timer tick brings the published alpha forward even when main's CI is pending.
+pub(super) fn sync_main(repo: &Path) -> Result<Option<Intake>, String> {
+    let (state, _lock) = lock_intake(repo)?;
+    let Some(alpha) = refresh_published_alpha(repo)? else {
+        return Ok(None);
+    };
+    let main = cut_gate::resolve("alpha", repo, ORIGIN_MAIN)?;
+    if git::is_ancestor(repo, &main, &alpha)? {
+        return Ok(None);
+    }
+    git::out(repo, &["update-ref", &format!("{OUTBOX}{main}"), &main])?;
+    let row = integrate_locked(repo, &state, main, Target::MainCatchUp(&alpha))?;
+    if let Some(error) = &row.publication_error {
+        return Err(error.clone());
+    }
+    Ok(Some(row))
 }
 
 /// Persist the exact head and outcome before letting the run be cleaned up.
@@ -168,10 +276,15 @@ pub(super) fn run(home: &Path, flags: &BTreeMap<String, String>) -> Result<Vec<S
     let repo = flags.get("repo").ok_or("alpha: missing --repo")?;
     let head = flags.get("head").ok_or("alpha: missing --head")?;
     let repo = Path::new(repo);
-    let row = integrate(repo, head)?;
+    let publish = flags.get("publish").is_some_and(|value| value == "yes");
+    let row = if publish {
+        integrate_from(repo, head, Target::Published)?
+    } else {
+        integrate(repo, head)?
+    };
     let mut result = json!(row);
-    if flags.get("publish").is_some_and(|value| value == "yes") && row.state != "conflict" {
-        match publish_and_check(home, repo, &row) {
+    if publish && row.state != "conflict" && row.publication_error.is_none() {
+        match verify_published(home, repo, &row) {
             Ok(proof) => result["verification"] = proof,
             Err(error) => result["publication_error"] = json!(error),
         }
@@ -179,10 +292,14 @@ pub(super) fn run(home: &Path, flags: &BTreeMap<String, String>) -> Result<Vec<S
     Ok(vec![result.to_string()])
 }
 
-/// Publish through normal Git hooks and check the joined tree outside the intake lock.
-fn publish_and_check(home: &Path, repo: &Path, row: &Intake) -> Result<Value, String> {
-    push(repo, ALPHA)?;
-    git::delete_owned_ref(repo, &format!("{OUTBOX}{}", row.writer), &row.writer)?;
+/// Publish the merged commit and release the writer pin only after the push succeeds.
+fn publish_intake(repo: &Path, row: &Intake) -> Result<(), String> {
+    push(repo, &format!("{}:{ALPHA}", row.alpha))?;
+    git::delete_owned_ref(repo, &format!("{OUTBOX}{}", row.writer), &row.writer)
+}
+
+/// Check the exact published tree outside the intake lock.
+fn verify_published(home: &Path, repo: &Path, row: &Intake) -> Result<Value, String> {
     let main = ["refs/remotes/origin/main", "refs/heads/main"]
         .iter()
         .find_map(|rev| cut_gate::resolve("alpha", repo, rev).ok())
@@ -196,7 +313,7 @@ fn publish_and_check(home: &Path, repo: &Path, row: &Intake) -> Result<Value, St
     };
     let proof = match checked(&row.alpha, JOINED_DEADLINE) {
         Ok(()) => {
-            advance_good(repo, &main, &row.alpha)?;
+            advance_good(repo, &row.alpha)?;
             json!({"state": "green", "head": row.alpha})
         }
         Err(after) => {
@@ -236,10 +353,7 @@ fn publish_and_check(home: &Path, repo: &Path, row: &Intake) -> Result<Value, St
 }
 
 /// Advance alpha-good only to a newer green alpha ancestor that includes current main.
-fn advance_good(repo: &Path, main: &str, head: &str) -> Result<(), String> {
-    if !git::is_ancestor(repo, main, head)? {
-        return Ok(());
-    }
+fn advance_good(repo: &Path, head: &str) -> Result<(), String> {
     let common = git::out(
         repo,
         &["rev-parse", "--path-format=absolute", "--git-common-dir"],
@@ -249,8 +363,11 @@ fn advance_good(repo: &Path, main: &str, head: &str) -> Result<(), String> {
         Duration::from_secs(60),
     )
     .map_err(|error| error.to_string())?;
-    let alpha = cut_gate::resolve("alpha", repo, ALPHA)?;
-    if !git::is_ancestor(repo, head, &alpha)? {
+    let Some(alpha) = refresh_published_alpha(repo)? else {
+        return Ok(());
+    };
+    let main = cut_gate::resolve("alpha", repo, ORIGIN_MAIN)?;
+    if !git::is_ancestor(repo, &main, head)? || !git::is_ancestor(repo, head, &alpha)? {
         return Ok(());
     }
     let current = cut_gate::resolve("alpha", repo, GOOD).ok();
@@ -276,16 +393,21 @@ fn advance_good(repo: &Path, main: &str, head: &str) -> Result<(), String> {
 
 /// Push only the named integration ref, preserving the repository's normal hooks.
 fn push(repo: &Path, reference: &str) -> Result<(), String> {
+    origin_git(repo, &["push", "origin", reference]).map(drop)
+}
+
+/// Talk to the remote through the host's configured Git authentication and hooks.
+fn origin_git(repo: &Path, args: &[&str]) -> Result<Vec<u8>, String> {
     let output = Command::new("git")
         .current_dir(repo)
-        .args(["push", "origin", reference])
+        .args(args)
         .output()
         .map_err(|error| error.to_string())?;
     if output.status.success() {
-        return Ok(());
+        return Ok(output.stdout);
     }
     Err(format!(
-        "alpha: push {reference}: {}",
+        "alpha: git {args:?}: {}",
         String::from_utf8_lossy(&output.stderr).trim()
     ))
 }

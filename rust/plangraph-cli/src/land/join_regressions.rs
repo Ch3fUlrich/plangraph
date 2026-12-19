@@ -50,6 +50,50 @@ pub(super) fn run(
     let config: Config = toml::from_str(DOWNSTREAM_TESTS).map_err(|error| error.to_string())?;
     let started = Instant::now();
     let remaining = || budget.saturating_sub(started.elapsed());
+    run_recorded(checkout, recorded, python, budget)?;
+    if let Some(test) = config
+        .tests
+        .iter()
+        .find(|test| !checkout.join(test).is_file())
+    {
+        return Err(format!(
+            "joined regressions: required test {test} is missing"
+        ));
+    }
+    run_pytest(
+        checkout,
+        python,
+        &config.tests.iter().collect::<Vec<_>>(),
+        remaining(),
+    )?;
+    run_cargo(
+        checkout,
+        config.windows.command(),
+        &format!("Windows cross-check ({})", config.windows.target),
+        remaining(),
+    )?;
+    for test in config.rust {
+        let mut cargo = Command::new("cargo");
+        cargo.args(["test", "-p", &test.package, "--test", &test.test]);
+        run_cargo(
+            checkout,
+            cargo,
+            &format!("{} {}", test.package, test.test),
+            remaining(),
+        )?;
+    }
+    Ok(())
+}
+
+/// Replay only named failures from the previous train on its replacement tree.
+pub(super) fn run_recorded(
+    checkout: &Path,
+    recorded: BTreeSet<String>,
+    python: &dyn Fn() -> Command,
+    budget: Duration,
+) -> Result<(), String> {
+    let started = Instant::now();
+    let remaining = || budget.saturating_sub(started.elapsed());
     let nodes: Vec<_> = recorded
         .iter()
         .filter(|test| train_reds::valid_node(test))
@@ -87,37 +131,6 @@ pub(super) fn run(
             cargo.args(["--", "--exact", case.test]);
             run_cargo(checkout, cargo, test, remaining())?;
         }
-    }
-    if let Some(test) = config
-        .tests
-        .iter()
-        .find(|test| !checkout.join(test).is_file())
-    {
-        return Err(format!(
-            "joined regressions: required test {test} is missing"
-        ));
-    }
-    run_pytest(
-        checkout,
-        python,
-        &config.tests.iter().collect::<Vec<_>>(),
-        remaining(),
-    )?;
-    run_cargo(
-        checkout,
-        config.windows.command(),
-        &format!("Windows cross-check ({})", config.windows.target),
-        remaining(),
-    )?;
-    for test in config.rust {
-        let mut cargo = Command::new("cargo");
-        cargo.args(["test", "-p", &test.package, "--test", &test.test]);
-        run_cargo(
-            checkout,
-            cargo,
-            &format!("{} {}", test.package, test.test),
-            remaining(),
-        )?;
     }
     Ok(())
 }

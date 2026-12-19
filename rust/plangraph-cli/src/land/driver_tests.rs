@@ -15,130 +15,29 @@ fn driver_names_the_exact_tested_head_and_rejects_moved_evidence() {
 use crate::land::build_tests::{g, part, Fx};
 use crate::land::main_state::State;
 
-struct Fixture {
-    fx: Fx,
-    data: tempfile::TempDir,
-    request: Request,
-    main: Answer,
-}
+#[path = "driver_test_fixture.rs"]
+mod repository_fixture;
+use repository_fixture::*;
 
-impl Fixture {
-    fn new() -> Self {
-        let fx = Fx::new();
-        let data = tempfile::tempdir().unwrap();
-        let accepts = data.path().join("answers");
-        std::fs::create_dir(&accepts).unwrap();
-        let main = Answer {
-            tip: fx.base(),
-            state: State::Green,
-            runs: Vec::new(),
-            bound_t: 0,
-            at: 1,
-        };
-        let request = Request {
-            trains: Vec::new(),
-            admission: None,
-            out: data.path().into(),
-            accept_dir: accepts,
-            single_seat: None,
-            grant_digest: "fixture".into(),
-            snapshot_position: 1,
-            attributes: String::new(),
-            protected: Vec::new(),
-            batches: BTreeMap::new(),
-        };
-        g(
-            fx.path(),
-            &["update-ref", "refs/remotes/origin/main", &main.tip],
-        );
-        Self {
-            fx,
-            data,
-            request,
-            main,
-        }
-    }
-
-    fn add(&mut self, name: &str, prs: &[u64], ci: Ci) -> Manifest {
-        let parts: Vec<_> = prs.iter().map(|pr| {
-            let head = self.fx.commit(&self.main.tip, &format!("part-{pr}"), "part\n");
-            std::fs::write(
-                self.request.accept_dir.join(format!("answer-{pr}.txt")),
-                format!("[served by {} via spawner run run-{pr}, status completed]\nFILES READ: part-{pr}\nHEAD: {head}\nVERDICT: ACCEPT\n", accept::DEFAULT_SINGLE_SEAT),
-            ).unwrap();
-            part(*pr, &head, None)
-        }).collect();
-        let base = &self.main.tip;
-        let open = BuildOpen {
-            build: name.into(),
-            base: base.clone(),
-            policy_version: git::POLICY_VERSION.into(),
-            grant_digest: "fixture".into(),
-            snapshot_position: 1,
-        };
-        let branch = format!("land/train-{name}");
-        let b = Build {
-            repo: self.fx.path().to_owned(),
-            base: base.clone(),
-            name: name.into(),
-            parts: parts.clone(),
-            branch: branch.clone(),
-            out: self.data.path().into(),
-            accept: accept::AcceptGate::new(
-                self.request.accept_dir.clone(),
-                accept::DEFAULT_SINGLE_SEAT,
-            ),
-            attributes: String::new(),
-            cap: None,
-            resolutions: Vec::new(),
-            protected: Vec::new(),
-            open: open.clone(),
-        };
-        cli::build_train(&b, &self.main.state, base).unwrap();
-        let path = |ext| {
-            self.data
-                .path()
-                .join(format!("{name}.{ext}.json"))
-                .to_string_lossy()
-                .into_owned()
-        };
-        let manifest: Manifest = cli::read(&path("manifest")).unwrap();
-        std::fs::write(path("parts"), serde_json::to_vec(&parts).unwrap()).unwrap();
-        std::fs::write(
-            path("freeze"),
-            serde_json::to_vec(&Freeze {
-                policy_version: open.policy_version,
-                base: base.clone(),
-                grant_digest: open.grant_digest,
-                selection: parts,
-            })
-            .unwrap(),
-        )
-        .unwrap();
-        self.request.trains.push(Train {
-            branch,
-            head: manifest.train_sha.clone(),
-            ci,
-            manifest: path("manifest"),
-            open: path("open"),
-            freeze: path("freeze"),
-            parts: path("parts"),
-            result: path("result"),
-            resolution_log: None,
-        });
-        manifest
-    }
-
-    fn run(&self) -> Value {
-        drive(self.fx.path(), &self.request, &self.main).unwrap()
-    }
-}
-
+/// Every landing handoff requires a fresh stamp for its exact head, including after replay.
 #[test]
 fn first_green_is_handed_to_landing_and_second_replays_main_with_its_original_receipt() {
     let mut fixture = Fixture::new();
     let first = fixture.add("first", &[1], Ci::Green);
     let second = fixture.add("second", &[2], Ci::Green);
+    let missing = drive(
+        fixture.fx.path(),
+        &fixture.request,
+        &fixture.main,
+        &fixture.data.path().join("hosts.json"),
+    )
+    .unwrap_err();
+    assert!(
+        missing.contains(&first.train_sha) && missing.contains("full host-suite"),
+        "{missing}"
+    );
+    fixture.stamp(&first.train_sha);
+    fixture.stamp(&second.train_sha);
     let handoff = fixture.run();
     assert_eq!(handoff["action"], "land");
     assert_eq!(handoff["head"], first.train_sha);
@@ -160,6 +59,15 @@ fn first_green_is_handed_to_landing_and_second_replays_main_with_its_original_re
 
     // The runner reports the full run of the new head. The replay proof is recomputed.
     fixture.request.trains[1].ci = Ci::Green;
+    let missing = drive(
+        fixture.fx.path(),
+        &fixture.request,
+        &fixture.main,
+        &fixture.data.path().join("hosts.json"),
+    )
+    .unwrap_err();
+    assert!(missing.contains(next_head), "{missing}");
+    fixture.stamp(next_head);
     let handoff = fixture.run();
     assert_eq!(handoff["action"], "land");
     assert_eq!(handoff["replay"]["main_in"], fixture.main.tip);

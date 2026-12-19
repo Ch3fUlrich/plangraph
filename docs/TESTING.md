@@ -173,6 +173,9 @@ the full suite on the queue candidate. Train and `ci-full` pull requests
 targeting main can also run full CI or reuse a verified dispatch.
 Bounded `plangraph fast-checks` also selects Rust tests that name a changed
 Python input, including the Keeper priority fixture for `store_input.py`.
+The `ci_workflow_rules` suite uses the checkout-built selector to verify that
+each Python input to native review routing, GO verification, and apply-batch
+is registered and independently selects Rust CI.
 Outside file-only local preflight, conftest/shared helpers, config, and deleted or unmapped files can
 select the full suite. AST cannot establish arbitrary runtime, plugin, or filesystem dependencies.
 Request full verification when changing behavior with those dependencies.

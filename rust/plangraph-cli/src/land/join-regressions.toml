@@ -1,6 +1,5 @@
 tests = [
     "tests/test_check_push_gate.py",
-    "tests/test_pre_push_missing_preflight.py",
     "tests/test_hooks_prepush.py",
     "tests/test_skill_evals.py",
     "tests/test_route_seat_slot_family.py",
@@ -10,7 +9,10 @@ tests = [
     "tests/test_ci_rust_toolchain.py",
     "tests/test_workflow_download_retry.py",
 ]
-rust = [{ package = "pg-spawnd", test = "agy_quota" }]
+rust = [
+    { package = "pg-spawnd", test = "agy_quota" },
+    { package = "plangraph-cli", test = "pre_push_open_pr" },
+]
 
 [windows]
 target = "x86_64-pc-windows-gnu"

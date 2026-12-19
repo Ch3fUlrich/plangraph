@@ -101,6 +101,14 @@ fn native_defers_when_the_host_offers_no_repository_review_seat() {
     assert_eq!(record["status"], "completed");
     assert_eq!(record["review_status"], "deferred_to_batch_seat");
     assert_eq!(record["final_head"], "final-head");
+    assert_eq!(record["writer_checks_only"]["head"], "final-head");
+    assert!(
+        record["writer_checks_only"]["accepted_at"]
+            .as_i64()
+            .unwrap()
+            > 0
+    );
+    assert_eq!(record["fast_checks"]["status"], "passed");
     assert_eq!(
         record["review_causes"][0]["reason"],
         "repository_review_tools_unavailable"

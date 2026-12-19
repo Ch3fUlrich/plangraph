@@ -328,7 +328,7 @@ done
         .env("PATH", &path)
         .args([
             "-c",
-            "exec plangraph land-train check-chain --repo \"$1\" --head \"$2\" --heads \"$3\"",
+            "exec plangraph land-train check-chain --repo \"$1\" --head \"$2\" --heads \"$3\" --branch land/train-fixture",
             "fixture",
         ])
         .arg(&repo)

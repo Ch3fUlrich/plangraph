@@ -8,42 +8,100 @@ use std::path::Path;
 
 /// The row and changelog line of decision `decision`, to land on `branch` of the data repository `slug`.
 #[derive(Clone, Copy)]
-pub(super) struct DataRow<'a> {
+pub(crate) struct DataRow<'a> {
     pub slug: &'a str,
     pub branch: &'a str,
     pub decision: u64,
     pub table_row: &'a str,
-    pub line: &'a str,
+    pub line: Option<&'a str>,
 }
 
 /// Commit the row on its branch in a temporary worktree (removed with the local branch in every
 /// case), push it, then merge its PR.
-pub(super) fn land_row(f: &Finish, host: &mut dyn Host, row: &DataRow) -> Result<u64, String> {
-    let scratch = tempfile::tempdir().map_err(|e| e.to_string())?;
-    let tree = scratch.path().join("data");
+pub(crate) fn land_row(
+    f: &Finish,
+    host: &mut dyn Host,
+    row: &DataRow<'_>,
+    revalidate: &mut dyn FnMut(&mut dyn Host) -> Result<(), String>,
+) -> Result<u64, String> {
+    let scratch = pg_worker_core::work_disks::checkout_tempdir(
+        &f.data_repo,
+        pg_worker_core::work_disks::CheckoutKind::Trains,
+        "train-data-",
+    )
+    .map_err(|e| e.to_string())?;
+    let tree = scratch.path();
     let tree_arg = tree.to_string_lossy().into_owned();
-    host.run(git(
+    let mut attempted = false;
+    let created = pg_worker_core::work_copies::create(
         &f.data_repo,
-        &[
-            "worktree",
-            "add",
-            "-q",
-            "-b",
-            row.branch,
-            &tree_arg,
-            &format!("origin/{BASE}"),
-        ],
-    ))?;
-    let pushed = commit_and_push(f, host, &tree, row);
-    let removed = host.run(git(
-        &f.data_repo,
-        &["worktree", "remove", "--force", &tree_arg],
-    ));
-    let deleted = host.run(git(&f.data_repo, &["branch", "-D", row.branch]));
+        tree,
+        pg_worker_core::work_copies::Owner {
+            kind: pg_worker_core::work_disks::CheckoutKind::Trains,
+            run_id: None,
+            item_keys: &[],
+        },
+        || {
+            attempted = true;
+            host.run(git(
+                &f.data_repo,
+                &[
+                    "worktree",
+                    "add",
+                    "-q",
+                    "--detach",
+                    &tree_arg,
+                    &format!("origin/{BASE}"),
+                ],
+            ))
+            .map_err(std::io::Error::other)?;
+            Ok(())
+        },
+    )
+    .map_err(|error| error.to_string());
+    if !attempted {
+        created?;
+        return Err("data row checkout was not created".into());
+    }
+    let registered = created.is_ok();
+    let mut branch_created = false;
+    let pushed = created.and_then(|()| {
+        // Create the branch only after Git has checked out and registered the disposable tree.
+        host.run(git(tree, &["switch", "-q", "-c", row.branch]))?;
+        branch_created = true;
+        commit_and_push(f, host, tree, row)
+    });
+    let mut remove = || {
+        host.run(git(
+            &f.data_repo,
+            &["worktree", "remove", "--force", &tree_arg],
+        ))
+        .map_err(std::io::Error::other)
+    };
+    let removed = if registered {
+        pg_worker_core::work_copies::remove(tree, remove)
+    } else {
+        remove()
+    }
+    .map_err(|error| error.to_string());
+    if removed.is_err() && tree.join(".git").exists() {
+        let _ = scratch.keep();
+    }
+    let deleted = branch_created
+        .then(|| host.run(git(&f.data_repo, &["branch", "-D", row.branch])))
+        .transpose();
     let head = pushed?;
     removed?;
     deleted?;
-    merge_pr(f, host, row.slug, row.branch, row.decision, &head)
+    merge_pr_checked(
+        f,
+        host,
+        row.slug,
+        row.branch,
+        row.decision,
+        &head,
+        revalidate,
+    )
 }
 
 fn commit_and_push(
@@ -60,10 +118,12 @@ fn commit_and_push(
     edit(DECISIONS_LOG, &|text: &str| {
         rows::insert_row(text, row.table_row)
     })?;
-    edit(CHANGELOG, &|text: &str| {
-        rows::insert_changelog(text, row.line)
-    })?;
-    host.run(git(tree, &["add", DECISIONS_LOG, CHANGELOG]))?;
+    let mut files = vec!["add", DECISIONS_LOG];
+    if let Some(line) = row.line {
+        edit(CHANGELOG, &|text: &str| rows::insert_changelog(text, line))?;
+        files.push(CHANGELOG);
+    }
+    host.run(git(tree, &files))?;
     host.run(git(tree, &["commit", "-q", "-m", &title(f, row.decision)]))?;
     let head = host
         .run(git(tree, &["rev-parse", "HEAD"]))?
@@ -100,7 +160,7 @@ fn open_pr(host: &mut dyn Host, slug: &str, branch: &str) -> Result<Option<u64>,
 }
 
 /// Close the open PR of `branch`, if any (a row branch whose D-id another row took).
-pub(super) fn close_open_pr(
+pub(in crate::land) fn close_open_pr(
     host: &mut dyn Host,
     slug: &str,
     branch: &str,
@@ -127,6 +187,19 @@ pub(super) fn merge_pr(
     branch: &str,
     decision: u64,
     head: &str,
+) -> Result<u64, String> {
+    merge_pr_checked(f, host, slug, branch, decision, head, &mut |_| Ok(()))
+}
+
+/// Re-read protected evidence immediately before merging the exact row PR head.
+pub(crate) fn merge_pr_checked(
+    f: &Finish,
+    host: &mut dyn Host,
+    slug: &str,
+    branch: &str,
+    decision: u64,
+    head: &str,
+    revalidate: &mut dyn FnMut(&mut dyn Host) -> Result<(), String>,
 ) -> Result<u64, String> {
     let pulls = format!("repos/{slug}/pulls");
     let pr = match open_pr(host, slug, branch)? {
@@ -165,6 +238,7 @@ pub(super) fn merge_pr(
             ))
         }
     }
+    revalidate(host)?;
     let merged = host.run(gh(&[
         "api",
         "-X",

@@ -6,8 +6,8 @@ fn train_requires_every_part_receipt_for_its_exact_head() {
     let fx = Fx::new();
     let a = fx.commit(&fx.base(), "a.txt", "a\n");
     let b = fx.commit(&fx.base(), "b.txt", "b\n");
-    let first = json!({"run_id":format!("run-{}", "a".repeat(32)), "head":a});
-    let second = json!({"run_id":format!("run-{}", "b".repeat(32)), "head":b});
+    let first = json!({"run_id":format!("run-{}", "a".repeat(32)), "head":a, "writer_run_id":"run-firstwriter"});
+    let second = json!({"run_id":format!("run-{}", "b".repeat(32)), "head":b, "writer_run_id":"run-secondwriter"});
     let mut selection = json!([
         {"pr":1,"head":a,"parent":null,"receipt":first},
         {"pr":2,"head":b,"parent":null,"receipt":second},
@@ -26,10 +26,16 @@ fn train_requires_every_part_receipt_for_its_exact_head() {
     let frozen = serde_json::to_value(&manifest).unwrap();
     assert_eq!(frozen["parts"][0]["receipt"], first);
     assert_eq!(frozen["parts"][1]["receipt"], second);
-    let mut forged = frozen;
+    let mut forged = frozen.clone();
     forged["parts"][1]["receipt"]["run_id"] = first["run_id"].clone();
     let forged = serde_json::from_value(forged).unwrap();
     assert!(verify_manifest(fx.path(), &forged, &valid)
+        .unwrap_err()
+        .contains("registered"));
+    let mut forged_writer = frozen;
+    forged_writer["parts"][1]["receipt"]["writer_run_id"] = first["writer_run_id"].clone();
+    let forged_writer = serde_json::from_value(forged_writer).unwrap();
+    assert!(verify_manifest(fx.path(), &forged_writer, &valid)
         .unwrap_err()
         .contains("registered"));
 }
@@ -96,7 +102,8 @@ fn three_waiting_trains_use_one_new_build_and_keep_their_review_receipts() {
         let parent: Option<&PartIn> = (number == 3).then(|| &ready[0]);
         let from = parent.map_or(original_base.as_str(), |part| part.head.as_str());
         let head = fx.commit(from, &format!("part-{number}.txt"), "work\n");
-        let entry = part(number, &head, parent.map(|p| (p.pr, p.head.as_str())));
+        let mut entry = part(number, &head, parent.map(|p| (p.pr, p.head.as_str())));
+        entry.receipt.writer_run_id = Some(format!("run-writer{number}"));
         let parts = parent.into_iter().cloned().chain([entry.clone()]).collect();
         ready.push(entry);
         let mut input = fx.input(parts, "", None);
@@ -128,6 +135,13 @@ fn three_waiting_trains_use_one_new_build_and_keep_their_review_receipts() {
     };
     let mut stale = manifests.clone();
     stale[1].parts[0].receipt.run_id = "run-unrelated".into();
+    assert!(
+        build_combined_train(&combined, &State::Green, &base, &stale)
+            .unwrap_err()
+            .contains("READY")
+    );
+    let mut stale = manifests.clone();
+    stale[1].parts[0].receipt.writer_run_id = Some("run-unrelated".into());
     assert!(
         build_combined_train(&combined, &State::Green, &base, &stale)
             .unwrap_err()

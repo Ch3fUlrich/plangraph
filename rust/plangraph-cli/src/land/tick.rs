@@ -1,15 +1,19 @@
 //! Drive one train closing from a frozen READY selection.
 use super::accept::{self, AcceptGate};
-use super::cli::{self, Build};
+use super::cli;
 use super::main_state::{Answer, State};
+use super::own_replay::NativeBatches;
 use super::tick_forge::{Forge, LandingForge, Pull};
-use super::train::{BuildOpen, Manifest, PartIn};
+use super::tick_recovery::Recovery;
+use super::train::{Manifest, PartIn};
 use super::{combine, git, main_gh};
 use crate::ci_watch::github::{self, Gh};
 use serde::{Deserialize, Serialize};
-use sha2::{Digest, Sha256};
+#[path = "tick_plan.rs"]
+mod tick_plan;
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
+use tick_plan::{finish_plan, save_plan, Plan};
 
 #[derive(Clone, Deserialize, Serialize)]
 pub(super) struct Accepted {
@@ -28,6 +32,7 @@ enum Mode {
 #[derive(Deserialize)]
 struct Config {
     mode: Mode,
+    computed_go_request: Option<PathBuf>,
     parts: PathBuf,
     accept_dir: PathBuf,
     single_seat: Option<String>,
@@ -38,93 +43,6 @@ struct Config {
     attributes: String,
     #[serde(default)]
     protected: Vec<String>,
-}
-
-#[derive(Serialize, Deserialize)]
-struct Plan {
-    base: String,
-    name: String,
-    parts: Vec<PartIn>,
-    sources: Vec<Pull>,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    cap: Option<usize>,
-}
-
-impl Plan {
-    /// Address this frozen selection by its base, parts and source PRs for retry.
-    fn new(
-        base: &str,
-        parts: Vec<PartIn>,
-        sources: Vec<Pull>,
-        cap: Option<usize>,
-    ) -> Result<Self, String> {
-        let bytes = if let Some(cap) = cap {
-            serde_json::to_vec(&(base, &parts, &sources, cap))
-        } else {
-            serde_json::to_vec(&(base, &parts, &sources))
-        }
-        .map_err(|e| e.to_string())?;
-        let name = format!("tick-{:x}", Sha256::digest(bytes));
-        Ok(Self {
-            base: base.into(),
-            name,
-            parts,
-            sources,
-            cap,
-        })
-    }
-
-    /// Return the standard branch of the selected train.
-    fn branch(&self) -> String {
-        format!("land/train-{}", self.name)
-    }
-
-    /// Build once or verify the already published local candidate before resuming.
-    fn build(
-        &self,
-        b: &Build,
-        main: &Answer,
-        sources: &[Manifest],
-    ) -> Result<Option<Manifest>, String> {
-        let read_manifest = || {
-            cli::read::<Manifest>(
-                &b.out
-                    .join(format!("{}.manifest.json", b.name))
-                    .to_string_lossy(),
-            )
-        };
-        let reference = format!("refs/heads/{}", b.branch);
-        if git::require_absent_ref(&b.repo, &reference).is_ok() {
-            if self.cap.is_some() {
-                cli::build_train(b, &main.state, &main.tip)?;
-                if git::require_absent_ref(&b.repo, &reference).is_ok() {
-                    return Ok(None);
-                }
-            } else {
-                cli::build_scheduled_train(b, &main.state, &main.tip, sources)?;
-            }
-        }
-        let manifest = read_manifest()?;
-        if git::out(&b.repo, &["rev-parse", "--verify", &reference])? != manifest.train_sha
-            || manifest.build != self.name
-            || manifest.base != self.base
-            || self.cap.is_none()
-                && combine::source_parts(std::slice::from_ref(&manifest))?.len() != self.parts.len()
-        {
-            return Err(format!(
-                "tick: artifacts do not match frozen {}",
-                self.branch()
-            ));
-        }
-        super::build::verify_manifest_with(
-            &b.repo,
-            &manifest,
-            &b.parts,
-            &b.resolutions,
-            &b.protected,
-        )?;
-        Ok(Some(manifest))
-    }
 }
 
 /// Fill the remaining train places when three parts are ready or the oldest waited an hour.
@@ -191,6 +109,22 @@ fn run_mode(
     std::fs::create_dir_all(&state).map_err(|e| e.to_string())?;
     let journal = state.join("train-tick.json");
     let _lock = crate::atomic::try_lock(&journal).map_err(|e| format!("tick: lock: {e}"))?;
+    if matches!(config.mode, Mode::Apply) {
+        let sync = super::alpha::sync_main(repo)?;
+        if let Some(sync) = sync.filter(|row| row.state == "conflict") {
+            return Ok(vec![
+                serde_json::json!({"tick":"wait","reason":"alpha_main_conflict","alpha_sync":sync})
+                    .to_string(),
+            ]);
+        }
+    }
+    if let Some(request) = config.computed_go_request.as_deref().filter(|_| !beta_only) {
+        if let Some(row) =
+            super::go_land::run(home, repo, request, matches!(config.mode, Mode::Apply))?
+        {
+            return Ok(vec![row]);
+        }
+    }
     let (repo_id, ledger) = main_gh::repo_and_ledger(home, Some(&slug), "main")?;
     let matrix = main_gh::matrix_from_toml(main_gh::MATRIX)?;
     let main = main_gh::answer_for(repo_id, "main", ledger, &matrix);
@@ -213,7 +147,15 @@ fn tick(
     main: &Answer,
     forge: &mut impl LandingForge,
 ) -> Result<Vec<String>, String> {
-    tick_mode(repo, config, journal, main, forge, &BTreeMap::new(), false)
+    tick_mode(
+        repo,
+        config,
+        journal,
+        main,
+        forge,
+        &Default::default(),
+        false,
+    )
 }
 
 /// Replay counted native ranges without consuming a CI slot when only updating beta.
@@ -223,7 +165,7 @@ fn tick_mode(
     journal: &Path,
     main: &Answer,
     forge: &mut impl LandingForge,
-    batches: &BTreeMap<String, super::own_replay::NativeBatch>,
+    batches: &NativeBatches,
     beta_only: bool,
 ) -> Result<Vec<String>, String> {
     if main.state != State::Green {
@@ -231,13 +173,8 @@ fn tick_mode(
             serde_json::json!({"tick":"wait","main":main.tip,"reason":main.state}).to_string(),
         ]);
     }
-    let accept = AcceptGate::new(
-        config.accept_dir.clone(),
-        config
-            .single_seat
-            .as_deref()
-            .unwrap_or(accept::DEFAULT_SINGLE_SEAT),
-    );
+    let accept = AcceptGate::configured(config.accept_dir.clone(), config.single_seat.as_deref())?
+        .with_native_batches(batches);
     let saved = if beta_only {
         None
     } else {
@@ -251,23 +188,67 @@ fn tick_mode(
         }
     };
     let (plan, sources) = if let Some(plan) = saved {
+        if matches!(config.mode, Mode::Apply) {
+            if let Some(result) =
+                tick_plan::cancel_stale_recovery_base(journal, &plan, &main.tip, forge)?
+            {
+                return Ok(result);
+            }
+        }
         let sources = manifests(&config.out, &plan.sources)?;
         (plan, sources)
     } else {
-        let ready: Vec<Accepted> = cli::read(&config.parts.to_string_lossy())?;
-        let pace = super::train_pace::Pace::read(&journal.with_file_name("train-pace.json"))?;
+        let pace_path = journal.with_file_name("train-pace.json");
+        let mut pace = super::train_pace::Pace::read(&pace_path)?;
         let mut all_pulls = forge.open_trains()?;
         all_pulls.retain(|pull| !pace.recovered(&pull.head));
+        let sources = manifests(&config.out, &all_pulls)?;
+        if !beta_only && matches!(config.mode, Mode::Apply) {
+            for (pull, manifest) in all_pulls.iter().zip(&sources) {
+                if let Some((recovery, remaining)) =
+                    forge.red_recovery(repo, pull, manifest, &config.protected)?
+                {
+                    let mut plan = Plan::new(&main.tip, remaining, vec![pull.clone()], None)?;
+                    plan.recovery = Some(recovery);
+                    save_plan(journal, &plan)?;
+                    return finish_plan(
+                        repo,
+                        config,
+                        journal,
+                        main,
+                        forge,
+                        accept,
+                        plan,
+                        &[],
+                        false,
+                    );
+                }
+            }
+            if !all_pulls.is_empty() {
+                for pull in &all_pulls {
+                    if forge.train_green(pull)? {
+                        pace.record(&pull.head, true);
+                        pace.review_parked(&pull.head, forge.delta_accepted(&pull.head)?, main.at);
+                    }
+                }
+                pace.save(&pace_path)?;
+            }
+        }
         let pulls: Vec<_> = all_pulls
             .iter()
             .filter(|pull| !pace.parked(&pull.head, main.at))
-            .cloned()
             .collect();
-        let sources = manifests(&config.out, &all_pulls)?;
+        let mut ready: Vec<Accepted> = cli::read(&config.parts.to_string_lossy())?;
+        let observed: std::collections::BTreeSet<_> = ready.iter().map(|row| row.part.pr).collect();
+        ready.extend(
+            forge
+                .writer_checked_parts(&batches.accepted)?
+                .into_iter()
+                .filter(|row| !observed.contains(&row.part.pr)),
+        );
         let mut parts = combine::source_parts(&sources)?;
         let mut accepted = Vec::new();
-        for mut entry in ready {
-            entry.part.check_receipt()?;
+        for entry in ready {
             if entry.accepted_at <= 0
                 || entry.accepted_at > main.at
                 || !super::chain::full_sha(&entry.part.head)
@@ -280,15 +261,11 @@ fn tick_mode(
             if !pace.part_is_parked(&entry.part.head)
                 && !git::is_ancestor(repo, &entry.part.head, &main.tip)?
             {
-                if entry.part.own_base.is_none() {
-                    entry.part.own_base = batches
-                        .get(&entry.part.head)
-                        .map(|batch| batch.base.clone());
-                }
                 accepted.push(entry);
             }
         }
-        if beta_only || accepted.iter().any(|row| row.part.own_base.is_some()) {
+        let (native, mut accepted) = batches.admitted(accepted, beta_only, |row| &mut row.part);
+        if native {
             if !beta_only && pulls.len() >= 2 {
                 return Ok(vec![
                     r#"{"tick":"wait","reason":"two_trains_active"}"#.into()
@@ -298,7 +275,8 @@ fn tick_mode(
                 .iter()
                 .map(|row| row.part.clone())
                 .collect::<Vec<_>>();
-            let counted = accept::counted_parts(&accept, &eligible)?;
+            let promotion = beta_only.then(|| accept.for_promotion());
+            let counted = accept::counted_parts(promotion.as_ref().unwrap_or(&accept), &eligible)?;
             accepted.retain(|row| {
                 row.part.own_base.is_some()
                     && counted.contains(&row.part.pr)
@@ -321,6 +299,9 @@ fn tick_mode(
             )?;
             (plan, Vec::new())
         } else {
+            for row in &accepted {
+                row.part.check_receipt()?;
+            }
             if parts.len() > pace.cap() {
                 return Ok(vec![
                     serde_json::json!({"tick":"wait","reason":"train_capacity","cap":pace.cap()})
@@ -338,92 +319,9 @@ fn tick_mode(
             (Plan::new(&main.tip, parts, all_pulls, None)?, sources)
         }
     };
-    cli::require_base_is_tip(&main.tip, &plan.base)?;
-    let bytes = serde_json::to_vec(&plan).map_err(|e| e.to_string())?;
-    let detail = serde_json::json!({"tick":"close","plan":plan});
-    accept::require(&accept, &plan.parts)?;
-    if matches!(config.mode, Mode::Shadow) {
-        return Ok(vec![detail.to_string()]);
-    }
-    if plan.cap.is_none() {
-        for part in &plan.parts {
-            forge.require_part(part.pr, &part.head)?;
-        }
-    }
-    let b = Build {
-        repo: repo.to_owned(),
-        base: plan.base.clone(),
-        name: plan.name.clone(),
-        parts: plan.parts.clone(),
-        accept,
-        attributes: config.attributes.clone(),
-        cap: plan.cap,
-        out: config.out.clone(),
-        branch: plan.branch(),
-        resolutions: Vec::new(),
-        protected: config.protected.clone(),
-        open: BuildOpen {
-            build: plan.name.clone(),
-            policy_version: git::POLICY_VERSION.into(),
-            base: plan.base.clone(),
-            grant_digest: config.grant_digest.clone(),
-            snapshot_position: config.snapshot_position,
-        },
-    };
-    let Some(manifest) = plan.build(&b, main, &sources)? else {
-        let path = b.out.join(format!("{}.result.json", b.name));
-        let result: super::build::BuildResult = cli::read(&path.to_string_lossy())?;
-        let waiting = dependency_waiting(&plan, &result.left_out);
-        return Ok(vec![
-            serde_json::json!({"tick":"wait","reason":"conflicting_batches","waiting":waiting})
-                .to_string(),
-        ]);
-    };
-    if plan.cap.is_some() {
-        for part in &manifest.parts {
-            forge.require_part(part.pr, &part.head)?;
-        }
-        git::out(
-            repo,
-            &["update-ref", "refs/heads/beta", &manifest.train_sha],
-        )?;
-    }
-    let waiting = dependency_waiting(&plan, &manifest.left_out);
-    if beta_only {
-        return Ok(vec![
-            serde_json::json!({"tick":"beta","head":manifest.train_sha,"waiting":waiting})
-                .to_string(),
-        ]);
-    }
-    forge.require_main(&plan.base)?;
-    forge.require_joined(repo, &manifest)?;
-    pg_worker_core::run::record_io::atomic_write_private(journal, &bytes)
-        .map_err(|e| format!("tick: save pending publication: {e}"))?;
-    let replacement = forge.publish(repo, &b.branch, &manifest.train_sha)?;
-    for source in &plan.sources {
-        forge.supersede(source, &replacement)?;
-    }
-    std::fs::remove_file(journal).map_err(|e| format!("tick: finish publication: {e}"))?;
-    Ok(vec![
-        serde_json::json!({"tick":"published","plan":plan,"replacement":replacement,"waiting":waiting}).to_string(),
-    ])
-}
-
-/// Report the original heads a replay could not apply, with their pinned dependencies.
-fn dependency_waiting(plan: &Plan, left_out: &[super::train::LeftOut]) -> Vec<serde_json::Value> {
-    left_out
-        .iter()
-        .filter(|row| row.reason == super::train::Reason::Conflict)
-        .filter_map(|row| plan.parts.iter().find(|part| part.pr == row.pr))
-        .filter_map(|part| {
-            let base = part.own_base.as_deref()?;
-            let needs = part
-                .parent
-                .as_ref()
-                .map_or(base, |parent| parent.head.as_str());
-            Some(serde_json::json!({"pr":part.pr,"head":part.head,"needs": needs}))
-        })
-        .collect()
+    finish_plan(
+        repo, config, journal, main, forge, accept, plan, &sources, beta_only,
+    )
 }
 
 /// Locate each source's stored manifest and bind it to the open head before using its parts.

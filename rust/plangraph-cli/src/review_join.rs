@@ -1,7 +1,7 @@
 //! Verify split review receipts before publishing approval for the reviewed head.
 use crate::{
     atomic,
-    review::{format_approval, ReviewArgs},
+    review::{ReviewArgs, SeatOutcome},
     review_git::ResolvedRange,
 };
 use pg_worker_core::review_split::{
@@ -47,6 +47,13 @@ pub(crate) fn write_approval(
         println!("{group}");
         return Ok(1);
     }
+    if args.advisory() {
+        println!(
+            "REVIEW head={} verdict=PASS approval=none",
+            resolved.head_sha
+        );
+        return Ok(0);
+    }
     let path = args.approval.clone().unwrap_or_else(|| {
         resolved
             .git_common_dir
@@ -76,6 +83,47 @@ pub(crate) fn write_approval(
         path.display()
     );
     Ok(0)
+}
+
+/// Render the exact-head approval with its observed seat results.
+pub fn format_approval(
+    base_sha: &str,
+    head_sha: &str,
+    item: Option<&str>,
+    families: &[String],
+    outcomes: &[SeatOutcome],
+) -> String {
+    let mut lines = vec![
+        format!("ITEM: {}", item.unwrap_or("none")),
+        format!("BASE: {base_sha}"),
+        format!("WRITER_FAMILIES: {}", families.join(",")),
+    ];
+    for s in outcomes {
+        let v_str = s.verdict.map(SeatVerdict::as_str).unwrap_or("MISSING");
+        let reviewer = s
+            .reviewer
+            .as_deref()
+            .map_or_else(String::new, |name| format!(" reviewer={name}"));
+        lines.push(format!(
+            "SEAT {}/{} run={} status={} exit={} leg={} family={} verdict={} test_gaming={} harness={} files_read={:?} paths={}{reviewer}",
+            s.index,
+            s.total,
+            s.run_id,
+            s.status,
+            s.exit_code,
+            s.leg,
+            s.family,
+            v_str,
+            s.test_gaming.as_str(),
+            s.harness,
+            s.files_read.as_deref().unwrap_or("none"),
+            s.paths_summary
+        ));
+    }
+    lines.push(format!("HEAD: {head_sha}"));
+    lines.push("VERDICT: PASS".to_owned());
+    lines.push(String::new());
+    lines.join("\n")
 }
 
 /// Read a compact join from a review directory without treating raw part results as approval.

@@ -14,8 +14,12 @@ use std::{
 /// Print the authoritative status, placement and failure cause for an individual seat.
 pub(super) fn print_seat(seat: &SeatOutcome) {
     let verdict = seat.verdict.map(SeatVerdict::as_str).unwrap_or("NOREVIEW");
+    let reviewer = seat
+        .reviewer
+        .as_deref()
+        .map_or_else(String::new, |name| format!(" reviewer={name}"));
     println!(
-        "SEAT {}/{} run={} status={} leg={} family={} verdict={} test_gaming={} harness={} files_read={:?} host={:?} reason={:?} paths={}",
+        "SEAT {}/{} run={} status={} leg={} family={} verdict={} test_gaming={} harness={} files_read={:?} host={:?} reason={:?} paths={}{reviewer}",
         seat.index, seat.total, seat.run_id, seat.status, seat.leg, seat.family, verdict,
         seat.test_gaming.as_str(), seat.harness, seat.files_read.as_deref().unwrap_or("none"),
         seat.host.as_deref().unwrap_or("none"), seat.reason.as_deref().unwrap_or("none"),
@@ -23,7 +27,8 @@ pub(super) fn print_seat(seat: &SeatOutcome) {
     );
 }
 
-fn extract_seat_text(record: &Value, run_dir: Option<&Path>) -> String {
+/// Read the final answer from the seat artifact, record or captured live log.
+pub(super) fn extract_seat_text(record: &Value, run_dir: Option<&Path>) -> String {
     if let Some(dir) = run_dir {
         let review_txt = dir.join("seat").join("review.txt");
         if let Ok(content) = fs::read_to_string(review_txt) {
@@ -52,6 +57,7 @@ fn extract_seat_text(record: &Value, run_dir: Option<&Path>) -> String {
     String::new()
 }
 
+/// Evaluate a seat against the exact reviewed head and retain its launcher attribution.
 pub(super) fn evaluate_seat_record(
     index: usize,
     total: usize,
@@ -163,6 +169,8 @@ pub(super) fn evaluate_seat_record(
         reason,
         exit_code,
         leg,
+        reviewer: pg_worker_core::review_run::gpt_reviewer(record, leg_val.unwrap_or(&Value::Null))
+            .map(str::to_owned),
         family,
         harness,
         files_read,

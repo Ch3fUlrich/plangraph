@@ -100,6 +100,7 @@ impl Fixture {
                 receipt: PartReceipt {
                     head: head.clone(),
                     run_id: run_id(pr, keys[0]),
+                    writer_run_id: None,
                 },
                 head,
                 parent: (pr == 2).then(|| Parent {

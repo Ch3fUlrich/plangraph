@@ -37,6 +37,68 @@ fn go_rows(fx: &Fixture) -> usize {
     .count()
 }
 
+/// A rehearsal reads rewritten history, while live closure requires a literal Keeper GO.
+#[cfg(unix)]
+#[test]
+fn finish_resumes_a_go_row_after_the_project_history_was_rewritten() {
+    let fx = fixture();
+    let old_head = "a".repeat(40);
+    let old_base = "b".repeat(40);
+    let mut f = args(&fx, false);
+    let base = std::mem::replace(&mut f.previous_main, old_base.clone());
+    let mut host = Fake::new();
+    host.rewrite = vec![
+        (old_head.clone(), HEAD.into()),
+        (old_base.clone(), base.clone()),
+    ];
+    land_on_main(&fx, row::DECISIONS_LOG, |log| {
+        format!(
+            "{log}\n| D-7171 | other | GO #1347 GO-HEAD {old_head} |\n\
+             | D-7172 | plangraph | GO #1347 GO-HEAD {old_head} |\n"
+        )
+    });
+    let text = finish(&f, &mut host).unwrap().join("\n");
+    assert!(
+        text.starts_with("DRY-RUN D-7172 GO #1347 keys=2 (row already on main)"),
+        "{text}"
+    );
+    assert!(host.called(&["go-row", "check", "--exclude", &base, "--head", HEAD]));
+    assert!(!host.called(&["--exclude", &old_base]));
+    assert!(
+        text.contains("apply blocked: Keeper closure requires a literal GO head"),
+        "{text}"
+    );
+
+    f.apply = true;
+    host.calls.clear();
+    let error = finish(&f, &mut host).unwrap_err();
+    assert!(
+        error.contains("Keeper closure requires a literal GO head"),
+        "{error}"
+    );
+    assert!(
+        !host.called(&["go-row"]) && !host.called(&["evidence"]) && !host.called(&["merge-close"])
+    );
+
+    land_on_main(&fx, row::DECISIONS_LOG, |log| {
+        format!("{log}\n| D-7173 | plangraph | GO #1347 GO-HEAD {HEAD} |\n")
+    });
+    let text = finish(&f, &mut host).unwrap().join("\n");
+    assert!(text.starts_with("APPLY D-7173 GO #1347"), "{text}");
+    assert!(host.called(&["merge-close"]));
+
+    host.calls.clear();
+    host.rewrite.push((HEAD.into(), "c".repeat(40)));
+    let error = finish(&f, &mut host).unwrap_err();
+    assert!(
+        error.contains("Keeper closure requires a literal GO head"),
+        "{error}"
+    );
+    assert!(
+        !host.called(&["go-row"]) && !host.called(&["evidence"]) && !host.called(&["merge-close"])
+    );
+}
+
 #[test]
 fn a_rerun_after_a_red_data_pr_merges_that_pr_and_keeps_its_decision() {
     let fx = fixture();

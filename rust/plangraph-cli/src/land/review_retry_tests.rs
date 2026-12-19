@@ -1,5 +1,21 @@
 use super::*;
 
+/// A retry requests a fresh, bounded review with a receipt in the gate's answer directory.
+#[test]
+fn queued_review_requests_counted_landing_evidence() {
+    let head = "a".repeat(40);
+    let home = Path::new("/fixture");
+    let accepts = home.join("answers");
+    let request = review_args(home, home.join("work"), &head, "b".repeat(40), &accepts);
+    assert!(!request.advisory());
+    assert!(!request.no_fetch);
+    assert!(request.wait_s > 0);
+    assert_eq!(
+        request.approval,
+        Some(accepts.join(format!("approval-{head}.txt")))
+    );
+}
+
 /// A missing head stays unclassified during a partial sample, while a known head can retry.
 #[test]
 fn review_retry_distinguishes_incomplete_inventory_from_a_settled_head() {
@@ -56,6 +72,17 @@ fn a_queued_review_dispatches_only_once_and_stays_queued_on_a_stale_base() {
         }
     )
     .is_err());
+    assert_eq!(read(&path).unwrap().status, QueueState::Queued);
+    let error = dispatch(
+        &path,
+        |_| Ok(()),
+        |_, reserve| {
+            reserve()?;
+            Err("split review supervisor: review prelaunch: supervisor unavailable".into())
+        },
+    )
+    .unwrap_err();
+    assert!(error.contains("supervisor unavailable"));
     assert_eq!(read(&path).unwrap().status, QueueState::Queued);
     let result = dispatch(
         &path,

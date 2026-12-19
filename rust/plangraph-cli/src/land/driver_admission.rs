@@ -22,6 +22,7 @@ pub(super) fn admit<'a>(
     let free = 2usize.saturating_sub(occupied_slots);
     let mut ready: Vec<PartIn> = cli::read(&capacity.ready.to_string_lossy())?;
     ready.retain(|part| !pace.is_some_and(|pace| pace.part_is_parked(&part.head)));
+    let (_, ready) = request.batches.admitted(ready, false, |part| part);
     let candidates = admission::select(
         repo,
         &main.tip,

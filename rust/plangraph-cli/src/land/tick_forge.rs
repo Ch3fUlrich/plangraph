@@ -1,9 +1,15 @@
 //! Forge operations for landing trains, with exact-head checks before each mutation.
-use super::train::Manifest;
+use super::tick_recovery::{self, Recovery};
+use super::train::{Manifest, PartIn};
 use super::{cli, git, push};
+#[path = "tick_push.rs"]
+mod tick_push;
 use crate::ci_watch::github::{command, same_head_repository, Gh, Github};
 use serde_json::{json, Value};
 use std::path::{Path, PathBuf};
+use tick_push::ensure_branch;
+#[path = "tick_forge_api.rs"]
+mod tick_forge_api;
 
 pub(super) struct Forge {
     pub gh: Gh,
@@ -21,6 +27,13 @@ pub(super) struct Pull {
 pub(super) trait LandingForge {
     /// Read all same-repository trains currently open against main.
     fn open_trains(&mut self) -> Result<Vec<Pull>, String>;
+    /// Supplement READY intake with open parts whose writer checks are accepted.
+    fn writer_checked_parts(
+        &mut self,
+        _batches: &std::collections::BTreeMap<String, super::own_replay::NativeBatch>,
+    ) -> Result<Vec<super::tick::Accepted>, String> {
+        Ok(Vec::new())
+    }
     /// Verify a READY part still names the open pull request's current head.
     fn require_part(&mut self, pr: u64, head: &str) -> Result<(), String>;
     /// Require main to still name the selected base before publishing.
@@ -29,6 +42,50 @@ pub(super) trait LandingForge {
     fn require_joined(&mut self, _repo: &Path, _manifest: &Manifest) -> Result<(), String> {
         Ok(())
     }
+    /// Recognize a red run with sufficient evidence to safely remove its failing stacks.
+    fn red_recovery(
+        &mut self,
+        _repo: &Path,
+        _pull: &Pull,
+        _manifest: &Manifest,
+        _protected: &[String],
+    ) -> Result<Option<(Recovery, Vec<PartIn>)>, String> {
+        Ok(None)
+    }
+    /// Observe the exact train's latest green run.
+    fn train_green(&mut self, _pull: &Pull) -> Result<bool, String> {
+        Ok(false)
+    }
+    /// Read the delta acceptance for this tested head.
+    fn delta_accepted(&mut self, _head: &str) -> Result<bool, String> {
+        Ok(false)
+    }
+    /// Check whether the journal still refers to the latest red attempt.
+    fn recovery_current(&mut self, _pull: &Pull, _recovery: &Recovery) -> Result<bool, String> {
+        Ok(false)
+    }
+    /// Check for a prior retirement with the exact recovery notice.
+    fn recovery_retired(&mut self, _pull: &Pull, _recovery: &Recovery) -> Result<bool, String> {
+        Ok(false)
+    }
+    /// Run the failed targets on the replacement before opening the full CI pull request.
+    fn require_failed_targets(
+        &mut self,
+        _repo: &Path,
+        _manifest: &Manifest,
+        _tests: &std::collections::BTreeSet<String>,
+    ) -> Result<(), String> {
+        Err("tick: failed target replay unavailable".into())
+    }
+    /// Close an attributed red train and announce the exact dropped batches and items.
+    fn retire_red(
+        &mut self,
+        _source: &Pull,
+        _replacement: Option<&Pull>,
+        _recovery: &Recovery,
+    ) -> Result<(), String> {
+        Err("tick: red retirement unavailable".into())
+    }
     /// Recover or open a pull request for the exact built head.
     fn publish(&mut self, repo: &Path, branch: &str, head: &str) -> Result<Pull, String>;
     /// Close a source PR with a pointer to the replacement head.
@@ -36,6 +93,114 @@ pub(super) trait LandingForge {
 }
 
 impl LandingForge for Forge {
+    /// Bind open same-repository pull requests to check-only writer-run records.
+    fn writer_checked_parts(
+        &mut self,
+        batches: &std::collections::BTreeMap<String, super::own_replay::NativeBatch>,
+    ) -> Result<Vec<super::tick::Accepted>, String> {
+        super::tick_recovery::writer_checked_parts(&mut self.gh, batches)
+    }
+    /// Resolve failure ownership from the latest exact Tests attempt.
+    fn red_recovery(
+        &mut self,
+        repo: &Path,
+        pull: &Pull,
+        manifest: &Manifest,
+        protected: &[String],
+    ) -> Result<Option<(Recovery, Vec<PartIn>)>, String> {
+        let slug = self.gh.repo.clone();
+        let Some(row) = tick_recovery::latest(&mut self.gh, &slug, pull)? else {
+            return Ok(None);
+        };
+        tick_recovery::recover(
+            &mut self.gh,
+            repo,
+            &self.check_home,
+            &slug,
+            manifest,
+            &row,
+            protected,
+        )
+    }
+
+    /// Count a completed current-head Tests success for scheduling.
+    fn train_green(&mut self, pull: &Pull) -> Result<bool, String> {
+        let slug = self.gh.repo.clone();
+        Ok(tick_recovery::latest(&mut self.gh, &slug, pull)?
+            .is_some_and(|row| row["status"] == "completed" && row["conclusion"] == "success"))
+    }
+
+    /// Treat the exact delta receipt as the end of a review wait.
+    fn delta_accepted(&mut self, head: &str) -> Result<bool, String> {
+        Ok(super::delta::accepted_at(&self.check_home, head)?.is_some())
+    }
+
+    /// Refuse to act on a red observation superseded by a rerun or a new head.
+    fn recovery_current(&mut self, pull: &Pull, recovery: &Recovery) -> Result<bool, String> {
+        let row = self.read(pull.number)?;
+        if self.parse(&row)? != *pull || row["base"]["ref"] != "main" || row["merged"] == true {
+            return Ok(false);
+        }
+        if row["state"] == "closed" {
+            return Ok(tick_recovery::retired(&row, pull, recovery));
+        }
+        let slug = self.gh.repo.clone();
+        Ok(
+            tick_recovery::latest(&mut self.gh, &slug, pull)?.is_some_and(|run| {
+                run["id"] == recovery.run
+                    && run["run_attempt"] == recovery.attempt
+                    && run["status"] == "completed"
+                    && run["conclusion"] == "failure"
+            }),
+        )
+    }
+
+    /// Reconcile a closure after its journal was interrupted.
+    fn recovery_retired(&mut self, pull: &Pull, recovery: &Recovery) -> Result<bool, String> {
+        let row = self.read(pull.number)?;
+        Ok(self.parse(&row)? == *pull
+            && row["base"]["ref"] == "main"
+            && tick_recovery::retired(&row, pull, recovery))
+    }
+
+    /// Dispatch only the original failed targets before opening the replacement PR.
+    fn require_failed_targets(
+        &mut self,
+        repo: &Path,
+        manifest: &Manifest,
+        tests: &std::collections::BTreeSet<String>,
+    ) -> Result<(), String> {
+        let branch = format!("land/train-{}", manifest.build);
+        if self
+            .open_trains()?
+            .iter()
+            .any(|pull| pull.branch == branch && pull.head == manifest.train_sha)
+        {
+            return Ok(());
+        }
+        let checkout = git::Checkout::new(repo, &manifest.train_sha)?;
+        super::join_regressions::run_recorded(
+            checkout.path(),
+            tests.clone(),
+            &|| crate::base_fresh::python_command(None),
+            super::join_check::JOINED_DEADLINE,
+        )
+    }
+
+    /// Publish the drop notice and close the original pull request in one forge update.
+    fn retire_red(
+        &mut self,
+        source: &Pull,
+        replacement: Option<&Pull>,
+        recovery: &Recovery,
+    ) -> Result<(), String> {
+        let notice = tick_recovery::report(source, replacement, recovery);
+        if let Some(replacement) = replacement {
+            self.require_open(replacement)?;
+        }
+        self.close_source(source, &notice)
+    }
+
     fn require_joined(&mut self, repo: &Path, manifest: &Manifest) -> Result<(), String> {
         let branch = format!("land/train-{}", manifest.build);
         if self
@@ -85,6 +250,7 @@ impl LandingForge for Forge {
             }
             return Ok(pull);
         }
+        super::prior_ci::require(repo, branch, head)?;
         ensure_branch(repo, branch, head)?;
         self.request(
             "--method",
@@ -109,11 +275,19 @@ impl LandingForge for Forge {
 
     /// Close a still-open source at its frozen head and leave the replacement pointer on its PR.
     fn supersede(&mut self, source: &Pull, replacement: &Pull) -> Result<(), String> {
-        let row = self.read(source.number)?;
         let pointer = format!(
             "Superseded by #{} at `{}`.",
             replacement.number, replacement.head
         );
+        self.require_open(replacement)?;
+        self.close_source(source, &pointer)
+    }
+}
+
+impl Forge {
+    /// Confirm the source identity and leave its retirement record in the same mutation.
+    fn close_source(&mut self, source: &Pull, pointer: &str) -> Result<(), String> {
+        let row = self.read(source.number)?;
         let body = row["body"].as_str().unwrap_or_default();
         if self.parse(&row)? != *source || row["base"]["ref"] != "main" {
             return Err(format!("tick: source train #{} moved", source.number));
@@ -130,7 +304,6 @@ impl LandingForge for Forge {
                 source.number
             ));
         }
-        self.require_open(replacement)?;
         self.request(
             "--method",
             &[
@@ -145,98 +318,6 @@ impl LandingForge for Forge {
     }
 }
 
-/// Advertise the candidate to build hosts without starting CI.
-fn ensure_branch(repo: &Path, branch: &str, head: &str) -> Result<(), String> {
-    let reference = format!("refs/heads/{branch}");
-    check_expected_head(
-        branch,
-        head,
-        &git::out(repo, &["rev-parse", "--verify", &reference])?,
-    )?;
-    let remote = git::out(
-        repo,
-        &[
-            "ls-remote",
-            "--heads",
-            "origin",
-            &format!("refs/heads/{branch}"),
-        ],
-    )?;
-    match remote.split_whitespace().next() {
-        None => push::run(repo, branch),
-        Some(tip) if tip == head => Ok(()),
-        Some(tip) => Err(format!(
-            "tick: remote {branch} is at {tip}, expected {head}"
-        )),
-    }
-}
-
-impl Forge {
-    /// Read a pull request again before mutating it.
-    fn read(&mut self, pr: u64) -> Result<Value, String> {
-        self.gh.value(&format!("pulls/{pr}"))
-    }
-
-    /// Bind mutations to an open main-bound PR at the known branch and head.
-    fn require_open(&mut self, pull: &Pull) -> Result<Value, String> {
-        let row = self.read(pull.number)?;
-        if row["state"] != "open" || row["base"]["ref"] != "main" || self.parse(&row)? != *pull {
-            return Err(format!(
-                "tick: replacement train #{} moved or closed",
-                pull.number
-            ));
-        }
-        Ok(row)
-    }
-
-    /// Decode a same-repository PR without accepting a lookalike branch in a fork.
-    fn parse(&self, row: &Value) -> Result<Pull, String> {
-        if !same_head_repository(row, &self.gh.repo) {
-            return Err("tick: train PR belongs to another repository".into());
-        }
-        Ok(Pull {
-            number: row["number"]
-                .as_u64()
-                .filter(|n| *n != 0)
-                .ok_or("tick: missing PR number")?,
-            branch: row["head"]["ref"]
-                .as_str()
-                .ok_or("tick: missing PR branch")?
-                .into(),
-            head: row["head"]["sha"]
-                .as_str()
-                .filter(|s| super::chain::full_sha(s))
-                .ok_or("tick: invalid PR head")?
-                .into(),
-        })
-    }
-
-    /// Retain this repository's train branches in PR number order.
-    fn matching_trains(&self, rows: Vec<Value>) -> Result<Vec<Pull>, String> {
-        let mut trains = rows
-            .iter()
-            .filter(|row| {
-                same_head_repository(row, &self.gh.repo)
-                    && row["head"]["ref"]
-                        .as_str()
-                        .is_some_and(push::is_train_branch)
-            })
-            .map(|row| self.parse(row))
-            .collect::<Result<Vec<_>, _>>()?;
-        trains.sort_by_key(|pull| pull.number);
-        Ok(trains)
-    }
-
-    /// Apply one forge mutation through the existing command adapter.
-    fn request(&self, method_flag: &str, args: &[&str]) -> Result<(), String> {
-        let endpoint = format!("repos/{}/{}", self.gh.repo, args[1]);
-        let mut request = vec!["api", method_flag, args[0], endpoint.as_str()];
-        request.extend_from_slice(&args[2..]);
-        command("gh", &request)
-            .map(|_| ())
-            .map_err(|error| format!("tick: {} {}: {error}", args[0], args[1]))
-    }
-}
 /// Compare the exact observed CI head with the commit being considered.
 pub(super) fn check_expected_head(name: &str, tested: &str, actual: &str) -> Result<(), String> {
     if super::chain::full_sha(tested) && tested == actual {

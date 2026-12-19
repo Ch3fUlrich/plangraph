@@ -37,6 +37,7 @@ atomic batch refuse with `conflict`, msg
 `base_seq <n>: changed after base_seq: <keys>`, listing ALL stale keys, nothing
 applied; not available with `--per-op` (exit 2); other ops are not checked;
 keys created earlier in the batch are never stale.
+The dry-run deadline warning applies to atomic batches over 100 operations.
 
 `rehome` only moves OPEN, non-done items (the keeper refuses others) and records an alias `old -> new`.
 
@@ -64,13 +65,25 @@ item key in `plan`/`ok` lines. `--token-file` is required and never printed.
 
 ```
 python3 tools/apply_batch.py BATCH.yaml --url http://127.0.0.1:${KEEPER_PORT} \
-    --token-file PATH [--dry-run] [--preview] [--from N] [--per-op] [--allow-no-whoami]
+    --token-file PATH [--dry-run] [--allow-stale] [--preview] [--from N] [--per-op] [--allow-no-whoami]
 ```
 
-`--dry-run` stays offline and notes list-replacement of depends_on;
-`--dry-run --preview` runs the batch on the keeper in a transaction that is
-rolled back and prints what would be dropped / refused; ends
-`preview: nothing applied (dry run on the keeper)`.
+`--dry-run` prints the tool checkout's commit and fetches `origin/main` to count
+missing commits. A checkout behind `origin/main` exits 4 unless `--allow-stale`
+is passed. When the fetch fails, the dry run reports `unknown, no fetch`.
+The dry run uses the native `plangraph apply-batch-dry-run` command and
+loads the checkout's Keeper validators through Python. The script uses
+`plangraph` from `PATH` or invokes Cargo when the source checkout is available.
+The checkout's Python runtime must be available on the host.
+Linux and macOS builds record the configured interpreter's shared-library
+directory so hooks can invoke the CLI with a clean environment.
+Refusals identify the original batch operation. The dry run checks definition
+text lengths, review tiers and the serialized request body before reporting
+the plan. A reachable Keeper validates the batch in a transaction that rolls
+back and reports `preview: nothing applied (dry run on the keeper)`. An offline
+dry run checks the submitted definitions locally. `--preview` and changes to
+stored `done_criteria` require a Keeper connection. Plans flag replacements of
+the entire `depends_on` list.
 `--from N` resumes at op N (1..ops, else exit 2). A live run first prints
 `acting as <name> (<role>)` from `whoami` and refuses on principal/role
 mismatch. Whoami failures (including no-route) refuse with exit 2 unless

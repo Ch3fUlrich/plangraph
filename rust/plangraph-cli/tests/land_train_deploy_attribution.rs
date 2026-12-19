@@ -25,6 +25,7 @@ fn part(pr: u64, head: &str, base: &str, parent: Option<Parent>) -> PartIn {
         receipt: PartReceipt {
             run_id: format!("run-fixture{pr}"),
             head: head.into(),
+            writer_run_id: None,
         },
         own_base: Some(base.into()),
     }

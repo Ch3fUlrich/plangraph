@@ -34,6 +34,7 @@ pub(super) fn drop_parts(
                     pr,
                     writer_run: request
                         .batches
+                        .accepted
                         .get(&head)
                         .and_then(|batch| batch.writer.clone()),
                     head,
@@ -41,6 +42,11 @@ pub(super) fn drop_parts(
                     part_receipt: part.receipt.clone(),
                     tests: tests.clone(),
                     log: log.clone(),
+                    items: crate::land::tick_recovery::part_items(
+                        repo,
+                        &ready.manifest.base,
+                        part,
+                    )?,
                 };
                 evicted.push(match &mut pace {
                     Some(pace) => json!(pace.park_part(parked)),

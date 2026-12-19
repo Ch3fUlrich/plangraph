@@ -29,6 +29,7 @@ impl Fixture {
             .arg(state.path())
             .env("PLANGRAPH_HOST", host)
             .env("XDG_CONFIG_HOME", state.path().join("config"))
+            .env("PLANGRAPH_SITE_CONFIG", state.path().join("site.toml"))
             .env("PG_SPAWND_ADAPTER", script)
             .env("PG_SPAWND_LAUNCH_CMD", launch)
             .spawn()
@@ -330,6 +331,7 @@ fn records(f: &Fixture) -> Vec<Value> {
         })
         .collect()
 }
+/// Invalid spawn requests record their refusal before invoking the route adapter.
 #[test]
 fn spawn_validation_records() {
     let mut cases = vec![
@@ -371,26 +373,21 @@ fn spawn_validation_records() {
         a[key] = value;
         cases.push((a, message.into(), "ParameterRefused", 2, "refused"));
     }
-    for option in [
-        "seats",
-        "model_or_combo",
-        "override_reason",
-        "review_scope",
-        "card.findings",
+    for (option, role) in [
+        ("seats", "implement"),
+        ("model_or_combo", "review"),
+        ("override_reason", "review"),
+        ("review_scope", "review"),
+        ("card.findings", "implement"),
     ] {
-        let mut a = json!({"prompt":"p","card":{"x":1},"role":"review"});
-        if option == "card.findings" {
-            a["card"]["findings"] = json!([1]);
-            a["role"] = json!("implement");
-        } else {
-            a[option] = if option == "seats" {
-                json!(true)
-            } else {
-                json!("value")
-            };
+        let mut args = json!({"prompt":"p","card":{"x":1},"role":role});
+        match option {
+            "seats" => args[option] = json!(true),
+            "card.findings" => args["card"]["findings"] = json!([1]),
+            _ => args[option] = json!("value"),
         }
         cases.push((
-            a,
+            args,
             format!("{option} is not supported by pg-spawnd yet; use the Python spawner"),
             "ParameterRefused",
             2,
@@ -401,8 +398,9 @@ fn spawn_validation_records() {
     for (args, message, kind, exit, status) in cases {
         let before: Vec<_> = records(&f).iter().map(|r| r["run_id"].clone()).collect();
         let role = args.get("role").cloned().unwrap_or(json!("implement"));
-        let r = f.call("spawn", args);
-        assert_eq!(r["error"]["code"], -32602, "{r}");
+        let r = f.call("spawn", args.clone());
+        assert_eq!(r["error"]["code"], -32602, "{args}: {r}");
+        assert!(!f.state.path().join("argv").exists(), "{args} was routed");
         assert_eq!(r["error"]["message"], message);
         assert_eq!(r["error"]["data"]["type"], kind);
         let all: Vec<_> = records(&f)

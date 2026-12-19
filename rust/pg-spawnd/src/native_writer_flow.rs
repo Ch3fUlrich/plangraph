@@ -370,6 +370,21 @@ pub(super) fn writer_attempt(
             }
             base_retries = 0;
             if review["status"] == REVIEW_DEFERRED {
+                if let Err(failure) = run_checked_head(driver, record, &head)? {
+                    fixes += 1;
+                    if fixes > FAST_CHECK_FIXES || session.is_empty() {
+                        return Err((7, format!("fast checks failed on {head}: {failure}")));
+                    }
+                    resume(driver, record, &session, &format!(
+                        "The fast checks failed on {head}:\n{failure}\nFix the cause, commit and end your turn."
+                    ))?;
+                    continue;
+                }
+                verify_round_head(driver, record, &session, &head)?;
+                record["writer_checks_only"] = json!({
+                    "head": head,
+                    "accepted_at": chrono::Utc::now().timestamp(),
+                });
                 record["review_status"] = json!(REVIEW_DEFERRED);
                 record["review_causes"] = review["causes"].clone();
                 record["status_line"] = json!("DEFERRED");

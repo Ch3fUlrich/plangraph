@@ -107,6 +107,7 @@ fn publish(
         if git::out(repo, &["rev-parse", "--verify", MAIN_REF])? != main {
             return Err("remerge: main moved before publication".into());
         }
+        super::delivery::record(repo, manifest)?;
         git::out(repo, &["update-ref", &reference, &manifest.train_sha, old])
     })();
     if let Err(error) = moved {
@@ -202,6 +203,10 @@ mod tests {
         assert_eq!(g(repo, &["rev-parse", branch]), next.train_sha);
         assert_eq!(g(repo, &["rev-parse", &format!("{branch}^2")]), main);
         assert_ne!(next.train_sha, manifest.train_sha);
+        assert_eq!(
+            super::super::delivery::source_heads(repo, &next.train_sha).unwrap(),
+            Some(vec![second_part]),
+        );
         assert_eq!(
             Manifest {
                 train_sha: manifest.train_sha.clone(),

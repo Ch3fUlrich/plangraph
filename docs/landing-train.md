@@ -56,11 +56,13 @@ recomputed), `--open`, `--freeze` and `--result`.
 Pass `build --accept-dir DIR` the launcher's review answers. The build requires a completed
 `VERDICT: ACCEPT` with `FILES READ:` and one full `HEAD:` for each receipt. A run belongs to exactly
 one answer across the directory, including answers on older heads. Unreadable answers refuse the
-check. The default single-seat leg is Hydrogen. Use `--single-seat LEGS` with an approved list of
-exact leg IDs to override it. The two required OpenCode legs can qualify together on distinct runs
-at the same head. Redispatching an already passing slot preserves the pair. A valid joined review
-counts in both train selection and verification. The build prints one line per part with its
-review run and answer filename.
+check. Single seats use the [train part rules](spawner-reliability.md#train-part-single-seat-rules) in the
+review route policy. Set `PLANGRAPH_ROUTE_POLICY` to load a replacement policy at runtime.
+The gate refuses a missing file or a policy without `_train_part_single_seat`. Use
+`--single-seat LEGS` with an approved list of exact leg IDs to override the policy.
+The two required OpenCode legs can qualify together on distinct runs at the
+same head. The manifest's `review_rules` maps each merged part's PR number to its
+admitting entry. The build prints each review run and answer filename.
 The train orders a replayed part after its registered parent when both are selected.
 Joined checks fetch only a valid alpha or train branch ref, and push checks inspect
 the pinned candidate tree for the lane gate policy.
@@ -159,14 +161,36 @@ caller-supplied snapshots and had no production entry point.
 the selected GO statement as a JSON string, or `null` when the cell has no single GO ruling.
 Keeper calls this command for decision cells containing uppercase `GO`. The train collector
 and landing verifier use the same parser for timestamp prefixes and numbered rulings.
+Keeper ignores a decision cell when the configured parser is unavailable or its reply is invalid.
 
 For schema-raising batches, `merge_batch land --go-row FILE` uses `plangraph go-statement` to
 read the GO for the exact PR and head. The Rust batch landing fixture puts the Cargo-built CLI
 on `PATH` so it exercises this parser with an isolated home and forge.
 
-The Rust GO-row fixtures set `PG_KEEPER_POLICY_BIN` to the `plangraph` executable from their Cargo build or test archive.
+`plangraph go-statement --document` reads an entire decisions log on standard input and
+writes a JSON object keyed by canonical decision ID. It omits duplicate IDs and rows
+without an unambiguous GO. Each record includes the selected statement, optional timestamp
+prefix, GO-KEYS scope, optional PR number and repository qualifier, and the full GO-HEAD
+when exactly one is present. An absent GO-KEYS block yields a null scope. A malformed block
+yields an empty scope. A key ending in punctuation invalidates the block.
+
+The Rust GO-row fixtures use the `plangraph` executable beside their Cargo test binaries.
 For a local package-only test run, build it first with
 `cargo build -p plangraph-cli --bin plangraph` from `rust/`.
+
+### Publish a computed GO
+
+Run the installed `plangraph land-train go-publish` with the train's verify
+arguments, `--pr`, `--ci-run`, `--attempt`, `--data-repo`, `--accept-dir`,
+`--item` and `--review-run`. The publisher checks the frozen READY receipts,
+the open item keys, the accepted delta, and the exact full CI attempt from
+live sources. It prints the proposed row by default. With `--apply yes`, it
+publishes a row-only PR to the protected decisions branch, checks for evidence
+changes before merging the row, and confirms the exact row on decisions main.
+
+The row carries the repository, PR, effective base, head, tree, manifest
+digest, CI run and attempt. The verifier refuses a computed row when any of
+those bindings changes.
 
 Run `plangraph land-train go-collect` with the proof arguments from `land-train verify` and
 `--pr N --ci-run ID --attempt N --data-repo DIR --evidence-out FILE`. The repository comes from the
@@ -177,10 +201,11 @@ checks the delta seat with the same verifier as `land-train admit`. Without a re
 the missing admission so failed or pending CI can still be inspected.
 
 The collector reads the selected Actions attempt, paginates its jobs and deduplicates deliveries by
-job ID. Conflicting outcomes or source identities stop collection. The CI tree comes from a
-successful exact-attempt status by the trusted CI publisher. Failed and pending job conclusions stay
-in the file, including when there is no matching tree status. A final read checks the PR head,
-base, main tip and the run's latest attempt before atomically publishing the evidence file. Reusing
+job ID. Conflicting outcomes or source identities stop collection. A successful full dispatch
+checks out the exact branch head and supplies its tree. A historical full PR run still needs a
+successful exact-attempt status by the trusted CI publisher. The file retains failed and pending
+job conclusions. A final read checks the PR head, base, main tip and the run's latest attempt
+before atomically publishing the evidence file. Reusing
 the output path for the same attempt replaces the observation in place. Use a different output
 path for each attempt retained for comparison.
 
@@ -230,6 +255,45 @@ Use `--review` for a foreground review. For a detached user unit, add
 lifecycle journal. The unit result records the child exit code and reports
 a stuck-work alert for a failed child or empty review.
 
+## Beta push admission
+
+`plangraph land-train drive` records admission for a candidate selected to
+land after verifying its frozen selection, replaying its Git history, and
+checking the exact part reviews and full CI. Dispatch the Tests workflow on the
+candidate's `land/train-*` branch before promotion to `beta` or `beta-2`.
+
+The pre-push hook requires the recorded candidate SHA and part SHAs for both
+beta refs. It rechecks published main, the current part PR heads, and every
+required job in the latest successful full dispatch attempt for the candidate
+head. Historical full PR runs can use their trusted `ci-full` tree witnesses.
+The hook checks prior CI on the candidate branch and source receipts for newly
+introduced jobs. A changed candidate needs new admission. A moved, closed, or
+already landed part prevents promotion.
+
+### New workflow jobs
+
+A train that introduces a workflow job needs a green result for the job on
+the last active part carrying the exact workflow blob. The proof uses the
+original reviewed head, including after a main remerge or a replay of the
+part. Run
+`plangraph land-train check-chain` to see the source branch and the successful
+Actions attempt and job IDs.
+
+## Replay earlier CI failures
+
+Before updating a train or an open PR whose previous Tests attempt failed, run
+`plangraph land-train replay-prior-ci --repo . --branch BRANCH --head SHA`.
+The receipt binds the candidate SHA, branch, attempt and failed job IDs to the
+exact Rust and pytest cases replayed in a disposable checkout. The push hook
+and train publication check the receipt against the latest forge evidence.
+A cancelled or pending rerun leaves a preceding failed attempt in force.
+If an attempt failed before any job failed, replay records that attempt with
+an empty job list and checks earlier attempts for unresolved failures.
+
+For Windows replay set `PLANGRAPH_CI_WINDOWS_HOST` to a native Windows registry
+host with Plangraph and Rust installed. An unidentified failure refuses
+admission. Retry a suspected flake with `gh run rerun RUN_ID --failed`.
+
 ## Close a landed train
 
 `plangraph land-train finish --pr N --previous-main SHA --data-repo DIR [--repo DIR]
@@ -262,6 +326,18 @@ another row took that D-id on the data main meanwhile: then the row is written a
 D-id on a new branch and the stale PR is closed. Keys the keeper shows `done` or `cancelled` are
 skipped.
 
+For a rewritten project, set `PG_SCHEMA` and `PG_DSN` in the environment of
+`land-train finish`, `land-train go-collect`, and `land-train keeper-schema --slug OWNER/NAME`.
+The commands read the project's
+[recorded commit aliases](KEEPER.md#read-commit-aliases-for-a-landing-rehearsal) to match recorded
+GO heads for rehearsal. The collector keeps the literal head in the evidence,
+and live approval requires that head to match the candidate exactly. Finish
+and keeper-schema also resolve the local Git range. Finish queries hosted CI
+using the head reported by the forge. `finish --apply` requires a literal GO
+head that matches the forge and local history before it writes closure evidence.
+Keep production history intact until the Keeper server's evidence and closure verifiers
+also resolve the project map.
+
 Without `--apply` it does every read and the `go-row check` and prints the row and what it would
 write. The keeper commands come from `--keeper-router` / `--keeper-l1` or `PG_LAND_KEEPER_ROUTER` /
 `PG_LAND_KEEPER_L1` (a command line split on spaces). Set `PG_URL` and the system
@@ -269,6 +345,7 @@ write. The keeper commands come from `--keeper-router` / `--keeper-l1` or `PG_LA
 
 `merge_batch.py push` labels a new train PR into main `ci-full` through the REST labels endpoint
 when it opens it (`gh pr edit --add-label` fails on repositories with classic project cards).
+GitHub's merge queue selects the automatic full run through its `merge_group` event.
 The batch commands use the installed `plangraph` on PATH for Keeper and rollout commands, with
 `PLANGRAPH_BIN` as a fallback. A push can record the branch and PR when the journal CLI is
 unavailable and prints a warning. Keeper-backed settlement still requires the journal.
@@ -281,6 +358,14 @@ the proposed parts before creating its branch. Push repeats the check on the act
 pushing. The preflight lists unbound reviews, unmet item dependencies, a stale base and migration
 errors together. It names any `MIGRATION <version>` required in the GO row. The landing journal
 returns the keeper's reason and HTTP status on a refusal.
+
+Native writer startup publishes its owner identity before workspace checks and
+preserves cancellation recorded before the supervisor starts.
+Settlement reuses a cooperative writer-stop receipt for the merge SHA named
+in the receipt. When resuming against a different merge, the owner-local
+agent checks containment and the writer's current head before recording a
+new receipt. A writer with an active supervisor or surviving processes
+reports `stopping` until the owner reaches a quiescent boundary.
 
 ## A red train
 
@@ -363,6 +448,7 @@ with `cut_gate::pin_env`. It uses the train's Rust `plangraph ci entry-set` when
 `tools/ci_select.py entry-set` under isolated Python (`-I -B`). After either selector succeeds, the join command
 prints `join ok` and notes that the scratch head is discarded. When a selector fails, the join command reports
 the exact batch base, batch head and train head, followed by up to 40 lines from the end of combined output.
+The joined regression inventory runs the Rust pre-push fixtures with the built CLI, including missing-preflight and refusal logging checks.
 
 ## Documentation writeback
 
@@ -407,11 +493,10 @@ whose files do not ship in a deployed unit or binary. When `PG_LANDING_HOSTS` or
 `PG_LAND_DEPLOY_HOSTS` is unset, host registry lookup falls back to the site config's
 `paths.hosts` (`~/.config/plangraph/hosts.json` by default).
 
-The tests workflow groups events by pull request and head. A completed full
-`ci-gate` records its result against the exact PR merge commit, and a subsequent
-label event reflects that result. Applying `ci-full` to an affected-only merge
-candidate makes it eligible for a full run. A PR marked `land-part` keeps the
-affected selection.
+The tests workflow reports affected checks on the pull request's `ci-gate`.
+The merge group receives a separate `ci-gate` for the full suite before GitHub
+lands it. A manual dispatch can also run the full suite. Native batch
+publication requests `land-part` when opening its draft PR.
 
 ### Legacy train timer
 
@@ -421,8 +506,21 @@ It also names the registrar's `parts` JSON file, `accept_dir`, and the train art
 directory `out`, and carries the build's `grant_digest` and `snapshot_position`. Pass
 `single_seat`, `attributes` (Git attributes text), and `protected` when the build
 uses those settings. Use absolute paths for scheduled invocations. Each READY row
-has `part` (the regular builder's READY entry) and `accepted_at` (epoch seconds from
-the registrar's acceptance record).
+has `part` and `accepted_at` (epoch seconds from the registrar's acceptance).
+The train reader discovers native heads in the shared and host-scoped run directories
+under local Plangraph state. Native replay requires passing writer checks and a counted
+review for the exact head before moving beta or publishing a computed GO for main.
+When the launcher records an empty review route, the writer's exact passing checks
+can still qualify a candidate for CI. The beta cut, beta push admission, and
+computed GO refuse a part whose only receipt is the writer's checks.
+
+Apply ticks bring published alpha up to main before the CI decision for the
+next train. Catch-up keeps locally integrated heads when they extend published
+alpha, checks patch equivalence on each conflicted path, and
+preserves unrelated main changes. See [main catch-up on landing ticks](landing-train/ALPHA-GATHERS-EVERY-WRITER-HEAD-BY-CODE.md#main-catch-up-on-landing-ticks).
+
+Writer intake publishes the exact Git merge result from the fetched alpha
+history. See [alpha intake](landing-train/ALPHA-GATHERS-EVERY-WRITER-HEAD-BY-CODE.md#alpha-intake).
 
 The tick checks main and closes a selection when three uncovered parts are ready
 or the oldest has waited an hour. It also combines multiple open trains even
@@ -433,18 +531,28 @@ Keep each source's manifest in `out`, named
 after the branch suffix. The validator rechecks each source head, the counted
 part reviews and the complete replacement before publication.
 
-Shadow mode prints the closing plan. Apply mode publishes one replacement PR,
+Shadow mode prints the closing plan, including saved recovery plans. Apply mode publishes one replacement PR,
 and closes the source PRs with a pointer to the verified replacement head. The
 replacement's opening event starts full CI through the train branch rule.
 The Git common directory holds the tick lock and the pending
 publication journal. A retry recovers the published branch or PR at its exact
 head. If a source or main moves while publication is pending, the journal keeps
 the selection for the landing owner to diagnose.
+Parallel admission and the tick prefer native heads with valid writer receipts.
+Legacy parts remain eligible when no native receipt binds.
 
-The landing owner can install the user units `pg-land-train-tick.service` and
-`pg-land-train-tick.timer`. Set `PG_LAND_TICK_REPO` and `PG_LAND_TICK_CONFIG` in
-`~/.config/plangraph/land-train-tick.env`. The timer checks each minute, and the
-JSON mode controls whether each tick reports or applies its plan.
+Set `PG_LAND_TICK_REPO` and `PG_LAND_TICK_CONFIG` in
+`~/.config/plangraph/land-train-tick.env` to run the timer each minute. The JSON
+mode controls whether it reports or applies its plan. A [computed-GO request](computed-go-landing.md)
+can verify a published GO in shadow mode or call the guarded land command.
+
+In apply mode the tick observes red Tests attempts on its exact open train
+heads. If each failed target has one owner, it parks the implicated batch heads
+and their dependent stacks. It replays the retained selection, runs the failed
+targets and the required push policy checks, then opens one replacement PR
+for full CI. The retired PR and the tick outcome identify the dropped batches
+and their Plan-Item keys. The saved replacement plan lets a restart resume
+publication at the same head.
 
 ### Drive observed parallel trains
 
@@ -457,8 +565,8 @@ paths for `manifest`, `open`, `freeze`, `parts`, and `result` artifacts. Include
 `out`, `accept_dir`, `grant_digest`, and `snapshot_position`. Rebuilds use
 `single_seat`, `attributes` text and `protected` paths when supplied.
 
-Each invocation executes one transition. A landing handoff carries the tested
-head and replay proof for the existing GO gate. A remerge advances the local
+Each invocation executes one transition. A landing handoff carries the tested head and replay proof
+for the GO gate and requires [full host-suite evidence](spawner-seats.md#full-host-suite-evidence-for-integration) verified against the coordinator's saved delivery. A remerge advances the local
 branch and gives the caller one new head for full CI and a remerge-diff review.
 A combination or red-train split uses the regular builder and preserves the
 original part receipts. The caller publishes remerges and any candidates emitted
@@ -470,8 +578,9 @@ lock.
 The optional `admission` object starts new trains when no observed train needs
 a transition. It supplies the regular READY parts file as `ready`, and the
 controller's currently free `free_hosts` and `free_runners` counts after
-accounting for work already in progress. Each candidate keeps its whole stack
-and uses paths disjoint from the published trains and other candidates. A
+accounting for work already in progress. Native candidates use the tick's receipt check.
+The tick excludes READY heads already reachable from main before considering receipts.
+Candidates keep whole stacks and use paths disjoint from published trains and other candidates. A
 green train parked while waiting for review releases its CI slot and keeps
 its parts reserved while the train remains open. A
 `test_parallel` result names the candidates the controller can start together.
@@ -497,6 +606,10 @@ When ancestry cannot be resolved, the line report starts with `INCOMPLETE`
 and lists the heads it could classify. The count command returns an error
 until the projection is complete.
 
+The `alpha.intake` check also uses fresh host readiness and configured writer
+caps. It reports a ready host with unused places after 30 minutes without a
+run while another host is at its writer cap.
+
 Provide `--accept-dir DIR` and optionally `--single-seat LEGS` to compare the
 historical receipt with the current train seat policy. The oversight runner
 takes the corresponding settings from `PG_LAND_ACCEPT_DIR` and
@@ -508,6 +621,10 @@ owning writer run is available. Otherwise it stores one review request for
 the repository, head and counting policy. Dispatch it with
 `plangraph land-train review-queued --repo DIR --head SHA --accept-dir DIR`
 with the same seat settings. Dispatch rechecks the head and seat policy.
+A successful retry writes the exact-head joined review receipt under `--accept-dir`.
+For an explicit follow-up to a prior verdict, pass its commit to
+`plangraph review --previous-head SHA`. This refuses a head that introduces
+no new commits before it schedules a seat.
 A stale base or an error before seat dispatch keeps the request queued. An
 unknown submission result stays on the request for inspection.
 If an incomplete observation omits the requested head, the request stays
@@ -524,7 +641,9 @@ build's `--base`, `--name`, unused `--parts` output path, `--accept-dir`,
 
 The command checks the train replay and reads the failed jobs of that exact
 attempt. It checks the CI Watch ledger for the same named test on each part's
-frozen PR head and checks which part exclusively changed the pytest file.
+frozen PR head and checks which part exclusively changed the pytest or Rust
+integration test file. It reads Cargo package names from the failed train's
+committed manifests.
 When the evidence identifies the same single part for every failure, the
 command prints that part number and writes the remaining parts and their
 original replay bases to `--parts`. The printed build command uses the new
@@ -551,6 +670,9 @@ Parallel admission applies the same cap to READY stack prefixes. Red recovery pa
 The build-host check runs recorded failures before the fixed regression inventory and affected checks.
 See [joined preflight](landing-train/CI-TRAIN-REDS-FOUND-BEFORE-CI.md) for replay selection and host requirements.
 The inventory includes the Rust and Temporal setup fixtures and a Windows cross-check.
+
+`land-train fold-docs` prepares its disposable checkout in the repository's
+managed `trains` directory on hosts with a configured work root.
 The CI selector's Rust input scan runs as part of the Rust tests.
 
 The Windows replay parser reads the candidate workflow's Windows Rust jobs in

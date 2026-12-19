@@ -5,87 +5,9 @@ use std::fs;
 #[path = "finish_trailer_tests.rs"]
 mod trailer_tests;
 
-const HEAD: &str = "e4349e064cddfff602de2faa35210964061dee03";
-const MERGE: &str = "2b6e677d927e33a0ad7217ea73e216fa9d09f46e";
-const PREVIOUS: &str = "12300331d1b52f27eb96895a15eb1177c289b2bd";
-const LOG: &str = "# Decisions log\n\n| id | project | decision |\n|---|---|---|\n| D-7170 | plangraph | old row |\n";
-const CHANGES: &str = "# CHANGELOG (frozen)\n- D-7170: old line\n";
-
-fn sh_git(dir: &Path, args: &[&str]) -> String {
-    let out = Command::new("git")
-        .arg("-C")
-        .arg(dir)
-        .args(args)
-        .output()
-        .unwrap();
-    assert!(out.status.success(), "git {args:?}: {out:?}");
-    String::from_utf8(out.stdout).unwrap().trim().to_owned()
-}
-
-struct Fixture {
-    _dir: tempfile::TempDir,
-    train: PathBuf,
-    data: PathBuf,
-    origin: PathBuf,
-}
-
-/// A train checkout whose origin names `o/plangraph`, and a data clone of a bare `o/router-data`.
-fn fixture() -> Fixture {
-    let dir = tempfile::tempdir().unwrap();
-    let train = dir.path().join("train");
-    let origin = dir.path().join("o/router-data.git");
-    let seed = dir.path().join("seed");
-    let data = dir.path().join("data");
-    for path in [&train, &seed] {
-        fs::create_dir_all(path).unwrap();
-        sh_git(path, &["init", "-q", "-b", "main"]);
-    }
-    sh_git(
-        &train,
-        &[
-            "remote",
-            "add",
-            "origin",
-            "https://github.com/o/plangraph.git",
-        ],
-    );
-    fs::create_dir_all(seed.join("router/docs")).unwrap();
-    fs::write(seed.join(row::DECISIONS_LOG), LOG).unwrap();
-    fs::write(seed.join(row::CHANGELOG), CHANGES).unwrap();
-    for (key, value) in [("user.name", "t"), ("user.email", "t@example.test")] {
-        sh_git(&seed, &["config", key, value]);
-    }
-    sh_git(&seed, &["add", "-A"]);
-    sh_git(&seed, &["commit", "-qm", "seed"]);
-    sh_git(
-        dir.path(),
-        &[
-            "clone",
-            "-q",
-            "--bare",
-            seed.to_str().unwrap(),
-            origin.to_str().unwrap(),
-        ],
-    );
-    sh_git(
-        dir.path(),
-        &[
-            "clone",
-            "-q",
-            origin.to_str().unwrap(),
-            data.to_str().unwrap(),
-        ],
-    );
-    for (key, value) in [("user.name", "t"), ("user.email", "t@example.test")] {
-        sh_git(&data, &["config", key, value]);
-    }
-    Fixture {
-        _dir: dir,
-        train,
-        data,
-        origin,
-    }
-}
+#[path = "finish_fixture.rs"]
+mod repository_fixture;
+use repository_fixture::*;
 
 struct Fake {
     calls: Vec<Vec<String>>,
@@ -93,6 +15,7 @@ struct Fake {
     run: Run,
     check: Result<String, String>,
     data_checks: Outcome,
+    fail_worktree_add: bool,
     /// The branch whose open data PR (with its number) `gh api .../pulls?state=open` lists.
     open_pr: Option<(&'static str, u64)>,
     /// Keys the keeper shows done.
@@ -103,6 +26,8 @@ struct Fake {
     deploy_refused: Option<&'static str>,
     /// Raised keeper Postgres schema version returned by `train_migration_rise`.
     migration: Option<u32>,
+    #[cfg(unix)]
+    rewrite: Vec<(String, String)>,
 }
 
 impl Fake {
@@ -121,11 +46,14 @@ impl Fake {
             data_checks: Outcome::Green {
                 detail: "run=5 conclusion=success".into(),
             },
+            fail_worktree_add: false,
             open_pr: None,
             done: Vec::new(),
             close_fails: false,
             deploy_refused: None,
             migration: None,
+            #[cfg(unix)]
+            rewrite: Vec::new(),
         }
     }
     fn called(&self, words: &[&str]) -> bool {
@@ -136,12 +64,24 @@ impl Fake {
 }
 
 impl Host for Fake {
+    /// Simulate the map stored for this project without connecting to Keeper.
+    #[cfg(unix)]
+    fn commit_aliases(&self, project: &str) -> Result<Aliases, String> {
+        assert_eq!(project, "plangraph");
+        Aliases::from_pairs(self.rewrite.iter().map(|(old, new)| (old, new)))
+    }
+
     fn run(&mut self, command: Command) -> Result<String, String> {
         let mut call = vec![command.get_program().to_string_lossy().into_owned()];
         call.extend(command.get_args().map(|a| a.to_string_lossy().into_owned()));
         self.calls.push(call.clone());
         let has = |w: &str| call.iter().any(|a| a == w);
         match call[0].as_str() {
+            "git" if has("worktree") && has("add") && self.fail_worktree_add => {
+                self.fail_worktree_add = false;
+                RealHost.run(command)?;
+                Err("fixture checkout failed after creating Git state".into())
+            }
             "git" => RealHost.run(command),
             "gh" if call.iter().any(|a| a.contains("pulls?state=open&head=")) => {
                 Ok(match self.open_pr {
@@ -226,6 +166,36 @@ fn args(fx: &Fixture, apply: bool) -> Finish {
         data_deadline: Duration::from_secs(60),
         apply,
     }
+}
+
+/// A failed Git checkout leaves neither a worktree nor a branch to block the next attempt.
+#[test]
+fn a_failed_row_worktree_add_can_be_retried() {
+    let fx = fixture();
+    let f = args(&fx, true);
+    let mut host = Fake::new();
+    let branch = "land/fixture-row";
+    let table_row = row::table_row(7171, "plangraph", "fixture");
+    let row = data::DataRow {
+        slug: "fixture/decisions",
+        branch,
+        decision: 7171,
+        table_row: &table_row,
+        line: None,
+    };
+    let worktrees = sh_git(&fx.data, &["worktree", "list", "--porcelain"]);
+    host.fail_worktree_add = true;
+    let error = data::land_row(&f, &mut host, &row, &mut |_| Ok(())).unwrap_err();
+    assert!(error.contains("fixture checkout failed"), "{error}");
+    assert_eq!(
+        sh_git(&fx.data, &["worktree", "list", "--porcelain"]),
+        worktrees
+    );
+    assert!(sh_git(&fx.data, &["branch", "--list", branch]).is_empty());
+    assert_eq!(
+        data::land_row(&f, &mut host, &row, &mut |_| Ok(())).unwrap(),
+        894
+    );
 }
 
 fn origin_branches(fx: &Fixture) -> String {

@@ -132,3 +132,37 @@ assert not missing
 "####
     ));
 }
+
+/// Select Rust CI when a Python input to apply-batch, GO verification, or review routing changes.
+#[test]
+fn review_and_landing_python_inputs_select_rust_ci() {
+    use std::process::{Command, Stdio};
+
+    let inputs = [
+        "src/plangraph/keeper/api.py",
+        "src/plangraph/keeper/store_create.py",
+        "src/plangraph/keeper/store_input.py",
+        "src/plangraph/keeper/store_runs.py",
+        "src/plangraph/keeper/store_tiers.py",
+        "src/plangraph/keeper/store_waiver.py",
+        "src/plangraph/planner/seats.py",
+        "tools/apply_batch.py",
+        "tools/apply_batch_atomic.py",
+        "tools/apply_batch_transport.py",
+    ];
+    let mut policy = Command::new(env!("CARGO_BIN_EXE_plangraph"))
+        .args(["ci", "data", "unlisted-rust-inputs"])
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    serde_json::to_writer(policy.stdin.take().unwrap(), &inputs).unwrap();
+    let output = policy.wait_with_output().unwrap();
+    assert!(output.status.success(), "{output:?}");
+    let missing: Vec<String> = serde_json::from_slice(&output.stdout).unwrap();
+    assert!(
+        missing.is_empty(),
+        "Unlisted Rust Python inputs: {missing:?}"
+    );
+}

@@ -113,12 +113,30 @@ pub(super) fn prepare(
         return Ok(lines);
     }
 
-    let temp = tempfile::tempdir().map_err(|e| e.to_string())?;
-    let tree = temp.path().join("fold");
-    let tree_arg = tree.to_str().ok_or("fold-docs: non-UTF-8 worktree path")?;
-    read(root, &["worktree", "add", "--detach", tree_arg, &merge])?;
-    let result = prepare_commit(&tree, train, &merge, &paths);
-    let cleanup = read(root, &["worktree", "remove", "--force", tree_arg]);
+    let temp = pg_worker_core::work_disks::checkout_tempdir(
+        root,
+        pg_worker_core::work_disks::CheckoutKind::Trains,
+        "train-docs-fold-",
+    )
+    .map_err(|e| e.to_string())?;
+    let tree = temp.path();
+    pg_worker_core::work_copies::attach(
+        root,
+        tree,
+        &merge,
+        pg_worker_core::work_copies::Owner {
+            kind: pg_worker_core::work_disks::CheckoutKind::Trains,
+            run_id: None,
+            item_keys: &[],
+        },
+    )
+    .map_err(|error| error.to_string())?;
+    let result = prepare_commit(tree, train, &merge, &paths);
+    let cleanup =
+        pg_worker_core::work_copies::detach(root, tree).map_err(|error| error.to_string());
+    if cleanup.is_err() {
+        let _ = temp.keep();
+    }
     lines.extend(result?);
     cleanup?;
     lines.append(&mut metrics);

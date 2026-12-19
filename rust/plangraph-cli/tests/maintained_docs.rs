@@ -1,4 +1,4 @@
-use std::{fs, path::Path};
+use std::{collections::BTreeSet, fs, path::Path};
 
 fn read(path: &str) -> String {
     fs::read_to_string(
@@ -33,6 +33,30 @@ fn docs_map_has_one_inbox_watermark_destination() {
         })
         .collect();
     assert_eq!(destinations, [&["docs/projector.md"]]);
+}
+
+/// Each source pattern lists its alternative documents in a single rule.
+#[test]
+fn docs_map_has_one_rule_per_source_pattern() {
+    let map = read(".docs-map");
+    let mut sources = BTreeSet::new();
+    let mut duplicates = BTreeSet::new();
+    for rule in map
+        .lines()
+        .map(str::trim)
+        .filter(|line| !line.starts_with('#'))
+    {
+        if let Some((source, _)) = rule.split_once(" -> ") {
+            let source = source.trim();
+            if !sources.insert(source) {
+                duplicates.insert(source);
+            }
+        }
+    }
+    assert!(
+        duplicates.is_empty(),
+        "duplicate docs-map rules: {duplicates:?}"
+    );
 }
 
 #[test]

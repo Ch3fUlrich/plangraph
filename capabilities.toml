@@ -136,6 +136,54 @@ documentation = "docs/TESTING.md"
 ["pg-disk-hygiene affected-test scratch"]
 documentation = "docs/host-tools.md"
 
+["plangraph land-train drive"]
+documentation = "docs/landing-train.md#drive-observed-parallel-trains"
+
+["plangraph land-train tick"]
+documentation = "docs/landing-train.md#train-closing"
+
+["plangraph land-train tick computed GO"]
+documentation = "docs/computed-go-landing.md"
+
+["plangraph land-train go-publish"]
+documentation = "docs/landing-train.md#publish-a-computed-go"
+
+["plangraph review advisory seats"]
+documentation = "docs/REVIEW-METHOD.md#advisory-review-of-a-local-checkout"
+
+["plangraph review landed heads"]
+documentation = "docs/REVIEW-METHOD.md#review-a-landed-head"
+
+["plangraph pre-push-open-pr"]
+documentation = "docs/rust-hooks.md#pre-push-open-pr-check"
+
+["plangraph pre-push-open-pr --snapshot"]
+documentation = "docs/rust-hooks.md#pre-push-open-pr-check"
+
+["plangraph train promotion review"]
+documentation = "docs/landing-train.md#train-closing"
+
+["plangraph land-train tick alpha catch-up"]
+documentation = "docs/landing-train/ALPHA-GATHERS-EVERY-WRITER-HEAD-BY-CODE.md#main-catch-up-on-landing-ticks"
+
+["plangraph land-train replay-prior-ci"]
+documentation = "docs/landing-train.md#replay-earlier-ci-failures"
+
+["plangraph land-train check-chain"]
+documentation = "docs/landing-train.md#new-workflow-jobs"
+
+["plangraph apply-batch-dry-run"]
+documentation = "docs/BATCH.md"
+
+["plangraph go-statement --document"]
+documentation = "docs/landing-train.md"
+
+["pg-spawnd review-route"]
+documentation = "docs/SPAWNER.md"
+
+["pg-spawnd review-effort-record"]
+documentation = "docs/spawner-reliability.md#train-part-single-seat-rules"
+
 ["plangraph fast-checks --lane"]
 documentation = "CONTRIBUTING.md"
 

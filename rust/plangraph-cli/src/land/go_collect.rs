@@ -1,7 +1,7 @@
 //! Assemble an exact-head GO evidence file from GitHub, the decision ledger and verified local artifacts.
 use super::go_verify::{
-    Approval, Ci, DeltaAcceptance, Evidence, GoJob, KeeperSchema, Observed, Replay, EVENT,
-    WORKFLOW_PATH,
+    self, Approval, Ci, DeltaAcceptance, Evidence, GoJob, KeeperSchema, Observed, Replay,
+    DISPATCH_EVENT, EVENT, WORKFLOW_PATH,
 };
 use super::main_state::{Answer, Job, State};
 use super::{chain, main_gh};
@@ -35,7 +35,7 @@ pub(super) fn collect(
     target: Target<'_>,
     read_local: impl FnOnce(&Observed) -> Result<Local, String>,
 ) -> Result<Evidence, String> {
-    let (observed, branch) = observe(gh, target)?;
+    let (observed, branch) = observe(gh, target, false)?;
     let path = format!("actions/runs/{}", target.run);
     let latest = gh.value(&path)?;
     let latest_attempt = attempt_number(&latest)?;
@@ -45,7 +45,7 @@ pub(super) fn collect(
     }
     let attempt = gh.value(&format!("{path}/attempts/{}", target.attempt))?;
     check_run(&attempt, target, &observed.pr_head, &branch)?;
-    if attempt_number(&attempt)? != target.attempt {
+    if attempt_number(&attempt)? != target.attempt || attempt["event"] != latest["event"] {
         return Err("CI attempt identity drift".into());
     }
 
@@ -56,11 +56,19 @@ pub(super) fn collect(
     {
         return Err("local proof identity drift from the observed GitHub refs".into());
     }
-    let ci = collect_ci(gh, target, &observed.pr_head, latest_attempt, &local)?;
+    let ci = collect_ci(
+        gh,
+        target,
+        &observed.pr_head,
+        latest_attempt,
+        &local,
+        &attempt,
+    )?;
     let latest_now = gh.value(&path)?;
     check_run(&latest_now, target, &observed.pr_head, &branch)?;
-    if attempt_number(&latest_now)? != latest_attempt
-        || observe(gh, target)? != (observed.clone(), branch)
+    if latest_now["event"] != latest["event"]
+        || attempt_number(&latest_now)? != latest_attempt
+        || observe(gh, target, false)? != (observed.clone(), branch)
     {
         return Err("GitHub source identity drift while collecting GO evidence".into());
     }
@@ -85,12 +93,17 @@ pub(super) fn collect(
 }
 
 /// Read the PR and main from GitHub and bind the head to a branch of the same repository.
-fn observe(gh: &mut impl Github, target: Target<'_>) -> Result<(Observed, String), String> {
+fn observe(
+    gh: &mut impl Github,
+    target: Target<'_>,
+    require_open: bool,
+) -> Result<(Observed, String), String> {
     let pull = gh.value(&format!("pulls/{}", target.pr))?;
     if pull["number"].as_u64() != Some(target.pr)
         || pull["base"]["ref"] != "main"
         || !repository_is(&pull["base"]["repo"], target.repo)
         || !github::same_head_repository(&pull, target.repo)
+        || require_open && pull["state"] != "open"
     {
         return Err("PR repository or base identity drift".into());
     }
@@ -118,12 +131,57 @@ fn observe(gh: &mut impl Github, target: Target<'_>) -> Result<(Observed, String
 }
 
 /// Read a positive Actions attempt number without truncating it.
-fn attempt_number(run: &Value) -> Result<u32, String> {
+pub(super) fn attempt_number(run: &Value) -> Result<u32, String> {
     run["run_attempt"]
         .as_u64()
         .and_then(|n| u32::try_from(n).ok())
         .filter(|n| *n > 0)
         .ok_or_else(|| "missing or invalid CI attempt number".into())
+}
+
+/// Confirm that the latest successful attempt ran on the open candidate at current main.
+pub(super) fn green_candidate(
+    gh: &mut impl Github,
+    target: Target<'_>,
+    latest: &Value,
+    head: &str,
+    main: &str,
+    branch: &str,
+) -> Result<bool, String> {
+    if check_run(latest, target, head, branch).is_err()
+        || attempt_number(latest)? != target.attempt
+        || latest["status"] != "completed"
+        || latest["conclusion"] != "success"
+    {
+        return Ok(false);
+    }
+    if latest["event"] == DISPATCH_EVENT {
+        let (tier, jobs) = collect_jobs(gh, target, head)?;
+        let mut refusals = Vec::new();
+        go_verify::full_jobs(
+            &main_gh::matrix_from_toml(main_gh::MATRIX)?,
+            &tier,
+            &jobs,
+            &mut refusals,
+        );
+        if !refusals.is_empty() {
+            return Ok(false);
+        }
+        let live = gh.value(&format!("actions/runs/{}", target.run))?;
+        if check_run(&live, target, head, branch).is_err()
+            || live["event"] != DISPATCH_EVENT
+            || attempt_number(&live)? != target.attempt
+            || live["status"] != "completed"
+            || live["conclusion"] != "success"
+        {
+            return Ok(false);
+        }
+    }
+    let (observed, live_branch) = observe(gh, target, true)?;
+    Ok(observed.pr_head == head
+        && observed.pr_base == main
+        && observed.main_tip == main
+        && live_branch == branch)
 }
 
 /// Check the identity of an Actions run or attempt against the exact PR head.
@@ -140,7 +198,7 @@ fn check_run(run: &Value, target: Target<'_>, head: &str, branch: &str) -> Resul
         || run["head_sha"] != head
         || run["head_branch"] != branch
         || run["path"] != WORKFLOW_PATH
-        || run["event"] != EVENT
+        || !matches!(run["event"].as_str(), Some(EVENT | DISPATCH_EVENT))
         || wrong_pr
     {
         return Err("CI run repository, PR, head or workflow identity drift".into());
@@ -149,20 +207,18 @@ fn check_run(run: &Value, target: Target<'_>, head: &str, branch: &str) -> Resul
 }
 
 /// GitHub names repositories case-insensitively.
-fn repository_is(value: &Value, repo: &str) -> bool {
+pub(super) fn repository_is(value: &Value, repo: &str) -> bool {
     value["full_name"]
         .as_str()
         .is_some_and(|name| name.eq_ignore_ascii_case(repo))
 }
 
-/// Read only jobs of the selected attempt and bind its CI tree through a trusted status.
-fn collect_ci(
+/// Read only jobs of the selected attempt and classify its runner tier.
+fn collect_jobs(
     gh: &mut impl Github,
     target: Target<'_>,
     head: &str,
-    latest_attempt: u32,
-    local: &Local,
-) -> Result<Ci, String> {
+) -> Result<(String, Vec<GoJob>), String> {
     let endpoint = format!(
         "actions/runs/{}/attempts/{}/jobs?per_page=100",
         target.run, target.attempt
@@ -214,32 +270,55 @@ fn collect_ci(
     }
     let (jobs, own_runner): (Vec<_>, Vec<_>) = jobs.into_values().unzip();
     let tier = main_gh::tier_by(&jobs, |index, _| own_runner[index]);
-    let statuses = gh.pages(&format!("commits/{head}/statuses?per_page=100"), None)?;
-    let tested = super::ci_full::attempts(&statuses, &local.tree, target.publisher);
-    let tree = tested
-        .get(&target.run)
-        .and_then(|runs| runs.get(&target.attempt))
-        .filter(|(_, passed)| *passed)
-        .map_or_else(String::new, |_| local.tree.clone());
-    Ok(Ci {
-        repo: target.repo.into(),
-        workflow: WORKFLOW_PATH.into(),
-        workflow_sha256: local.workflow_sha256.clone(),
-        event: EVENT.into(),
-        run_id: target.run,
-        attempt: target.attempt,
-        latest_attempt,
-        head: head.into(),
-        tree,
+    Ok((
         tier,
-        jobs: jobs
-            .into_iter()
+        jobs.into_iter()
             .map(|job| GoJob {
                 name: job.name,
                 conclusion: job.conclusion,
                 attempt: target.attempt,
             })
             .collect(),
+    ))
+}
+
+/// An exact-head full dispatch checks out that commit. Historical PR runs require a tree witness.
+fn collect_ci(
+    gh: &mut impl Github,
+    target: Target<'_>,
+    head: &str,
+    latest_attempt: u32,
+    local: &Local,
+    attempt: &Value,
+) -> Result<Ci, String> {
+    let (tier, jobs) = collect_jobs(gh, target, head)?;
+    let event = attempt["event"].as_str().ok_or("CI attempt lacks event")?;
+    let tested = if event == DISPATCH_EVENT {
+        attempt["status"] == "completed" && attempt["conclusion"] == "success"
+    } else {
+        let statuses = gh.pages(&format!("commits/{head}/statuses?per_page=100"), None)?;
+        super::ci_full::attempts(&statuses, &local.tree, target.publisher)
+            .get(&target.run)
+            .and_then(|runs| runs.get(&target.attempt))
+            .is_some_and(|(_, passed)| *passed)
+    };
+    let tree = if tested {
+        local.tree.clone()
+    } else {
+        String::new()
+    };
+    Ok(Ci {
+        repo: target.repo.into(),
+        workflow: WORKFLOW_PATH.into(),
+        workflow_sha256: local.workflow_sha256.clone(),
+        event: event.into(),
+        run_id: target.run,
+        attempt: target.attempt,
+        latest_attempt,
+        head: head.into(),
+        tree,
+        tier,
+        jobs,
     })
 }
 

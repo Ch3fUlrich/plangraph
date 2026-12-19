@@ -125,17 +125,28 @@ fn add_reviewed_run_writers(state: &Path, request: &mut Value) -> Result<(), Too
     let dir = pg_worker_core::run::record::run_dir(state, id).map_err(|_| refused())?;
     let source =
         crate::records::read_record_file(&dir.join("record.json")).map_err(|_| refused())?;
+    if source["run_id"] != id {
+        return Err(spawn_refused("review_of record identity mismatch"));
+    }
     let writers = match source.get("given_writer_families") {
         Some(Value::Array(writers)) if !writers.is_empty() => writers
             .iter()
-            .map(|value| value.as_str().map(str::to_owned).ok_or_else(refused))
-            .collect::<Result<_, _>>()?,
-        None | Some(Value::Array(_) | Value::Null) => vec![source["writer_family"]
-            .as_str()
-            .ok_or_else(refused)?
-            .to_owned()],
+            .filter(|value| !value.is_null())
+            .map(|value| value.as_str().ok_or_else(refused))
+            .collect::<Result<Vec<_>, _>>()?,
+        None | Some(Value::Array(_) | Value::Null) => {
+            vec![source["writer_family"].as_str().ok_or_else(refused)?]
+        }
         Some(_) => return Err(refused()),
     };
+    let writers: Vec<_> = writers
+        .into_iter()
+        .filter(|family| !family.trim().is_empty())
+        .map(str::to_owned)
+        .collect();
+    if writers.is_empty() {
+        return Err(refused());
+    }
     add_writers(request, writers);
     // The adapter already receives the captured set, even if the source run changes later.
     request["review_of"] = Value::Null;

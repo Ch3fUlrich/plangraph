@@ -226,16 +226,28 @@ pub(super) fn check_combined_parts(
 
 /// Builds the train on a detached checkout and returns manifest and result. The caller pushes nothing here.
 pub fn build(input: &BuildInput) -> Result<Outcome, String> {
-    build_selected(input, false)
+    build_selected(input, Publication::Partial)
 }
 
 /// Require the full READY selection and reserve a fresh hold only for a complete train.
 pub(super) fn build_complete(input: &BuildInput) -> Result<Outcome, String> {
-    build_selected(input, true)
+    build_selected(input, Publication::Complete)
+}
+
+/// Report a blocked scheduled selection without publishing a partial train.
+pub(super) fn build_scheduled(input: &BuildInput) -> Result<Outcome, String> {
+    build_selected(input, Publication::Scheduled)
+}
+
+enum Publication {
+    Partial,
+    Complete,
+    Scheduled,
 }
 
 /// Build the selected parts under the requested publication policy.
-fn build_selected(input: &BuildInput, complete: bool) -> Result<Outcome, String> {
+fn build_selected(input: &BuildInput, publication: Publication) -> Result<Outcome, String> {
+    let complete = !matches!(publication, Publication::Partial);
     for part in &input.parts {
         part.check_receipt()?;
     }
@@ -369,6 +381,12 @@ fn build_selected(input: &BuildInput, complete: bool) -> Result<Outcome, String>
         cap: input.cap,
     };
     if complete && !left_out.is_empty() {
+        if matches!(publication, Publication::Scheduled) {
+            return Ok(Outcome {
+                manifest: None,
+                result,
+            });
+        }
         let parts = left_out
             .iter()
             .map(|p| format!("#{} ({:?})", p.pr, p.reason))
@@ -410,6 +428,7 @@ fn build_selected(input: &BuildInput, complete: bool) -> Result<Outcome, String>
         },
         base: input.base.clone(),
         parts,
+        review_rules: BTreeMap::new(),
         graph,
         left_out,
         merges,
@@ -475,6 +494,14 @@ pub fn verify_manifest_with(
 ) -> Result<Delta, String> {
     for part in selection {
         part.check_receipt()?;
+    }
+    if !m.review_rules.is_empty()
+        && (m.parts.len() != m.review_rules.len()
+            || m.parts
+                .iter()
+                .any(|part| m.review_rules.get(&part.pr).is_none_or(String::is_empty)))
+    {
+        return Err("manifest review rules do not cover its merged parts".into());
     }
     if m.policy.version != POLICY_VERSION {
         return Err(format!(

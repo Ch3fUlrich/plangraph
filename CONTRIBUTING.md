@@ -804,14 +804,19 @@ base-revision OPERATOR authority; D-5840 and D-5830 do not count. See
 
 The pre-push hook runs `git diff --check origin/main...head` on the committed
 tree and checks commit trailers on `origin/main..head` before scrub and
-preflight. It queries open PR heads and checks foreign merges when gh/network
-access is available; offline pushes still run the local trailer gate and
-explicitly report the skipped open-PR check. Whitespace diagnostics show the
-path, line and Git rule. Refused pushes outside a native writer run leave a private event for
-`plangraph oversight run --check friction.untracked`.
+preflight. The hook delegates open-PR discovery and the foreign-merge check
+to `plangraph pre-push-open-pr`. The commit-gate helper uses the same command
+in `--snapshot` mode with saved open and folded head lists. Offline pushes still
+run the local trailer gate and report the skipped open-PR check. Whitespace
+diagnostics show the path, line and Git rule. Refused pushes outside a native
+writer run leave a private event for `plangraph oversight run --check friction.untracked`.
 For a landing train re-push, keep the folded parts' head SHAs in the train PR's
 part table. `merge_batch push` uses the batch's saved part heads for the first
 push, before the batch PR exists. See [the commit gate](docs/ci-gate.md).
+
+`tools/apply_batch.py --dry-run` delegates batch validation and preview to
+`plangraph apply-batch-dry-run`. It uses the CLI on `PATH` or runs the checkout's
+CLI through Cargo when the installed CLI is unavailable.
 
 Review prompt builders use `src/plangraph/review/review_brief.md` through
 `plangraph.review.prompt.render_brief`. Supply item context explicitly (the judge

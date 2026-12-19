@@ -95,6 +95,12 @@ answer had no verdict. The Rust spawner records the parsed value as
 `review_verdict` or records a named `review_reader_error`. Review admission
 still uses the existing head, files-read, and witness checks.
 
+`plangraph review` records seats that end without a verdict in `no_verdict.jsonl`
+in the review state directory. Two distinct runs with the same normalized cause
+within 30 minutes produce a `no_verdict_repeat` incident in `alerts.jsonl`.
+The deferred finisher books terminal outcomes for seats that started pending,
+and a repeated booking preserves the seat's original terminal time.
+
 Back: [SPAWNER.md](SPAWNER.md).
 
 ## Post-land review queue

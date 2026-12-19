@@ -80,17 +80,50 @@ fn the_field_grammar_is_the_plain_decimal_the_python_gate_requires() {
 
 #[test]
 fn a_row_for_another_pull_request_or_head_supplies_no_evidence() {
+    let aliases = Default::default();
     let row = format!("GO owner/name PR #9 GO-HEAD {HEAD}; MIGRATION 3");
-    assert_eq!(migration_for(&row, "owner/name", 9, HEAD), Ok(Some(3)));
     assert_eq!(
-        migration_for(&format!("GO #9 GO-HEAD {HEAD}"), "owner/name", 9, HEAD),
+        migration_for(&row, "owner/name", 9, HEAD, &aliases),
+        Ok(Some(3))
+    );
+    assert_eq!(
+        migration_for(
+            &format!("GO #9 GO-HEAD {HEAD}"),
+            "owner/name",
+            9,
+            HEAD,
+            &aliases
+        ),
         Ok(None)
     );
     let other = "b".repeat(40);
-    assert!(migration_for(&row, "owner/name", 9, &other).is_err());
-    assert!(migration_for(&row, "owner/name", 10, HEAD).is_err());
-    assert!(migration_for("GO #9; MIGRATION 3", "owner/name", 9, HEAD).is_err());
+    assert!(migration_for(&row, "owner/name", 9, &other, &aliases).is_err());
+    assert!(migration_for(&row, "owner/name", 10, HEAD, &aliases).is_err());
+    assert!(migration_for("GO #9; MIGRATION 3", "owner/name", 9, HEAD, &aliases).is_err());
     let two = format!("GO #9 GO-HEAD {HEAD} GO-HEAD {HEAD}; MIGRATION 3");
-    assert!(migration_for(&two, "owner/name", 9, HEAD).is_err());
-    assert!(migration_for(&row.replace("GO owner", "GO other"), "owner/name", 9, HEAD).is_err());
+    assert!(migration_for(&two, "owner/name", 9, HEAD, &aliases).is_err());
+    assert!(migration_for(
+        &row.replace("GO owner", "GO other"),
+        "owner/name",
+        9,
+        HEAD,
+        &aliases
+    )
+    .is_err());
+}
+
+/// A recorded migration GO remains bound to the same project and PR after a rewrite.
+#[cfg(unix)]
+#[test]
+fn migration_resolves_a_historical_go_head() {
+    let old = "b".repeat(40);
+    let new = HEAD.to_owned();
+    let aliases = crate::keeper_commit_map::Aliases::from_pairs([(&old, &new)]).unwrap();
+    let row = format!("GO owner/name PR #9 GO-HEAD {old}; MIGRATION 3");
+    assert_eq!(
+        migration_for(&row, "owner/name", 9, HEAD, &aliases),
+        Ok(Some(3))
+    );
+    assert!(migration_for(&row, "owner/name", 10, HEAD, &aliases).is_err());
+    assert!(migration_for(&row, "other/name", 9, HEAD, &aliases).is_err());
 }

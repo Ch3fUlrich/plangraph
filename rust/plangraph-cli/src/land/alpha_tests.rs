@@ -52,6 +52,159 @@ fn alpha_keeps_both_writer_heads_and_retains_conflicts_in_the_outbox() {
     );
 }
 
+/// Writer intake publishes from the remote alpha tip while preserving a divergent local ref.
+#[test]
+fn alpha_intake_publishes_with_a_divergent_local_alpha() {
+    let remote = tempfile::tempdir().unwrap();
+    // Keep post-publication verification from interpreting the local remote as a forge slug.
+    let origin = remote.path().join("origin fixture.git");
+    let checkout = tempfile::tempdir().unwrap();
+    let repo = checkout.path();
+    g(
+        remote.path(),
+        &["init", "-q", "--bare", origin.to_str().unwrap()],
+    );
+    g(repo, &["init", "-q", "-b", "main"]);
+    g(repo, &["commit", "--allow-empty", "-qm", "base"]);
+    let base = g(repo, &["rev-parse", "HEAD"]);
+    g(repo, &["remote", "add", "origin", origin.to_str().unwrap()]);
+    g(repo, &["checkout", "-qb", "alpha"]);
+    g(repo, &["commit", "--allow-empty", "-qm", "published alpha"]);
+    let published = g(repo, &["rev-parse", "HEAD"]);
+    g(repo, &["push", "origin", "main", "alpha"]);
+
+    g(repo, &["checkout", "-qb", "local-alpha", &base]);
+    g(
+        repo,
+        &["commit", "--allow-empty", "-qm", "local-only alpha"],
+    );
+    let local = g(repo, &["rev-parse", "HEAD"]);
+    g(repo, &["update-ref", "refs/heads/alpha", &local]);
+    g(repo, &["checkout", "-qb", "writer", &base]);
+    std::fs::write(repo.join("writer.txt"), "completed writer\n").unwrap();
+    g(repo, &["add", "writer.txt"]);
+    g(repo, &["commit", "-qm", "writer"]);
+    let writer = g(repo, &["rev-parse", "HEAD"]);
+
+    let args = [
+        "alpha",
+        "--repo",
+        repo.to_str().unwrap(),
+        "--head",
+        &writer,
+        "--publish",
+        "yes",
+    ]
+    .map(str::to_owned);
+    let output = run_inner(repo, &args, &|| panic!("fixture needs no Python")).unwrap();
+    let row: serde_json::Value = serde_json::from_str(&output[0]).unwrap();
+    assert_eq!(row["before"], published);
+    let remote = g(repo, &["remote", "get-url", "origin"]);
+    let expected = crate::ci_watch::github::repository(&remote).unwrap_err();
+    assert_eq!(row["publication_error"], expected);
+    let result = g(&origin, &["rev-parse", "alpha"]);
+    assert_eq!(row["alpha"], result);
+    assert!(super::git::is_ancestor(&origin, &published, &result).unwrap());
+    assert!(super::git::is_ancestor(&origin, &writer, &result).unwrap());
+    let outbox = format!("refs/plangraph/alpha-outbox/{writer}");
+    assert!(super::git::out(repo, &["rev-parse", "--verify", &outbox]).is_err());
+    assert_eq!(g(repo, &["rev-parse", "alpha"]), local);
+}
+
+/// The main update lands on alpha even when its patch was cherry-picked and extended there.
+#[test]
+fn alpha_main_sync_keeps_the_extended_cherry_pick() {
+    let (origin, main, result) = sync_cherry_pick(None, false);
+    assert_eq!(result.state, "integrated", "{:?}", result.conflicts);
+    assert!(super::git::is_ancestor(origin.path(), &main, &result.alpha).unwrap());
+    assert_eq!(g(origin.path(), &["show", "alpha:fixture"]), "extended fix");
+    assert_eq!(g(origin.path(), &["rev-parse", "alpha"]), result.alpha);
+}
+
+/// An unrelated landing does not invalidate proof for the conflicting path.
+#[test]
+fn alpha_main_sync_preserves_an_unrelated_main_landing() {
+    let (origin, main, result) = sync_cherry_pick(Some("independent"), false);
+    assert_eq!(result.state, "integrated", "{:?}", result.conflicts);
+    assert!(super::git::is_ancestor(origin.path(), &main, &result.alpha).unwrap());
+    assert_eq!(g(origin.path(), &["show", "alpha:fixture"]), "extended fix");
+    assert_eq!(
+        g(origin.path(), &["show", "alpha:independent"]),
+        "main addition"
+    );
+}
+
+/// A later change to the conflicted path invalidates the cherry-pick proof.
+#[test]
+fn alpha_main_sync_reports_a_later_conflicting_change() {
+    let (origin, main, result) = sync_cherry_pick(Some("fixture"), false);
+    assert_eq!(result.state, "conflict");
+    assert_eq!(result.conflicts, ["fixture"]);
+    assert!(!super::git::is_ancestor(origin.path(), &main, &result.alpha).unwrap());
+    assert_eq!(g(origin.path(), &["rev-parse", "alpha"]), result.before);
+}
+
+/// Catching up main also publishes locally integrated work queued behind remote alpha.
+#[test]
+fn alpha_main_sync_preserves_locally_integrated_heads() {
+    let (origin, main, result) = sync_cherry_pick(None, true);
+    assert_eq!(result.state, "integrated");
+    assert!(super::git::is_ancestor(origin.path(), &main, &result.alpha).unwrap());
+    assert_eq!(g(origin.path(), &["show", "alpha:queued"]), "queued writer");
+}
+
+/// Publish a cherry-pick and an optional subsequent landing, then run catch-up.
+fn sync_cherry_pick(
+    extra: Option<&str>,
+    local_writer: bool,
+) -> (tempfile::TempDir, String, super::alpha::Intake) {
+    let temp = tempfile::tempdir().unwrap();
+    let origin = tempfile::tempdir().unwrap();
+    let local = temp.path().join("checkout");
+    std::fs::create_dir(&local).unwrap();
+    g(origin.path(), &["init", "-q", "--bare"]);
+    let repo = local.as_path();
+    g(repo, &["init", "-q", "-b", "main"]);
+    let commit = |content: &str, title: &str| {
+        std::fs::write(repo.join("fixture"), content).unwrap();
+        g(repo, &["add", "fixture"]);
+        g(repo, &["commit", "-qm", title]);
+        g(repo, &["rev-parse", "HEAD"])
+    };
+    let base = commit("old\n", "base");
+    g(repo, &["checkout", "-qb", "alpha"]);
+    let first = commit("intermediate fix\n", "start hotfix");
+    let patch = commit("fixed\n", "finish hotfix");
+    commit("extended fix\n", "extend hotfix");
+    g(repo, &["checkout", "-q", "main"]);
+    g(repo, &["cherry-pick", "-x", &first, &patch]);
+    assert_ne!(g(repo, &["rev-parse", "HEAD"]), patch);
+    if let Some(path) = extra {
+        std::fs::write(repo.join(path), "main addition\n").unwrap();
+        g(repo, &["add", "--", path]);
+        g(repo, &["commit", "-qm", "subsequent landing"]);
+    }
+    let main = g(repo, &["rev-parse", "HEAD"]);
+    assert!(super::git::is_ancestor(repo, &base, &main).unwrap());
+    g(
+        repo,
+        &["remote", "add", "origin", origin.path().to_str().unwrap()],
+    );
+    g(repo, &["push", "origin", "main", "alpha"]);
+    if local_writer {
+        g(repo, &["checkout", "-q", "alpha"]);
+        std::fs::write(repo.join("queued"), "queued writer\n").unwrap();
+        g(repo, &["add", "queued"]);
+        g(repo, &["commit", "-qm", "queued writer"]);
+        g(repo, &["checkout", "-q", "main"]);
+    }
+    let result = super::alpha::sync_main(repo).unwrap().unwrap();
+    if result.state == "integrated" {
+        assert!(super::alpha::sync_main(repo).unwrap().is_none());
+    }
+    (origin, main, result)
+}
+
 /// Competing destinations for the same docs-map source remain a Git conflict.
 #[test]
 fn review_regression_alpha_reports_conflicting_doc_remaps() {

@@ -131,6 +131,7 @@ mod tests {
     #[test]
     fn review_followup_transport_retries_precede_the_admitted_family_fallbacks() {
         let seat = |id: &str, family: &str, transport_interrupted: bool, verdict| SeatOutcome {
+            reviewer: None,
             index: 1,
             total: 2,
             run_id: "run-fixture".into(),

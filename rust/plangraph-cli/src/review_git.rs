@@ -1,6 +1,9 @@
 //! Git freshness, writer-family trailer extraction, and per-file diff helpers for `plangraph review`.
-use crate::base_fresh::{check_ref, python_command};
+use crate::base_fresh::{check_ref_with_lag, python_command};
+use crate::review::ReviewArgs;
 use pg_worker_core::review_split::valid_diff_path;
+use pg_worker_core::run::record::RunRecord;
+use pg_worker_core::worktree::Detached;
 use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
 use std::process::Command;
@@ -8,9 +11,11 @@ use std::process::Command;
 #[derive(Debug, Clone)]
 pub struct ResolvedRange {
     pub repo_root: PathBuf,
+    pub source_root: PathBuf,
     pub git_common_dir: PathBuf,
     pub base_sha: String,
     pub head_sha: String,
+    pub local_seats: bool,
 }
 
 fn git_stdout(repo: &Path, args: &[&str]) -> Result<Vec<u8>, String> {
@@ -43,15 +48,122 @@ fn git_text(repo: &Path, args: &[&str]) -> Result<String, String> {
 
 fn resolve_commit(repo: &Path, rev: &str) -> Result<String, String> {
     let spec = format!("{rev}^{{commit}}");
-    git_text(repo, &["rev-parse", "--verify", &spec])
+    git_text(repo, &["rev-parse", "--verify", "--end-of-options", &spec])
 }
 
-/// Resolve repo paths, verify D-5661 freshness against `origin`, and ensure a non-empty diff.
-pub fn resolve_and_check_fresh(
+/// Read the local implementation checkout and exact commit range from its run record.
+pub(super) fn writer_run_range(
+    state: &Path,
+    id: &str,
+) -> Result<(PathBuf, String, String), String> {
+    let record = RunRecord::read(state, id).map_err(|error| format!("writer run {id}: {error}"))?;
+    let value = |key| record.get(key).and_then(serde_json::Value::as_str);
+    if value("run_id") != Some(id) || value("role") != Some("implement") {
+        return Err("review --run requires a local implementation run".into());
+    }
+    let repo = value("cwd")
+        .map(PathBuf::from)
+        .filter(|path| path.is_absolute())
+        .ok_or("writer run has no absolute checkout path")?;
+    let commit = |key| {
+        value(key)
+            .filter(|sha| pg_worker_core::lane_delete::valid_sha(sha))
+            .map(str::to_owned)
+            .ok_or_else(|| format!("writer run has no recorded {key}"))
+    };
+    Ok((repo, commit("base_sha")?, commit("final_head")?))
+}
+
+/// Reuse the current checkout when it is at the review head and its tracked files are clean.
+fn checkout_is_current(range: &ResolvedRange) -> Result<bool, String> {
+    if resolve_commit(&range.repo_root, "HEAD")? != range.head_sha {
+        return Ok(false);
+    }
+    Ok(git_text(
+        &range.repo_root,
+        &["status", "--porcelain", "--untracked-files=no"],
+    )?
+    .is_empty())
+}
+
+/// Use the main merge base for advisory reviews, with a local history floor for offline repos.
+pub(super) fn advisory_base(repo: &Path, head: &str) -> Result<String, String> {
+    if resolve_commit(repo, "origin/main").is_ok() {
+        return git_text(
+            repo,
+            &["merge-base", "origin/main", &resolve_commit(repo, head)?],
+        );
+    }
+    let resolved = resolve_commit(repo, head)?;
+    let roots = git_text(repo, &["rev-list", "--max-parents=0", &resolved])?;
+    if roots.lines().count() != 1 {
+        return Err(
+            "local advisory review requires --base for a history with multiple roots".into(),
+        );
+    }
+    Ok(roots)
+}
+
+/// Resolve the pinned range and give local seats an exact checkout for the review.
+pub(super) fn with_review_range(
+    args: &ReviewArgs,
+    review: impl FnOnce(&ResolvedRange) -> Result<i32, String>,
+) -> Result<i32, String> {
+    let advisory = args.advisory();
+    let freshness = (!advisory).then_some(!args.no_fetch);
+    let mut range = resolve_range(
+        &args.repo,
+        &args.base,
+        &args.head,
+        args.previous_head.as_deref(),
+        freshness,
+    )?;
+    range.local_seats = advisory || args.writer_checkout;
+    if !range.local_seats || checkout_is_current(&range)? {
+        return review(&range);
+    }
+    let checkout = Detached::add(&range.repo_root, &range.head_sha, "review")
+        .map_err(|error| format!("could not prepare the review head: {error}"))?;
+    range.repo_root = checkout.path().to_path_buf();
+    let result = review(&range);
+    // A failed group can still have a sibling seat running against this checkout.
+    if args.dry_run || matches!(result, Ok(0)) {
+        checkout
+            .remove_in(args.state.as_deref())
+            .map_err(|error| format!("could not remove review checkout: {error}"))?;
+    } else {
+        checkout.retain();
+    }
+    result
+}
+
+/// Locate the local Plangraph helper source when reviewing another repository.
+pub(super) fn review_python(repo: &Path) -> std::process::Command {
+    let source = repo
+        .join("src/plangraph/spawner/cli.py")
+        .is_file()
+        .then(|| repo.to_owned())
+        .or_else(|| {
+            let path = crate::site::config::resolve_hosts_path(&|key| std::env::var(key).ok())?;
+            let registry = pg_worker_core::hosts::HostRegistry::load(&path).ok()?;
+            registry
+                .self_host()
+                .repos
+                .get("plangraph")
+                .map(|entry| PathBuf::from(&entry.root))
+        });
+    let mut command = python_command(source.as_deref());
+    command.arg("-P");
+    command
+}
+
+/// Resolve a non-empty pinned range. Approval reviews also check D-5661 freshness against `origin`.
+fn resolve_range(
     repo: &Path,
     base: &str,
     head: &str,
-    fetch_origin: bool,
+    previous_head: Option<&str>,
+    freshness: Option<bool>,
 ) -> Result<ResolvedRange, String> {
     let top = git_text(repo, &["rev-parse", "--show-toplevel"])?;
     let repo_root = PathBuf::from(&top)
@@ -68,16 +180,31 @@ pub fn resolve_and_check_fresh(
     .unwrap_or_else(|_| repo_root.join(".git"));
 
     let head_sha = resolve_commit(repo, head)?;
+    if let Some(previous) = previous_head {
+        let previous = resolve_commit(repo, previous)?;
+        let range = format!("{previous}..{head_sha}");
+        if git_text(repo, &["rev-list", "--max-count=1", &range, "--"])?.is_empty() {
+            return Err(format!(
+                "NO-NEW-COMMITS: {head_sha} has no new commits since {previous}"
+            ));
+        }
+    }
     let base_sha = resolve_commit(repo, base)?;
 
-    // The one D-5661 gate (plangraph.spawner.base_fresh) decides; it refuses when no origin ref resolves.
-    check_ref(
-        &repo_root.to_string_lossy(),
-        &head_sha,
-        fetch_origin,
-        Some(&repo_root),
-    )
-    .map_err(|reason| format!("refused: {reason}"))?;
+    if let Some(fetch_origin) = freshness {
+        check_ref_with_lag(
+            &repo_root.to_string_lossy(),
+            &head_sha,
+            fetch_origin,
+            Some(&repo_root),
+            |origin| {
+                use crate::land::git::is_ancestor;
+                is_ancestor(&repo_root, &base_sha, &head_sha) == Ok(true)
+                    && is_ancestor(&repo_root, &head_sha, origin) == Ok(true)
+            },
+        )
+        .map_err(|reason| format!("refused: {reason}"))?;
+    }
 
     let changed = changed_names(repo, &base_sha, &head_sha)?;
     if changed.iter().all(|&b| b == 0) {
@@ -89,10 +216,12 @@ pub fn resolve_and_check_fresh(
     }
 
     Ok(ResolvedRange {
+        source_root: repo_root.clone(),
         repo_root,
         git_common_dir,
         base_sha,
         head_sha,
+        local_seats: false,
     })
 }
 
@@ -137,7 +266,7 @@ pub fn writer_groups(
 ) -> Result<Vec<WriterGroup>, String> {
     let read =
         pg_worker_core::writer_families::commit_families(repo, base_sha, head_sha, &[], &|| {
-            python_command(Some(repo))
+            review_python(repo)
         })?;
     let groups = group_by_families(&read.per_commit);
     Ok(groups)

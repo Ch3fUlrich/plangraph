@@ -5,7 +5,12 @@ use crate::{
 use pg_worker_core::run::record::{new_run_id, RunRecord, Status};
 use serde_json::{json, Value};
 use std::path::Path;
-fn save(state: &Path, host: &str, base: Value, status: Status) -> Result<Value, ToolError> {
+pub(crate) fn save(
+    state: &Path,
+    host: &str,
+    base: Value,
+    status: Status,
+) -> Result<Value, ToolError> {
     let now = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .unwrap_or_default()
@@ -78,7 +83,10 @@ pub(crate) fn validate(args: &Args) -> Result<(), ToolError> {
         "card.findings",
     ] {
         let unsupported = match option {
-            "seats" => args.get(option) == Some(&json!(true)),
+            "seats" => {
+                args.get(option) == Some(&json!(true))
+                    && (args.get("role") != Some(&json!("review")) || args.contains_key("leg"))
+            }
             "card.findings" => {
                 args.get("role").is_none_or(|role| role == "implement")
                     && args["card"].get("findings").is_some_and(truthy)
@@ -214,7 +222,7 @@ fn fallback_seats(
     }
 }
 
-fn push_route_skip(plan: &mut Value, reason: &str, refusal_run: Value) {
+pub(crate) fn push_route_skip(plan: &mut Value, reason: &str, refusal_run: Value) {
     let skip = json!({"leg":plan["first_leg"]["id"],"reason":reason,"refusal_run":refusal_run});
     if !plan["skipped"].is_array() {
         plan["skipped"] = json!([]);
@@ -222,7 +230,7 @@ fn push_route_skip(plan: &mut Value, reason: &str, refusal_run: Value) {
     plan["skipped"].as_array_mut().unwrap().push(skip);
 }
 
-fn review_host_refusal(error: &ToolError) -> Option<&str> {
+pub(crate) fn review_host_refusal(error: &ToolError) -> Option<&str> {
     let ToolError::Refused {
         kind: crate::errors::RefusalKind::Spawn,
         message,
@@ -312,6 +320,7 @@ pub(crate) fn spawn(
     let mut admitted = admitted;
     admitted.remove(crate::seat_admission::TOKEN_FIELD);
     admitted.remove(crate::seat_fallback::FLAG);
+    admitted.remove(crate::seat_fallback::SELECTED_GROUP);
     let args = &admitted;
     let plan: Value = serde_json::from_str(&placement::route(state, args)?)
         .map_err(|_| ToolError::Internal("route adapter returned invalid output".into()))?;
@@ -326,6 +335,26 @@ pub(crate) fn spawn(
     }
     if role == "review" && args["card"]["review_parts"] == true {
         return crate::review_part_families::dispatch(state, args, host, runs, &plan);
+    }
+    if args.get("seats") == Some(&json!(true)) {
+        return crate::seat_fallback::selected_pair(state, host, args, &plan, |seat, plan| {
+            if seat.get("dry_run") == Some(&json!(true)) {
+                return runs.spawn(state, seat, host, role.clone(), plan);
+            }
+            let slot = crate::seat_admission::reserve_now(
+                state,
+                &plan["first_leg"],
+                &plan["seat_admission"],
+            )?;
+            let mut seat = seat.clone();
+            if let Some(slot) = &slot {
+                seat.insert(
+                    crate::seat_admission::TOKEN_FIELD.into(),
+                    json!(slot.token()),
+                );
+            }
+            runs.spawn(state, &seat, host, role.clone(), plan)
+        });
     }
     use crate::seat_admission::ReviewRoute;
     let (plan, slot) = if role == "review" && args.get("dry_run") != Some(&json!(true)) {

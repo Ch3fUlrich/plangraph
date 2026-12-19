@@ -69,6 +69,12 @@ plan, saved `chosen_leg`, and attempt rows; omitted or explicit `null` effort
 stays `null`. All other validated leg fields are retained too. The per-run
 renderer declares cx effort models; see [SPAWNER.md](SPAWNER.md#card-driven-routing-core).
 
+`_train_part_single_seat` in `src/plangraph/planner/route_policy.json` defines
+the landing exceptions for a single seat. The shipped rules admit the Hydrogen
+leg or a high-effort GPT review from a family outside the writer's, with saved
+D-6804 launch evidence for GPT. For paired reviews, the seat selector resolves
+both reviewer and writer families through Keeper before choosing eligible seats.
+
 ## Opt-in order core (D-5696/D-5706)
 
 `payment_order(..., order_class="standard"|"high"|"complex")` selects catalog

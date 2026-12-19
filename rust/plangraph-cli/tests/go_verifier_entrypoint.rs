@@ -4,6 +4,73 @@ use std::{
     process::{Command, Stdio},
 };
 
+#[path = "../../test_support/python.rs"]
+mod test_python;
+/// Keeper refuses unavailable or invalid parser replies and ignores PATH lookup.
+#[test]
+fn keeper_go_parser_uses_the_configured_binary_and_fails_closed() {
+    let output = test_python::command()
+        .env("PG_KEEPER_POLICY_BIN", env!("CARGO_BIN_EXE_plangraph"))
+        .args([
+            "-c",
+            r#"
+import shutil
+import os
+import subprocess
+from unittest.mock import patch
+from plangraph.keeper.store_waiver import _go_statement
+
+with patch.object(shutil, 'which', side_effect=AssertionError('consulted PATH')):
+    assert _go_statement('NO GO') is None
+    assert _go_statement('(18:30Z) GO #12') == 'GO #12'
+
+for failure in [FileNotFoundError('missing'), subprocess.TimeoutExpired('parser', 10),
+                subprocess.CalledProcessError(1, 'parser')]:
+    with patch.object(subprocess, 'run', side_effect=failure):
+        assert _go_statement('GO #12') is None
+for invalid in [b'bad-json', b'{}', b'true']:
+    with patch.object(subprocess, 'run', return_value=subprocess.CompletedProcess([], 0, invalid)):
+        assert _go_statement('GO #12') is None
+with patch.dict(os.environ, PG_KEEPER_POLICY_BIN='relative-parser'), \
+     patch.object(subprocess, 'run', side_effect=AssertionError('ran a relative parser')):
+    assert _go_statement('GO #12') is None
+"#,
+        ])
+        .output()
+        .unwrap();
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+}
+
+/// A companion ruling cannot supply a head to the accepted GO when checking a merged part.
+#[test]
+fn keeper_merged_part_ignores_sibling_rulings() {
+    let output = test_python::command()
+        .env("PG_KEEPER_POLICY_BIN", env!("CARGO_BIN_EXE_plangraph"))
+        .args([
+            "-c",
+            r#"
+from plangraph.keeper.store_runs import RunsMixin
+
+class NoProof:
+    def _adapter(self, name):
+        raise AssertionError('checked a proof without a GO-HEAD in the accepted statement')
+
+row = 'RULINGS (1) GO aaaaaaaa; Batch 3, part head bbbbbbbb (2) NO GO; GO-HEAD ' + 'f' * 40
+assert RunsMixin._merged_go_part(NoProof(), {}, row) is None
+"#,
+        ])
+        .output()
+        .unwrap();
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+}
 #[test]
 fn fleet_helper_configures_the_built_keeper_policy_binary() {
     let action = include_str!("../../../.github/actions/fleet-helper/action.yml");
@@ -11,9 +78,6 @@ fn fleet_helper_configures_the_built_keeper_policy_binary() {
     assert!(action.contains("PG_KEEPER_POLICY_BIN=$dir/plangraph"));
     assert!(action.contains("PLANGRAPH_BIN=$dir/plangraph"));
 }
-
-#[path = "../../test_support/python.rs"]
-mod test_python;
 
 /// CI uses the Rust verifier as the sole implementation of landing verification.
 #[test]
@@ -130,4 +194,113 @@ fn assert_go_statement_json(flags: &[&str]) {
         let actual = serde_json::from_slice::<Option<String>>(&output.stdout).unwrap();
         assert_eq!(actual.as_deref(), expected, "{input:?}");
     }
+}
+
+/// Read a whole decisions document through one CLI invocation.
+#[test]
+fn go_statement_cli_batches_decisions_by_id() {
+    let head = "ABCDEF0123456789ABCDEF0123456789ABCDEF01";
+    let document = format!(
+        "| ID | Project | Decision |\n\
+         | D-001 | demo | (~18:3xZ, date -u) GO demo PR #12; GO-HEAD {head}; GO-KEYS [demo:A, demo:B] |\n\
+         | D-2 | demo | RULINGS (1) NO GO (2) GO abcdef12 |\n\
+         | D-3 | demo | RULINGS (1) GO #12 (2) GO #13 |\n\
+         | D-4 | demo | GO #12 |\n\
+         | D-004 | demo | NO GO |\n\
+         ```markdown\n| D-5 | demo | GO #12 |\n```\n\
+         | D-6 | demo | GO #12; GO-HEAD {head}; Batch 4, part head abcdef12, keys [demo:A]; GO-KEYS [demo:A, broken] |\n\
+         | D-7 | demo | GO #12; GO-HEAD {head}; GO-HEAD {head} |\n\
+         | D-8 | demo | (18:3xZ, date -u 18:30Z) GO #12 |\n"
+    );
+    let rows = document_go_rows(&document);
+    assert_eq!(
+        rows,
+        serde_json::json!({
+            "D-1": {
+                "statement": format!("GO demo PR #12; GO-HEAD {head}; GO-KEYS [demo:A, demo:B]"),
+                "prefix": "(~18:3xZ, date -u)",
+                "keys": ["demo:A", "demo:B"],
+                "pr": 12,
+                "pr_project": "demo",
+                "head": head.to_lowercase(),
+            },
+            "D-2": {
+                "statement": "GO abcdef12", "prefix": null, "keys": null,
+                "pr": null, "pr_project": null, "head": null,
+            },
+            "D-6": {
+                "statement": format!("GO #12; GO-HEAD {head}; Batch 4, part head abcdef12, keys [demo:A]; GO-KEYS [demo:A, broken]"),
+                "prefix": null, "keys": [], "pr": 12, "pr_project": null,
+                "head": head.to_lowercase(),
+            },
+            "D-7": {
+                "statement": format!("GO #12; GO-HEAD {head}; GO-HEAD {head}"),
+                "prefix": null, "keys": null, "pr": 12, "pr_project": null, "head": null,
+            },
+        })
+    );
+}
+
+/// Run the shared keeper GO-row table against the document parser in one call.
+#[test]
+fn go_statement_document_matches_shared_go_row_fixtures() {
+    let table: serde_json::Value =
+        serde_json::from_str(include_str!("../../../tests/fixtures/go_row_prefixes.json")).unwrap();
+    let cases = table["rows"].as_array().unwrap();
+    let mut document = String::new();
+    for (index, case) in cases.iter().enumerate() {
+        let decision = case["row"]
+            .as_str()
+            .unwrap()
+            .replace("{head}", &"a".repeat(40));
+        document.push_str(&format!("| D-{index} | demo | {decision} |\n"));
+    }
+    let rows = document_go_rows(&document);
+    for (index, case) in cases.iter().enumerate() {
+        let id = format!("D-{index}");
+        let row = rows.get(&id);
+        match case["reason"].as_str() {
+            Some("go_row_not_go") => assert!(row.is_none(), "{}", case["name"]),
+            Some("go_row_key_token" | "go_row_keys_malformed") => {
+                assert_eq!(
+                    row.unwrap()["keys"],
+                    serde_json::json!([]),
+                    "{}",
+                    case["name"]
+                );
+            }
+            None => {
+                assert_eq!(case["accept"], true);
+                let keys = &row.unwrap()["keys"];
+                if case["row"].as_str().unwrap().contains("GO-KEYS") {
+                    assert_eq!(
+                        keys,
+                        &serde_json::json!(["plangraph:A", "plangraph:WS-WORK-DRIVES"])
+                    );
+                } else {
+                    assert!(keys.is_null());
+                }
+            }
+            Some(reason) => panic!("unhandled fixture verdict {reason}"),
+        }
+    }
+}
+
+/// Read the document through the Cargo-built command and decode its JSON output.
+fn document_go_rows(document: &str) -> serde_json::Value {
+    let mut child = Command::new(env!("CARGO_BIN_EXE_plangraph"))
+        .args(["go-statement", "--document"])
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .spawn()
+        .unwrap();
+    child
+        .stdin
+        .take()
+        .unwrap()
+        .write_all(document.as_bytes())
+        .unwrap();
+    let output = child.wait_with_output().unwrap();
+    assert!(output.status.success(), "{output:?}");
+    serde_json::from_slice(&output.stdout).unwrap()
 }

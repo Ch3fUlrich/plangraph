@@ -5,8 +5,10 @@ mod accept_policy;
 mod accept_tests;
 mod admission;
 mod alpha;
+mod alpha_main;
 #[cfg(test)]
 mod alpha_tests;
+pub mod beta_push;
 pub mod build;
 #[cfg(test)]
 mod build_tests;
@@ -74,7 +76,14 @@ mod full_stamp;
 pub mod git;
 mod go_collect;
 mod go_collect_cli;
+mod go_document;
+mod go_land;
+#[cfg(test)]
+mod go_land_tests;
+mod go_publish;
 mod go_statement;
+mod new_ci_jobs;
+mod prior_ci;
 pub use go_statement::run_cli as go_statement_cli;
 #[cfg(test)]
 mod go_statement_tests;
@@ -122,6 +131,7 @@ pub mod split;
 mod split_tests;
 mod tick;
 mod tick_forge;
+mod tick_recovery;
 pub mod timeline;
 #[cfg(test)]
 mod timeline_tests;
@@ -132,3 +142,14 @@ mod train_replay_tests;
 #[cfg(test)]
 mod train_tests;
 pub(crate) mod waiting;
+
+/// Check earlier CI failures and new job proofs for a push eligible to start CI.
+pub fn check_ci_push(repo: &std::path::Path, branch: &str, head: &str) -> Result<(), String> {
+    prior_ci::require(repo, branch, head)?;
+    if matches!(branch, "beta" | "beta-2") {
+        for proof in new_ci_jobs::check_beta(repo, head)? {
+            println!("{proof}");
+        }
+    }
+    Ok(())
+}

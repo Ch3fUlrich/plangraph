@@ -1,8 +1,9 @@
 //! Where an earlier `land-train finish` of the same train stopped: a GO row already on the data
 //! repository's main, a pushed row branch whose PR did not merge, or keys already closed. A rerun
 //! continues from there and never writes a second row or decision id for the train.
-use super::{git, keeper, Finish, Host, BASE};
+use super::{git, keeper, Finish, Host, Landed, BASE};
 use crate::land::finish_row::DECISIONS_LOG;
+use crate::land::go_statement;
 use regex::Regex;
 use std::path::Path;
 
@@ -35,16 +36,27 @@ impl Stage {
     }
 }
 
-/// The decision row of `pr` at `head` in `log`: its decision id and its cell.
-pub(super) fn find_row(log: &str, pr: u64, head: &str) -> Option<(u64, String)> {
-    let marker = format!("GO #{pr} GO-HEAD {head} ");
+/// Prefer a literal GO for this project and PR, with mapped rows available for rehearsal.
+pub(super) fn find_row(log: &str, pr: u64, landed: &Landed) -> Option<(u64, String)> {
     log.lines()
-        .filter(|line| line.starts_with("| D-") && line.contains(&marker))
-        .find_map(|line| {
-            let cells: Vec<&str> = line.split('|').map(str::trim).collect();
-            let id = cells.get(1)?.strip_prefix("D-")?.parse().ok()?;
-            Some((id, (*cells.get(3)?).to_owned()))
+        .filter_map(|line| {
+            let mut cells = line.strip_prefix("| D-")?.split('|').map(str::trim);
+            let id = cells.next()?.parse().ok()?;
+            let scope = cells.next()?;
+            if scope != landed.project && scope != landed.slug {
+                return None;
+            }
+            let cell = cells.next()?;
+            let (recorded_pr, recorded_head) =
+                go_statement::binding(go_statement::statement(cell)?, &landed.slug)?;
+            (recorded_pr == pr && landed.aliases.same(&recorded_head, &landed.head)).then_some((
+                id,
+                cell,
+                recorded_head != landed.head,
+            ))
         })
+        .min_by_key(|&(_, _, mapped)| mapped)
+        .map(|(id, cell, _)| (id, cell.to_owned()))
 }
 
 /// The newest `land/d<n>-go-<pr>` branch on the data repository's origin and its commit, with the
@@ -53,7 +65,7 @@ pub(super) fn pushed_row(
     host: &mut dyn Host,
     data_repo: &Path,
     pr: u64,
-    head: &str,
+    landed: &Landed,
 ) -> Result<Option<(u64, String, Stage)>, String> {
     let refs = host.run(git(data_repo, &["ls-remote", "--heads", "origin"]))?;
     let name = Regex::new(&format!(r"^refs/heads/(land/d(\d+)-go-{pr})$")).expect("static regex");
@@ -74,8 +86,11 @@ pub(super) fn pushed_row(
     };
     host.run(git(data_repo, &["fetch", "-q", "origin", &branch]))?;
     let log = host.run(git(data_repo, &["show", &format!("{sha}:{DECISIONS_LOG}")]))?;
-    let (decision, cell) = find_row(&log, pr, head).ok_or_else(|| {
-        format!("{branch} carries no GO row for #{pr} at {head}: remove it or finish by hand")
+    let (decision, cell) = find_row(&log, pr, landed).ok_or_else(|| {
+        format!(
+            "{branch} carries no GO row for #{pr} at {}: remove it or finish by hand",
+            landed.head
+        )
     })?;
     Ok(Some((decision, cell, Stage::Pushed { branch, head: sha })))
 }

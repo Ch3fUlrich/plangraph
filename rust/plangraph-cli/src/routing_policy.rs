@@ -3,7 +3,7 @@
 use pg_worker_core::writer_families::{keeper_families, python_command};
 use serde::Deserialize;
 use serde_json::json;
-use std::{collections::HashSet, io, path::Path};
+use std::{collections::HashSet, io, process::Command};
 
 #[derive(Deserialize)]
 struct Agy {
@@ -62,10 +62,10 @@ struct RequiredSeats {
 pub(crate) fn selected_seats(
     families: &[String],
     excluded: &[String],
-    repo_root: Option<&Path>,
+    python: &dyn Fn() -> Command,
 ) -> Result<Vec<usize>, String> {
     let names = [families, excluded].concat();
-    let canonical = keeper_families(&names, &|| python_command(repo_root))?;
+    let canonical = keeper_families(&names, python)?;
     if names.iter().any(|name| !canonical.contains_key(name)) {
         return Err("refused: incomplete keeper family table".into());
     }
@@ -112,7 +112,11 @@ pub fn run(args: &[String]) -> i32 {
             .map_err(|error| error.to_string()),
         Some("required-seats") => serde_json::from_reader::<_, RequiredSeats>(input)
             .map_err(|error| error.to_string())
-            .and_then(|request| selected_seats(&request.families, &request.writers, None))
+            .and_then(|request| {
+                selected_seats(&request.families, &request.writers, &|| {
+                    python_command(None)
+                })
+            })
             .map(|indices| json!(indices)),
         Some("agy-quota-leg") => serde_json::from_reader::<_, QuotaLeg>(input)
             .map(|request| json!(request.is_agy()))

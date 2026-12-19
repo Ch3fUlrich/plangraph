@@ -25,11 +25,13 @@ pub struct PartIn {
     pub own_base: Option<String>,
 }
 
-/// Reference to the passing seat checked by the READY registrar for this part.
+/// Reference to a counted review and, for native replays, the exact writer's green receipt.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct PartReceipt {
     pub run_id: String,
     pub head: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub writer_run_id: Option<String>,
 }
 
 impl PartIn {
@@ -52,8 +54,16 @@ impl From<&Part> for PartIn {
 }
 
 impl PartReceipt {
+    /// Check that stored receipt identifiers refer to the original part.
     pub(super) fn check_for_part(&self, pr: u64, head: &str) -> Result<(), String> {
-        if self.head != head || !pg_worker_core::run::record::valid_run_id(&self.run_id) {
+        use pg_worker_core::run::record::valid_run_id;
+        if self.head != head
+            || !valid_run_id(&self.run_id)
+            || self
+                .writer_run_id
+                .as_ref()
+                .is_some_and(|id| !valid_run_id(id))
+        {
             return Err(format!(
                 "receipt: part #{pr} head {head} differs from receipt head {} or the run ID is invalid",
                 self.head
@@ -151,6 +161,9 @@ pub struct Manifest {
     pub base: String,
     /// Parts in stack order.
     pub parts: Vec<Part>,
+    /// Review rule used for each merged part, indexed by pull request number.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub review_rules: BTreeMap<u64, String>,
     /// (child pr, parent pr) edges among the parts.
     pub graph: Vec<(u64, u64)>,
     /// Every READY head left out, with its reason.

@@ -6,7 +6,7 @@ use std::path::Path;
 
 const REVIEW_WAIT: i64 = 1800;
 
-#[derive(Deserialize, Serialize)]
+#[derive(Clone, Deserialize, Serialize)]
 pub(super) struct ParkedPart {
     pub(super) pr: u64,
     pub(super) head: String,
@@ -15,6 +15,8 @@ pub(super) struct ParkedPart {
     pub(super) part_receipt: super::train::PartReceipt,
     pub(super) tests: BTreeSet<String>,
     pub(super) log: String,
+    #[serde(default, skip_serializing_if = "BTreeSet::is_empty")]
+    pub(super) items: BTreeSet<String>,
 }
 
 #[derive(Default, Deserialize, Serialize)]

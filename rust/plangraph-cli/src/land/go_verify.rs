@@ -14,8 +14,9 @@ use std::collections::BTreeMap;
 /// The workflow whose jobs are the CI evidence; its text is part of this binary.
 pub const WORKFLOW_PATH: &str = ".github/workflows/tests.yml";
 const WORKFLOW: &str = include_str!("../../../../.github/workflows/tests.yml");
-/// The event of the run whose jobs count: the full run of the pull request.
+/// Historical full pull-request runs remain readable through their tree witnesses.
 pub const EVENT: &str = "pull_request";
+pub(super) const DISPATCH_EVENT: &str = "workflow_dispatch";
 /// Paths only an operator-granted `Gate-Edit` may change (a prefix, or a file name at any depth for `*/`).
 pub const OPERATOR_CLASS: [&str; 7] = [
     "tools/ci_commit_gate.py",
@@ -99,6 +100,30 @@ pub struct Approval {
     /// The standalone `MIGRATION <version>` field of the GO statement, when it has one.
     #[serde(default)]
     pub migration: Option<u32>,
+    /// The base, tree, manifest and CI attempt identified by a computed row.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub computed: Option<Computed>,
+}
+
+/// Immutable candidate evidence named by a computed GO row.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Computed {
+    pub base: String,
+    pub tree: String,
+    pub manifest: String,
+    pub run: u64,
+    pub attempt: u32,
+}
+
+impl Computed {
+    /// Bind the published row to the effective base and exact tested attempt.
+    fn matches(&self, evidence: &Evidence) -> bool {
+        self.base == evidence.replay.main_in.as_deref().unwrap_or(&evidence.base)
+            && self.tree == evidence.tree
+            && self.manifest == evidence.manifest
+            && self.run == evidence.ci.run_id
+            && self.attempt == evidence.ci.attempt
+    }
 }
 
 /// The keeper schema version at the train base and at its head (`land-train keeper-schema`).
@@ -192,6 +217,27 @@ fn migration_approved(e: &Evidence) -> bool {
 
 /// Every reason the evidence does not prove a GO; empty when it does.
 pub fn verify(e: &Evidence, pins: &Pins) -> Vec<Refusal> {
+    verify_with_approval(e, pins, ApprovalMode::Any)
+}
+
+/// Apply the protected checks before a computed row exists, including schema authorization.
+pub(super) fn verify_candidate(e: &Evidence, pins: &Pins) -> Vec<Refusal> {
+    verify_with_approval(e, pins, ApprovalMode::Candidate)
+}
+
+/// Require a computed approval while checking migrations against every approval.
+pub(super) fn verify_computed(e: &Evidence, pins: &Pins) -> Vec<Refusal> {
+    verify_with_approval(e, pins, ApprovalMode::Computed)
+}
+
+enum ApprovalMode {
+    Candidate,
+    Any,
+    Computed,
+}
+
+/// Verify common evidence and require the corresponding GO when checking a landing.
+fn verify_with_approval(e: &Evidence, pins: &Pins, mode: ApprovalMode) -> Vec<Refusal> {
     let mut out = Vec::new();
     let o = &e.observed;
     if o.repo != e.repo || o.pr != e.pr {
@@ -236,10 +282,17 @@ pub fn verify(e: &Evidence, pins: &Pins) -> Vec<Refusal> {
         ));
     }
     ci(e, pins, &mut out);
-    if !e
-        .approvals
-        .iter()
-        .any(|a| a.repo == e.repo && a.pr == e.pr && a.head == e.head && valid_d_id(&a.d_id))
+    if !matches!(mode, ApprovalMode::Candidate)
+        && !e.approvals.iter().any(|a| {
+            a.repo == e.repo
+                && a.pr == e.pr
+                && a.head == e.head
+                && valid_d_id(&a.d_id)
+                && match &a.computed {
+                    Some(binding) => binding.matches(e),
+                    None => matches!(mode, ApprovalMode::Any),
+                }
+        })
     {
         out.push(no(
             "approval_missing",
@@ -295,7 +348,9 @@ fn ci(e: &Evidence, pins: &Pins, out: &mut Vec<Refusal>) {
             "the run is for another repository, head or tree",
         ));
     }
-    if c.workflow != WORKFLOW_PATH || c.event != EVENT || c.workflow_sha256 != pins.workflow_sha256
+    if c.workflow != WORKFLOW_PATH
+        || !matches!(c.event.as_str(), EVENT | DISPATCH_EVENT)
+        || c.workflow_sha256 != pins.workflow_sha256
     {
         out.push(no(
             "workflow_unpinned",
@@ -320,15 +375,20 @@ fn ci(e: &Evidence, pins: &Pins, out: &mut Vec<Refusal>) {
             ),
         ));
     }
-    let Some(expected) = pins.matrix.tiers.get(&c.tier).filter(|_| c.tier != "fast") else {
+    full_jobs(&pins.matrix, &c.tier, &c.jobs, out);
+}
+
+/// Require every job of the pinned full tier to have a green result in the selected attempt.
+pub(super) fn full_jobs(matrix: &Matrix, tier: &str, jobs: &[GoJob], out: &mut Vec<Refusal>) {
+    let Some(expected) = matrix.tiers.get(tier).filter(|_| tier != "fast") else {
         out.push(no(
             "tier_unknown",
-            format!("tier {:?} has no pinned full matrix", c.tier),
+            format!("tier {tier:?} has no pinned full matrix"),
         ));
         return;
     };
     let mut seen: BTreeMap<&str, bool> = BTreeMap::new();
-    for j in &c.jobs {
+    for j in jobs {
         *seen.entry(j.name.as_str()).or_insert(true) &= j.conclusion.as_deref() == Some("success");
     }
     for name in expected.keys() {

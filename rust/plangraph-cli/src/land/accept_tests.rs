@@ -54,7 +54,10 @@ fn a_part_with_its_last_accept_on_an_older_head_is_refused_naming_part_and_head(
     );
     let lines = require(&gate, &[part(1, HEAD, None)]).unwrap();
     assert_eq!(
-        lines,
+        lines
+            .into_iter()
+            .map(|admission| admission.line)
+            .collect::<Vec<_>>(),
         [format!("accept #1 head {HEAD} run run-1 file answer")]
     );
 }

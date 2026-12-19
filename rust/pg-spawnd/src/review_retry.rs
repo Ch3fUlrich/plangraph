@@ -452,6 +452,10 @@ fn advance(
     let run_id = value["run_id"].as_str().unwrap();
     let (job_id, mut launch, review, writers) = prepared;
     let mut metadata = json!({"cwd":launch.cwd});
+    let mut plan = value["plan"].clone();
+    if crate::seat_fallback::bind_coverage(&mut plan, &value["seat_group"], &leg)? {
+        metadata["plan"] = plan;
+    }
     if let Some(writers) = writers {
         metadata["given_writer_families"] = writers;
     }
@@ -865,15 +869,19 @@ mod tests {
     fn advance_with_slot(break_save: bool) -> (tempfile::TempDir, Value, bool) {
         let state = tempfile::tempdir().unwrap();
         let run_id = new_run_id();
-        let previous = json!({"id":"first","harness":"opencode"});
-        let leg = json!({"id":"fixture-fallback","harness":"opencode"});
+        let previous = json!({"id":"first","harness":"opencode","family":"muse"});
+        let leg = json!({"id":"fixture-fallback","harness":"opencode","family":"claude"});
         let policy = json!({"legs":{"fixture-fallback":1},"queue_wait_seconds":0.0});
+        let coverage = json!({"seat_group":"fixture-group","leg":"first","family":"muse",
+            "keeper_family":"meta","eligible_families":["anthropic","meta"],
+            "eligible_leg_families":{"first":"meta","fixture-fallback":"anthropic"}});
         let mut record = runs::create(
             state.path(),
             &run_id,
             "fixture",
-            json!({"role":"review","cwd":state.path(),
-                "plan":{"first_leg":previous,"legs":[previous,leg],"seat_admission":policy},
+            json!({"role":"review","cwd":state.path(),"seat_group":"fixture-group",
+                "plan":{"first_leg":previous,"legs":[previous,leg],"seat_admission":policy,
+                    "seat_coverage":[coverage]},
                 "attempts":[{"leg":previous,"status":"failed","skip_reason":"quota"}]}),
             Status::Failed,
         )
@@ -922,6 +930,20 @@ mod tests {
             &mut None,
         )
         .is_ok();
+        if advanced {
+            let saved = crate::records::read_record(state.path(), &json!(run_id))
+                .unwrap_or_else(|error| panic!("{}", error.into_error_data().message));
+            let mut expected = coverage;
+            expected["leg"] = json!("fixture-fallback");
+            expected["family"] = json!("claude");
+            expected["keeper_family"] = json!("anthropic");
+            assert_eq!(saved["plan"]["seat_coverage"], json!([expected]));
+        } else {
+            assert_eq!(
+                record.to_value()["plan"]["seat_coverage"],
+                json!([coverage])
+            );
+        }
         let held = slot_file.exists();
         (state, json!(held), advanced)
     }

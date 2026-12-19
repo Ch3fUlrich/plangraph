@@ -173,13 +173,21 @@ pub(crate) struct Started {
 /// run ids in `Started`; `Err` only when no seat could be planned, so nothing started.
 pub(crate) fn start_seats(
     open_route: &Value,
-    mut start: impl FnMut(Value) -> Result<Value, ToolError>,
+    start: impl FnMut(Value) -> Result<Value, ToolError>,
 ) -> Result<Started, ToolError> {
+    Ok(start_plans(seat_plans(open_route)?, start))
+}
+
+/// Keep partial dispatch evidence when a planned slot fails to launch.
+fn start_plans(
+    plans: Vec<Value>,
+    mut start: impl FnMut(Value) -> Result<Value, ToolError>,
+) -> Started {
     let mut started = Started {
         ids: vec![],
         failure: None,
     };
-    for plan in seat_plans(open_route)? {
+    for plan in plans {
         let answer = match start(plan) {
             Ok(answer) => answer,
             Err(error) => {
@@ -200,7 +208,7 @@ pub(crate) fn start_seats(
             break;
         }
     }
-    Ok(started)
+    started
 }
 
 /// The request for a fallback seat: no leg selector, no reservation claim, and (for a split review)
@@ -256,6 +264,14 @@ pub(crate) fn cover(
     }
     crate::review_split::finish_group_seats(state, &group, &ids, args.get("wait_seconds"), false)
 }
+
+#[path = "selected_review.rs"]
+mod selected;
+pub(crate) use selected::bind_coverage;
+pub(crate) use selected::dispatch as selected_pair;
+
+/// Private request metadata set only after the paired dispatch owns its seat group.
+pub(crate) const SELECTED_GROUP: &str = "selected_review_group";
 
 #[cfg(test)]
 #[path = "seat_fallback_tests.rs"]

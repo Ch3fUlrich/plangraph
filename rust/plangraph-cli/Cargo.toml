@@ -10,6 +10,7 @@ host-binaries = ["plangraph"]
 [dependencies]
 pg-session-resume = { path = "../pg-session-resume" }
 pg-ctx = { path = "../pg-ctx" }
+pg-hook = { path = "../pg-hook" }
 pg-worker-core = { path = "../worker-core" }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
@@ -22,12 +23,14 @@ ureq = { version = "3", default-features = false, features = ["rustls", "json"] 
 tempfile = "3"
 zip = { version = "2.6.1", default-features = false, features = ["deflate"] }
 quick-xml = "0.38.4"
+pyo3 = { version = "0.27", default-features = false, features = ["auto-initialize"] }
 chrono = { version = "0.4", default-features = false, features = ["clock", "serde"] }
 getrandom = "0.3"
 gix = { version = "0.90", default-features = false, features = ["sha1"] }
 
 [target.'cfg(unix)'.dependencies]
 libc = "0.2"
+postgres = "0.19"
 
 [[bin]]
 name = "plangraph"
@@ -45,8 +48,8 @@ protobuf = "=3.7.2"
 scip = "0.10"
 pg-worker-core = { path = "../worker-core", features = ["test-support"] }
 
-[target.'cfg(unix)'.dev-dependencies]
-postgres = "0.19"
+[build-dependencies]
+pyo3-build-config = { version = "0.27", features = ["resolve-config"] }
 
 [features]
 systemd-tests = []

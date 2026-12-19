@@ -1,4 +1,5 @@
 pub mod affected_test_run;
+pub mod apply_batch_dry_run;
 pub mod atomic;
 pub mod base_fresh;
 pub mod baseline;
@@ -22,6 +23,7 @@ pub mod gate_alert;
 pub mod handoff_form;
 pub mod host_link_bridge;
 pub mod host_sync;
+pub mod keeper_commit_map;
 pub mod keeper_define;
 pub mod keeper_deploy;
 pub mod keeper_events;

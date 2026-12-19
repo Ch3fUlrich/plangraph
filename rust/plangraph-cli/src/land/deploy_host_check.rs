@@ -301,14 +301,12 @@ pub(super) fn check_unit(repo: &Path, home: &Path, entry: &UnitEntry) -> Vec<Str
     findings.into_iter().collect()
 }
 
+/// Check the build and destination prerequisites for the bundled release installer.
 pub(super) fn check_binary(repo: &Path, home: &Path, name: &str) -> Vec<String> {
     let mut findings = Findings::new();
     let path = std::env::var_os("PATH");
     if !is_executable(&cargo_path(home, path.as_deref())) {
         missing(&mut findings, "binary", "cargo");
-    }
-    if resolve_on_path("host-sync", path.as_deref()).is_none() {
-        missing(&mut findings, "binary", "host-sync");
     }
     let executable = release_executable(name);
     match release_artifacts_dir(repo).map(|dir| dir.join(&executable)) {

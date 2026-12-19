@@ -33,7 +33,7 @@ struct Request {
     #[serde(default)]
     protected: Vec<String>,
     #[serde(skip)]
-    batches: BTreeMap<String, super::own_replay::NativeBatch>,
+    batches: super::own_replay::NativeBatches,
 }
 
 #[derive(Deserialize)]
@@ -161,8 +161,13 @@ pub(super) fn run(home: &Path, flags: &BTreeMap<String, String>) -> Result<Vec<S
 
 /// Execute the first transition and leave CI and the landing GO to their exact-head consumers.
 #[cfg(test)]
-fn drive(repo: &Path, request: &Request, main: &Answer) -> Result<Value, String> {
-    drive_with_pace(repo, request, main, None)
+fn drive(repo: &Path, request: &Request, main: &Answer, registry: &Path) -> Result<Value, String> {
+    drive_with_verifier(repo, request, main, None, |repo, head, now| {
+        pg_worker_core::fast_check_stamp::full::verify_recorded_with_registry(
+            repo, head, now, registry,
+        )
+        .map(drop)
+    })
 }
 
 /// Advance the first verified transition and persist the review wait of each exact train head.
@@ -170,7 +175,20 @@ fn drive_with_pace(
     repo: &Path,
     request: &Request,
     main: &Answer,
+    pace: Option<(&Path, &mut Pace)>,
+) -> Result<Value, String> {
+    drive_with_verifier(repo, request, main, pace, |repo, head, now| {
+        pg_worker_core::fast_check_stamp::full::verify_recorded(repo, head, now).map(drop)
+    })
+}
+
+/// Plan a train transition with the coordinator's full-suite evidence check.
+fn drive_with_verifier(
+    repo: &Path,
+    request: &Request,
+    main: &Answer,
     mut pace: Option<(&Path, &mut Pace)>,
+    verify_full: impl Fn(&Path, &str, i64) -> Result<(), String>,
 ) -> Result<Value, String> {
     super::train::require_open_main(&main.state).map_err(str::to_owned)?;
     let fetched = git::out(repo, &["rev-parse", "--verify", super::chain::MAIN_REF])?;
@@ -243,6 +261,17 @@ fn drive_with_pace(
         ),
         Step::Land { train } => {
             let ready = &ready[&train];
+            let head = &ready.manifest.train_sha;
+            verify_full(repo, head, main.at).map_err(|error| {
+                format!("drive: full host-suite stamp refused for {head}: {error}")
+            })?;
+            if pace.is_some() {
+                let accept = accept::AcceptGate::configured(
+                    request.accept_dir.clone(),
+                    request.single_seat.as_deref(),
+                )?;
+                super::beta_push::record(repo, &main.tip, &train, &ready.manifest, &accept)?;
+            }
             Ok(
                 json!({"action":"land","branch":train,"head":ready.manifest.train_sha,
                 "manifest":ready.train.manifest,"replay":ready.replay}),
@@ -301,13 +330,11 @@ fn rebuild(
         base: main.tip.clone(),
         name: name.clone(),
         parts,
-        accept: accept::AcceptGate::new(
+        accept: accept::AcceptGate::configured(
             request.accept_dir.clone(),
-            request
-                .single_seat
-                .as_deref()
-                .unwrap_or(accept::DEFAULT_SINGLE_SEAT),
-        ),
+            request.single_seat.as_deref(),
+        )?
+        .with_native_batches(&request.batches),
         attributes: request.attributes.clone(),
         cap: None,
         out: request.out.clone(),
@@ -326,7 +353,13 @@ fn rebuild(
     let reference = format!("refs/heads/{}", b.branch);
     if git::require_absent_ref(repo, &reference).is_ok() {
         if sources.is_empty() {
-            cli::build_scheduled_train(&b, &main.state, &main.tip, sources)?;
+            if let Some(blocked) = cli::build_scheduled_train(&b, &main.state, &main.tip, sources)?
+            {
+                return Err(format!(
+                    "drive: complete selection blocked by {:?}",
+                    blocked.left_out
+                ));
+            }
         } else {
             cli::build_combined_train(&b, &main.state, &main.tip, sources)?;
         }

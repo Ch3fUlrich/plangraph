@@ -316,6 +316,15 @@ attachment uses the request cap of the prepared launch.
 Split review requests use the running spawner's seat admission. Reviewers read
 their assigned patch from an ignored file in the review checkout. The spawner
 saves attempt identities before launch and keeps a usable verdict for each part.
+The review client previews the supervisor's route through `pg-spawnd review-route`.
+The Unix integration fixture hosts the supervisor socket in a private
+`plangraph` directory under `XDG_RUNTIME_DIR`. It verifies that the client calls
+`plangraph_agent_route` and returns the route supplied by the supervisor.
+Paired native launches use the same slot allocator as compatibility launches.
+Each slot owns its spare families and records a refusal if it exhausts its
+launch options. The receipt names the leg and canonical family of the current
+attempt, including after a retry, while retaining the slot's original family
+reservation. The other slot keeps its own run and outcome.
 The shared split-review client sends its pinned request to `pg-spawnd review-parts`
 on standard input and passes the supervisor diagnostic to the caller.
 It reads patch entries in one Git diff and keeps each rename with both paths.
