@@ -5,7 +5,7 @@ use std::{
     ffi::OsStr,
     path::Path,
     process::{Command, Stdio},
-    time::Duration,
+    time::{Duration, SystemTime},
 };
 
 /// Retry one failed probe after a short pause, returning only the second failure.
@@ -135,8 +135,70 @@ pub(super) fn spawn_health(repo: &Path, argv: &[String]) -> Result<(), String> {
     Ok(())
 }
 
+pub(super) struct UnitBaseline {
+    pub(super) failed: BTreeSet<String>,
+    cutoff: String,
+}
+
+impl UnitBaseline {
+    /// Capture failed units and the journal cutoff before the release changes anything.
+    pub(super) fn capture(repo: &Path) -> Result<Self, String> {
+        let failed = failed_units(repo)?;
+        let time = SystemTime::now()
+            .duration_since(SystemTime::UNIX_EPOCH)
+            .map_err(|error| error.to_string())?;
+        let cutoff = format!("--until=@{}.{:06}", time.as_secs(), time.subsec_micros());
+        Ok(Self { failed, cutoff })
+    }
+
+    /// Confirm apparent new failures against results recorded before the install.
+    pub(super) fn newly_failed(
+        &self,
+        repo: &Path,
+        excluded: &[String],
+    ) -> Result<Vec<String>, String> {
+        let failed = failed_units(repo)?;
+        let mut newly_failed = Vec::new();
+        for unit in failed.difference(&self.failed) {
+            if !excluded.contains(unit) && !last_result_failed(repo, unit, &self.cutoff)? {
+                newly_failed.push(unit.clone());
+            }
+        }
+        Ok(newly_failed)
+    }
+}
+
+/// Read the latest completion from the user manager, even if the unit started again.
+fn last_result_failed(repo: &Path, unit: &str, cutoff: &str) -> Result<bool, String> {
+    const UNIT_FAILED: &str = "be02cf6855d2428ba40df7e9d022f03d";
+    const UNIT_SUCCEEDED: &str = "7ad2d189f7e94e70a38c781354912448";
+    let result = command(
+        repo,
+        OsStr::new("journalctl"),
+        &[
+            "--user",
+            "--quiet",
+            "--no-pager",
+            "--lines=1",
+            "--output=json",
+            "--output-fields=MESSAGE_ID",
+            cutoff,
+            "_COMM=systemd",
+            &format!("USER_UNIT={unit}"),
+            &format!("MESSAGE_ID={UNIT_FAILED}"),
+            &format!("MESSAGE_ID={UNIT_SUCCEEDED}"),
+        ],
+    )?;
+    if result.trim().is_empty() {
+        return Ok(false);
+    }
+    let entry: serde_json::Value = serde_json::from_str(&result)
+        .map_err(|error| format!("invalid completion record for {unit}: {error}"))?;
+    Ok(entry["MESSAGE_ID"] == UNIT_FAILED)
+}
+
 /// Capture failed unit names without systemd's optional status glyph.
-pub(super) fn failed_units(repo: &Path) -> Result<BTreeSet<String>, String> {
+fn failed_units(repo: &Path) -> Result<BTreeSet<String>, String> {
     let result = command(
         repo,
         OsStr::new("systemctl"),

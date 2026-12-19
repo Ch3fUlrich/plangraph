@@ -98,6 +98,80 @@ fi
     }
 }
 
+/// A running retry inherits only the latest completed result before activation.
+#[test]
+fn reports_running_retry_as_new_only_when_last_invocation_did_not_fail() {
+    for last_result in [
+        Some("be02cf6855d2428ba40df7e9d022f03d"),
+        Some("7ad2d189f7e94e70a38c781354912448"),
+        None,
+    ] {
+        let fixture = first_cycle::known_good_fixture();
+        fixture.checks(Some("success"));
+        write_executable(
+            fixture.tools.join("systemctl"),
+            r#"#!/bin/sh
+set -eu
+[ "$2" = "list-units" ] || exit 0
+case "$3:$(cat rust/source)" in
+    --state=activating:old) printf 'retry.service loaded activating start Timer retry\n' ;;
+    --state=failed:new) printf 'retry.service loaded failed failed Timer retry\n' ;;
+esac
+"#,
+        );
+        let history = last_result
+            .map(|id| json!({"MESSAGE_ID": id}).to_string())
+            .unwrap_or_default();
+        write_executable(
+            fixture.tools.join("journalctl"),
+            format!(
+                r#"#!/bin/sh
+set -eu
+case " $* " in
+    *" --until=@"*" USER_UNIT=retry.service "*) ;;
+    *) exit 2 ;;
+esac
+printf '%s\n' '{history}'
+"#,
+            ),
+        );
+        let result = fixture.run();
+        let previously_failed = last_result == Some("be02cf6855d2428ba40df7e9d022f03d");
+        assert_eq!(result.status.success(), previously_failed, "{result:?}");
+        assert_eq!(marker(&fixture, "pending").exists(), !previously_failed);
+        assert_eq!(marker(&fixture, "first.good").exists(), previously_failed);
+    }
+}
+
+/// The shipped policy leaves reviewer outages to the probe and its service monitor.
+#[test]
+fn review_probe_is_excluded_from_release_health_by_default() {
+    for strictly_monitored in [false, true] {
+        let fixture = first_cycle::known_good_fixture();
+        fixture.checks(Some("success"));
+        if strictly_monitored {
+            let mut config: Value =
+                serde_json::from_slice(&fs::read(&fixture.config).unwrap()).unwrap();
+            config["non_release_health_units"] = json!([]);
+            fs::write(&fixture.config, config.to_string()).unwrap();
+        }
+        write_executable(
+            fixture.tools.join("systemctl"),
+            r#"#!/bin/sh
+set -eu
+[ "$2" = "list-units" ] || exit 0
+if [ "$(cat rust/source)" = "new" ]; then
+    printf 'plangraph-review-probe.service loaded failed failed Scheduled review probe\n'
+fi
+"#,
+        );
+        let result = fixture.run();
+        assert_eq!(result.status.success(), !strictly_monitored, "{result:?}");
+        assert_eq!(marker(&fixture, "pending").exists(), strictly_monitored);
+        assert_eq!(marker(&fixture, "first.good").exists(), !strictly_monitored);
+    }
+}
+
 /// A healthy activation consumes the failed-cycle marker for that head.
 #[test]
 fn healthy_retry_clears_pending_failure() {

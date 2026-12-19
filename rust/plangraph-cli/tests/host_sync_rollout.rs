@@ -118,6 +118,7 @@ esac
         )
         .unwrap();
         write_executable(fixture.tools.join("systemctl"), "#!/bin/sh\nexit 0\n");
+        write_executable(fixture.tools.join("journalctl"), "#!/bin/sh\nexit 0\n");
         write_executable(fixture.tools.join("fixture-whoami"), "#!/bin/sh\nexit 0\n");
         write_executable(
             fixture.tools.join("fixture-spawn"),

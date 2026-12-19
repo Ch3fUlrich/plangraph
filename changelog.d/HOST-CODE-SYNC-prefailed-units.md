@@ -1,0 +1,1 @@
+- **HOST-CODE-SYNC:** Host-sync recognizes pre-install failures during timer retries and leaves scheduled review-probe failures to Oversight by default.

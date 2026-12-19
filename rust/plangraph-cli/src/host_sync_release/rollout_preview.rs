@@ -137,7 +137,7 @@ impl Cycle<'_> {
         );
         self.trace(
             "PLAN failed-units-after",
-            "compare systemctl --user list-units --state=failed with baseline",
+            "check failed units against the baseline, pre-install results and rollout exclusions",
         );
         self.trace(
             "PLAN publish-receipt",
